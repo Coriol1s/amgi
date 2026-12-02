@@ -43,6 +43,7 @@ package struct PlanView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    Button("Add a Task…", systemImage: "checklist") { sheet = .addTask }
                     Button("Add a Subject…", systemImage: "plus") { sheet = .addSubject }
                     Button("Mark Videos from Marrow…", systemImage: "bolt") { sheet = .marrowHelp }
                     Button("Plan Settings", systemImage: "gearshape") { sheet = .settings }
@@ -79,6 +80,8 @@ package struct PlanView: View {
             MarrowPromptHelpView()
         case .logQBank(let chapterID):
             LogQBankView(model: model, chapterID: chapterID)
+        case .addTask:
+            TaskEditView(model: model, target: .new(defaultDay: Date()))
         }
     }
 
@@ -91,6 +94,7 @@ package struct PlanView: View {
             HStack(alignment: .top, spacing: AmgiSpacing.xl) {
                 VStack(spacing: AmgiSpacing.lg) {
                     countdownCard
+                    todayPlanCard
                     goalsCard
                     upNextCard
                 }
@@ -107,6 +111,7 @@ package struct PlanView: View {
                 if let message = model.errorMessage { errorBanner(message) }
                 countdownCard
                 upNextCard
+                todayPlanCard
                 goalsCard
                 cardsCard
                 syllabusSection
@@ -194,6 +199,68 @@ package struct PlanView: View {
             Text("Need \(needed.formatted(.number.precision(.fractionLength(1)))) chapters a day · last 7 days: \(pace.recentPerDay.formatted(.number.precision(.fractionLength(1))))")
                 .amgiFont(.caption)
                 .foregroundStyle(palette.textSecondary)
+        }
+    }
+
+    // MARK: Today's plan
+
+    private var todayPlanCard: some View {
+        let tasks = model.todayTasks
+        let done = tasks.filter { model.isDone($0) }.count
+        return AmgiCard {
+            VStack(alignment: .leading, spacing: AmgiSpacing.sm) {
+                HStack {
+                    Text("Today's plan")
+                        .amgiFont(.bodyEmphasis)
+                        .foregroundStyle(palette.textPrimary)
+                    Spacer()
+                    if !tasks.isEmpty {
+                        Text("\(done)/\(tasks.count)")
+                            .amgiFont(.captionBold, .monospacedDigits)
+                            .foregroundStyle(done == tasks.count ? palette.positive : palette.textSecondary)
+                    }
+                }
+                if tasks.isEmpty {
+                    Text("Nothing planned for today yet.")
+                        .amgiFont(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(tasks.prefix(6)) { task in
+                            TaskRow(
+                                task: task,
+                                isDone: model.isDone(task),
+                                isOverdue: model.isOverdue(task),
+                                onToggle: { Task { await model.toggleTask(task) } }
+                            )
+                        }
+                    }
+                    if tasks.count > 6 {
+                        Text("+\(tasks.count - 6) more")
+                            .amgiFont(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                }
+                HStack(spacing: AmgiSpacing.sm) {
+                    NavigationLink {
+                        PlannerView(model: model)
+                    } label: {
+                        Label("Planner", systemImage: "calendar")
+                            .amgiFont(.bodyEmphasis)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    Button {
+                        sheet = .addTask
+                    } label: {
+                        Label("Add task", systemImage: "plus")
+                            .amgiFont(.bodyEmphasis)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .tint(palette.accent)
+            }
         }
     }
 
@@ -426,6 +493,7 @@ enum PlanSheet: Identifiable, Equatable {
     case settings
     case addSubject
     case marrowHelp
+    case addTask
     case logQBank(String)
 
     var id: String {
@@ -434,6 +502,7 @@ enum PlanSheet: Identifiable, Equatable {
         case .settings: "settings"
         case .addSubject: "addSubject"
         case .marrowHelp: "marrowHelp"
+        case .addTask: "addTask"
         case .logQBank(let id): "qbank-\(id)"
         }
     }

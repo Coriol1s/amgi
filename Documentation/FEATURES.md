@@ -16,6 +16,9 @@ What Amgi does today. For how it is put together, see [ARCHITECTURE.md](ARCHITEC
 - **Syllabus** — built automatically from `Marrow_ED8::Subject::System::NN_Chapter` tags (system order from `NN System` deck names), plus subjects pasted as chapter lists. Each chapter has video and QBank ticks, an optional QBank score, and seen/due counts for its cards.
 - **Synced** — settings, syllabus and progress live in the collection config (`vitals.plan.*`), so they sync with the collection.
 - **Shortcuts** — Mark Video Watched (with Ask First, for an automation when Marrow closes), Log QBank, Days Until Exam.
+- **Planner** — Today / Week / Upcoming. Syllabus items and your own tasks (priority, repeat, reminder), quick add with trailing dates ("tomorrow", "friday", "in 3 days"), undone tasks roll forward as overdue, Move via swipe or long-press (drag between days on iPad), Auto-plan next 5 chapters, and a Sunday weekly review. Tasks sync in `vitals.plan.tasks`.
+- **Reminders** — a morning plan, an evening nudge when today's goals aren't met, and per-task reminders, all local notifications.
+- **Auto-sync** — syncs on opening (if 10 minutes have passed) and on leaving the app, when a sync server is signed in.
 - **Widgets** — Exam Countdown (small, lock screen) and Up Next (medium, with Watched / QBank buttons that open the app and mark the chapter).
 
 ## Decks

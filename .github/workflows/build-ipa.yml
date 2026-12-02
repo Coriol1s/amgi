@@ -83,10 +83,30 @@ jobs:
       - name: Install mise tools
         uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
 
+      - name: Key the Anki engine build
+        id: engine-key
+        run: |
+          echo "key=engine-${RUNNER_OS}-${RUNNER_ARCH}-$(git rev-parse HEAD:anki-upstream)-${{ hashFiles('anki-bridge-rs/**/*.rs', 'anki-bridge-rs/**/Cargo.toml', 'anki-bridge-rs/Cargo.lock', 'scripts/build-xcframework.sh') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore built Anki engine
+        id: engine-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: AnkiRustLib.xcframework
+          key: ${{ steps.engine-key.outputs.key }}
+
       - name: Build Rust XCFramework
+        if: steps.engine-cache.outputs.cache-hit != 'true'
         run: |
           chmod +x ./scripts/build-xcframework.sh
           ./scripts/build-xcframework.sh
+
+      - name: Save built Anki engine
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: AnkiRustLib.xcframework
+          key: ${{ steps.engine-key.outputs.key }}
 
       - name: Save Rust build artifacts
         if: steps.rust-cache.outputs.cache-hit != 'true'

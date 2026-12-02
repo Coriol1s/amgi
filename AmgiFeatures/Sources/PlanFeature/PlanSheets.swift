@@ -8,6 +8,7 @@
 //
 
 import AppCore
+import AppShared
 import SwiftUI
 import Theme
 import UI
@@ -113,6 +114,7 @@ struct PlanSettingsView: View {
     @State private var hasExamDate = true
     @State private var customTarget = false
     @State private var confirmRemove: PlanSubject?
+    @State private var reminders = PlanReminderSettings.load()
 
     var body: some View {
         Form {
@@ -157,6 +159,25 @@ struct PlanSettingsView: View {
             Section("Daily goals") {
                 Stepper("Videos: \(draft.dailyVideoGoal)", value: $draft.dailyVideoGoal, in: 0...10)
                 Stepper("QBanks: \(draft.dailyQBankGoal)", value: $draft.dailyQBankGoal, in: 0...10)
+            }
+            Section {
+                Toggle("Morning plan", isOn: $reminders.morningEnabled)
+                if reminders.morningEnabled {
+                    DatePicker("Time", selection: minutesBinding(\.morningMinutes), displayedComponents: .hourAndMinute)
+                }
+                Toggle("Evening nudge", isOn: $reminders.eveningEnabled)
+                if reminders.eveningEnabled {
+                    DatePicker("Time", selection: minutesBinding(\.eveningMinutes), displayedComponents: .hourAndMinute)
+                }
+            } header: {
+                Text("Reminders")
+            } footer: {
+                Text("The morning plan lists what's planned for the day. The evening nudge only comes if today's goals or tasks aren't done.")
+            }
+            Section {
+                Toggle("Sync automatically", isOn: $reminders.autoSync)
+            } footer: {
+                Text("Syncs when you open Vitals (if it's been 10 minutes) and when you leave it. Needs a sync server signed in under Settings.")
             }
             if !isFirstRun, !model.state.syllabus.subjects.isEmpty {
                 Section {
@@ -225,11 +246,29 @@ struct PlanSettingsView: View {
         return Calendar.current.date(byAdding: .day, value: -30, to: exam) ?? exam
     }
 
+    private func minutesBinding(_ path: WritableKeyPath<PlanReminderSettings, Int>) -> Binding<Date> {
+        Binding(
+            get: {
+                let m = reminders[keyPath: path]
+                return Calendar.current.date(bySettingHour: m / 60, minute: m % 60, second: 0, of: Date()) ?? Date()
+            },
+            set: { date in
+                let c = Calendar.current.dateComponents([.hour, .minute], from: date)
+                reminders[keyPath: path] = (c.hour ?? 0) * 60 + (c.minute ?? 0)
+            }
+        )
+    }
+
     private func save() {
+        reminders.save()
+        let wantsNotifications = reminders.morningEnabled || reminders.eveningEnabled
         var settings = draft
         if !customTarget { settings.syllabusTargetDate = nil }
         if settings.examName.trimmingCharacters(in: .whitespaces).isEmpty { settings.examName = "NEET PG" }
-        Task { await model.saveSettings(settings) }
+        Task {
+            if wantsNotifications { _ = await PlanNotifications.requestAuthorization() }
+            await model.saveSettings(settings)
+        }
         dismiss()
     }
 }

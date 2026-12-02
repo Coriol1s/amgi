@@ -42,6 +42,8 @@ final class PlanModel {
     var chapterCards: [String: PlanRepository.CardCounts] = [:]
     /// Card counts per subject id.
     var subjectCards: [String: PlanRepository.CardCounts] = [:]
+    /// Planner tasks.
+    var tasks = PlanTaskList()
 
     @ObservationIgnored @Dependency(\.collectionStore) private var store
 
@@ -67,6 +69,7 @@ final class PlanModel {
             var loadedState = try await PlanRepository.load()
             loadedState.syllabus = try await PlanRepository.refreshSyllabusFromTags(loadedState.syllabus)
             state = loadedState
+            tasks = try await PlanTaskRepository.load()
             loaded = true
             errorMessage = nil
         } catch {
@@ -76,6 +79,14 @@ final class PlanModel {
         }
         await loadCards()
         PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total)
+        await PlanNotifications.reschedule(state: state, tasks: tasks, cardsDue: cards.total)
+    }
+
+    /// Re-run after any change: widgets and notifications follow the plan.
+    func afterChange() {
+        PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total)
+        let state = self.state, tasks = self.tasks, due = cards.total
+        Task { await PlanNotifications.reschedule(state: state, tasks: tasks, cardsDue: due) }
     }
 
     private func loadCards() async {
@@ -131,7 +142,7 @@ final class PlanModel {
             Log.plan.error("Saving progress failed: \(error)")
             errorMessage = "Couldn't save that change."
         }
-        PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total)
+        afterChange()
     }
 
     func saveSettings(_ settings: PlanSettings) async {
@@ -141,7 +152,7 @@ final class PlanModel {
         } catch {
             errorMessage = "Couldn't save settings."
         }
-        PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total)
+        afterChange()
     }
 
     func addSubject(_ subject: PlanSubject) async {
@@ -167,4 +178,93 @@ final class PlanModel {
         }
         PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total)
     }
+
+    // MARK: Planner
+
+    func tasks(on day: Date) -> [PlanTask] {
+        PlanSchedule.tasks(on: day, in: tasks, progress: state.progress)
+    }
+
+    var todayTasks: [PlanTask] { tasks(on: Date()) }
+
+    func isDone(_ task: PlanTask) -> Bool { task.isDone(in: state.progress) }
+
+    func isOverdue(_ task: PlanTask) -> Bool { PlanSchedule.isOverdue(task, progress: state.progress) }
+
+    /// Future tasks after this week, grouped by day.
+    var upcoming: [PlanDayGroup] {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        let groups = Dictionary(grouping: tasks.tasks.filter { ($0.day ?? .distantPast) > today && !isDone($0) }) {
+            cal.startOfDay(for: $0.day ?? today)
+        }
+        return groups.keys.sorted().map { PlanDayGroup(day: $0, tasks: groups[$0] ?? []) }
+    }
+
+    func toggleTask(_ task: PlanTask) async {
+        if let chapterID = task.chapterID, let kind = task.kind {
+            await set(kind, chapterID: chapterID, done: !isDone(task), result: nil)
+            return
+        }
+        let done = !isDone(task)
+        if let i = tasks.tasks.firstIndex(where: { $0.id == task.id }) {
+            tasks.tasks[i].completedAt = done ? Date() : nil
+        }
+        await saveTasks { try await PlanTaskRepository.setCustomDone(id: task.id, done: done) }
+    }
+
+    func addTasks(_ new: [PlanTask]) async {
+        tasks.tasks.append(contentsOf: new)
+        await saveTasks { try await PlanTaskRepository.add(new) }
+    }
+
+    func editTask(_ task: PlanTask) async {
+        if let i = tasks.tasks.firstIndex(where: { $0.id == task.id }) { tasks.tasks[i] = task }
+        await saveTasks { try await PlanTaskRepository.edit(task) }
+    }
+
+    func deleteTask(_ task: PlanTask) async {
+        tasks.tasks.removeAll { $0.id == task.id }
+        await saveTasks { try await PlanTaskRepository.delete(id: task.id) }
+    }
+
+    func moveTask(_ task: PlanTask, to day: Date?) async {
+        if let i = tasks.tasks.firstIndex(where: { $0.id == task.id }) {
+            tasks.tasks[i].day = day.map { Calendar.current.startOfDay(for: $0) }
+        }
+        await saveTasks { try await PlanTaskRepository.move(id: task.id, to: day) }
+    }
+
+    /// Plans the next `count` chapters over the remaining days of this week
+    /// (or next week when it's Sunday). Returns how many tasks were added.
+    @discardableResult
+    func autoPlan(count: Int, nextWeek: Bool = false) async -> Int {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        var days = PlanSchedule.week(containing: nextWeek ? cal.date(byAdding: .day, value: 7, to: today) ?? today : today)
+        days = days.filter { $0 >= today }
+        if days.isEmpty || (!nextWeek && days.count == 1 && cal.component(.weekday, from: today) == 1) {
+            days = PlanSchedule.week(containing: cal.date(byAdding: .day, value: 1, to: today) ?? today)
+        }
+        let new = PlanSchedule.autoPlan(state, list: tasks, days: days, count: count)
+        guard !new.isEmpty else { return 0 }
+        await addTasks(new)
+        return new.count
+    }
+
+    private func saveTasks(_ work: () async throws -> PlanTaskList) async {
+        do {
+            tasks = try await work()
+        } catch {
+            Log.plan.error("Saving tasks failed: \(error)")
+            errorMessage = "Couldn't save that change."
+        }
+        afterChange()
+    }
+}
+
+struct PlanDayGroup: Identifiable {
+    var day: Date
+    var tasks: [PlanTask]
+    var id: Date { day }
 }

@@ -72,6 +72,15 @@ public struct RootView: View {
                 if newPhase == .active {
                     Task { await writeWidgetSnapshot() }
                     Task { await wordSpotlight.refreshIfNeeded() }
+                    Task {
+                        if await AutoSync.run() {
+                            store.invalidateAll()
+                            refreshID = UUID()
+                        }
+                    }
+                }
+                if newPhase == .background {
+                    AutoSync.runInBackground()
                 }
                 // A suspended app can resume past the scheduler's day
                 // rollover; due counts and today's stats would otherwise

@@ -236,7 +236,7 @@ public enum QBankParser {
     }
 
     /// Lines that are app chrome, watermarks or links, never content.
-    static func isNoise(_ raw: String) -> Bool {
+    public static func isNoise(_ raw: String) -> Bool {
         let s = raw.trimmingCharacters(in: .whitespaces)
         let l = s.lowercased()
         if s.isEmpty { return true }

@@ -3,6 +3,7 @@
 //  PlanFeature
 //
 
+import AnkiClients
 import AppCore
 import AppShared
 import AnkiKit

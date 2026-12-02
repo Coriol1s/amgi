@@ -11,6 +11,13 @@ What Amgi does today. For how it is put together, see [ARCHITECTURE.md](ARCHITEC
 - **MathJax and audio** — formula rendering and card audio playback in both renderers.
 - **Today view** — an aggregate "due now" screen across every deck, with an up-next queue ordered by workload.
 
+## Plan (Vitals)
+- **Plan tab** — replaces the Study tab and opens first. Exam countdown with a pace check against a syllabus target date, today's goal rings (videos, QBanks, cards), Up Next with Mark watched / Log QBank, cards due with Begin Session, and the syllabus by subject.
+- **Syllabus** — built automatically from `Marrow_ED8::Subject::System::NN_Chapter` tags (system order from `NN System` deck names), plus subjects pasted as chapter lists. Each chapter has video and QBank ticks, an optional QBank score, and seen/due counts for its cards.
+- **Synced** — settings, syllabus and progress live in the collection config (`vitals.plan.*`), so they sync with the collection.
+- **Shortcuts** — Mark Video Watched (with Ask First, for an automation when Marrow closes), Log QBank, Days Until Exam.
+- **Widgets** — Exam Countdown (small, lock screen) and Up Next (medium, with Watched / QBank buttons that open the app and mark the chapter).
+
 ## Decks
 
 - **Hierarchical deck tree** — recursive expand/collapse with new/learning/review count badges on every node, as a list or a grid.

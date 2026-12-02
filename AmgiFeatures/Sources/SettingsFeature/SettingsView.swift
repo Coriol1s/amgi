@@ -229,7 +229,7 @@ package struct SettingsView: View {
             SettingsSectionHeader(title: "About")
             SettingsGroup {
                 SettingsRowLink(
-                    title: "About Amgi",
+                    title: "About Vitals",
                     systemImage: "info.circle",
                     tone: .accent,
                     detail: appVersion
@@ -241,7 +241,7 @@ package struct SettingsView: View {
     }
 
     private var footer: some View {
-        Text("Amgi · v\(appVersion) · Built with care")
+        Text("Vitals · v\(appVersion) · Based on Amgi by Vladimir Gusev and Anki")
             .amgiFont(.micro)
             .foregroundStyle(palette.textTertiary)
             .frame(maxWidth: .infinity, alignment: .center)

@@ -26,4 +26,5 @@ public enum Log {
     public static let sync = Logger(subsystem: subsystem, category: "sync")
     public static let widget = Logger(subsystem: subsystem, category: "widget")
     public static let charts = Logger(subsystem: subsystem, category: "charts")
+    public static let plan = Logger(subsystem: subsystem, category: "plan")
 }

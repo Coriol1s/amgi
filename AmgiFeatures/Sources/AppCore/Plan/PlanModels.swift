@@ -1,0 +1,246 @@
+//
+//  PlanModels.swift
+//  AppCore
+//
+//  Study-plan data: the syllabus tree, per-chapter progress and settings.
+//  Engine-free so the widget and intents can read the same types. Stored as
+//  JSON in the Anki collection config by `PlanRepository` (AppShared).
+//
+
+public import Foundation
+
+/// Collection-config keys. Stable: changing one orphans synced data.
+public enum PlanKeys {
+    public static let settings = "vitals.plan.settings"
+    public static let syllabus = "vitals.plan.syllabus"
+    public static let progress = "vitals.plan.progress"
+}
+
+public struct PlanSettings: Codable, Sendable, Equatable {
+    public var examName: String
+    public var examDate: Date?
+    /// When the first pass through the syllabus should be finished. Nil means
+    /// 30 days before the exam, leaving a month for revision.
+    public var syllabusTargetDate: Date?
+    public var dailyVideoGoal: Int
+    public var dailyQBankGoal: Int
+
+    public init(
+        examName: String = "NEET PG",
+        examDate: Date? = nil,
+        syllabusTargetDate: Date? = nil,
+        dailyVideoGoal: Int = 2,
+        dailyQBankGoal: Int = 1
+    ) {
+        self.examName = examName
+        self.examDate = examDate
+        self.syllabusTargetDate = syllabusTargetDate
+        self.dailyVideoGoal = dailyVideoGoal
+        self.dailyQBankGoal = dailyQBankGoal
+    }
+
+    /// The date the syllabus pace is measured against.
+    public var effectiveTargetDate: Date? {
+        if let syllabusTargetDate { return syllabusTargetDate }
+        guard let examDate else { return nil }
+        return Calendar.current.date(byAdding: .day, value: -30, to: examDate)
+    }
+}
+
+public struct PlanChapter: Codable, Sendable, Hashable, Identifiable {
+    /// The chapter's Anki tag for tag-derived chapters, else a generated id.
+    public var id: String
+    public var name: String
+    /// Anki tag whose cards belong to this chapter, when there is one.
+    public var tag: String?
+
+    public init(id: String, name: String, tag: String? = nil) {
+        self.id = id
+        self.name = name
+        self.tag = tag
+    }
+}
+
+public struct PlanSystem: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var name: String
+    public var chapters: [PlanChapter]
+
+    public init(id: String, name: String, chapters: [PlanChapter]) {
+        self.id = id
+        self.name = name
+        self.chapters = chapters
+    }
+}
+
+public struct PlanSubject: Codable, Sendable, Hashable, Identifiable {
+    public enum Source: String, Codable, Sendable {
+        /// Built from `<prefix>::<Subject>::<System>::<NN_Chapter>` tags.
+        case tags
+        /// Pasted or typed by the user.
+        case manual
+    }
+
+    public var id: String
+    public var name: String
+    public var source: Source
+    public var systems: [PlanSystem]
+
+    public init(id: String, name: String, source: Source, systems: [PlanSystem]) {
+        self.id = id
+        self.name = name
+        self.source = source
+        self.systems = systems
+    }
+
+    public var chapters: [PlanChapter] { systems.flatMap(\.chapters) }
+
+    /// Anki search for every card in this subject, when it is tag-backed.
+    public var cardQuery: String? {
+        let tags = chapters.compactMap(\.tag)
+        guard let first = tags.first else { return nil }
+        let parts = first.components(separatedBy: "::")
+        guard parts.count >= 2 else { return nil }
+        return "\"tag:\(parts[0])::\(parts[1])::*\""
+    }
+}
+
+public struct PlanSyllabus: Codable, Sendable, Equatable {
+    public var subjects: [PlanSubject]
+
+    public init(subjects: [PlanSubject] = []) {
+        self.subjects = subjects
+    }
+
+    public var allChapters: [PlanChapter] { subjects.flatMap(\.chapters) }
+
+    public func location(of chapterID: String) -> (subject: PlanSubject, system: PlanSystem, chapter: PlanChapter)? {
+        for subject in subjects {
+            for system in subject.systems {
+                if let chapter = system.chapters.first(where: { $0.id == chapterID }) {
+                    return (subject, system, chapter)
+                }
+            }
+        }
+        return nil
+    }
+}
+
+public enum PlanItemKind: String, Codable, Sendable, CaseIterable, Identifiable {
+    case video
+    case qbank
+    case notes
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .video: "Video"
+        case .qbank: "QBank"
+        case .notes: "Notes"
+        }
+    }
+}
+
+public struct QBankResult: Codable, Sendable, Equatable {
+    public var correct: Int
+    public var total: Int
+
+    public init(correct: Int, total: Int) {
+        self.correct = correct
+        self.total = total
+    }
+
+    public var fraction: Double { total > 0 ? Double(correct) / Double(total) : 0 }
+}
+
+public struct ChapterProgress: Codable, Sendable, Equatable {
+    public var video: Date?
+    public var qbank: Date?
+    public var qbankResult: QBankResult?
+    public var notes: Date?
+    public var updatedAt: Date
+
+    public init(
+        video: Date? = nil,
+        qbank: Date? = nil,
+        qbankResult: QBankResult? = nil,
+        notes: Date? = nil,
+        updatedAt: Date = Date()
+    ) {
+        self.video = video
+        self.qbank = qbank
+        self.qbankResult = qbankResult
+        self.notes = notes
+        self.updatedAt = updatedAt
+    }
+
+    public func date(for kind: PlanItemKind) -> Date? {
+        switch kind {
+        case .video: video
+        case .qbank: qbank
+        case .notes: notes
+        }
+    }
+
+    public func isDone(_ kind: PlanItemKind) -> Bool { date(for: kind) != nil }
+
+    public mutating func set(_ kind: PlanItemKind, done: Bool, at date: Date = Date()) {
+        let value = done ? date : nil
+        switch kind {
+        case .video: video = value
+        case .qbank:
+            qbank = value
+            if !done { qbankResult = nil }
+        case .notes: notes = value
+        }
+        updatedAt = date
+    }
+
+    /// A chapter counts as complete once its video and QBank are done.
+    public var isComplete: Bool { video != nil && qbank != nil }
+
+    /// When the chapter became complete: the later of video and QBank.
+    public var completedAt: Date? {
+        guard let video, let qbank else { return nil }
+        return max(video, qbank)
+    }
+
+    public var isEmpty: Bool { video == nil && qbank == nil && notes == nil }
+}
+
+public struct PlanProgress: Codable, Sendable, Equatable {
+    public var chapters: [String: ChapterProgress]
+
+    public init(chapters: [String: ChapterProgress] = [:]) {
+        self.chapters = chapters
+    }
+
+    public subscript(chapterID: String) -> ChapterProgress {
+        get { chapters[chapterID] ?? ChapterProgress(updatedAt: .distantPast) }
+        set { chapters[chapterID] = newValue.isEmpty ? nil : newValue }
+    }
+
+    /// Merges another device's progress: per chapter, the newer edit wins.
+    public func merged(with other: PlanProgress) -> PlanProgress {
+        var result = self
+        for (id, theirs) in other.chapters {
+            if let mine = result.chapters[id], mine.updatedAt >= theirs.updatedAt { continue }
+            result.chapters[id] = theirs
+        }
+        return result
+    }
+}
+
+/// Everything the Plan tab needs, loaded together.
+public struct PlanState: Sendable, Equatable {
+    public var settings: PlanSettings
+    public var syllabus: PlanSyllabus
+    public var progress: PlanProgress
+
+    public init(settings: PlanSettings = PlanSettings(), syllabus: PlanSyllabus = PlanSyllabus(), progress: PlanProgress = PlanProgress()) {
+        self.settings = settings
+        self.syllabus = syllabus
+        self.progress = progress
+    }
+}

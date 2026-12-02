@@ -1,0 +1,339 @@
+//
+//  PlanSheets.swift
+//  PlanFeature
+//
+//  Sheets on the Plan tab: logging a QBank, plan settings (exam date and
+//  goals), adding a subject from a pasted list, and setting up the
+//  "after Marrow" Shortcuts prompt.
+//
+
+import AppCore
+import SwiftUI
+import Theme
+import UI
+
+// MARK: - Log QBank
+
+struct LogQBankView: View {
+    let model: PlanModel
+    let chapterID: String
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.palette) private var palette
+    @State private var correct = ""
+    @State private var total = ""
+    @FocusState private var focused: Field?
+
+    private enum Field { case correct, total }
+
+    private var chapterName: String {
+        model.state.syllabus.location(of: chapterID)?.chapter.name ?? "Chapter"
+    }
+
+    private var result: QBankResult? {
+        guard let c = Int(correct), let t = Int(total), t > 0, c >= 0, c <= t else { return nil }
+        return QBankResult(correct: c, total: t)
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Text(chapterName)
+                    .amgiFont(.bodyEmphasis)
+            }
+            Section {
+                LabeledContent("Correct") {
+                    TextField("e.g. 42", text: $correct)
+                        .keyboardType(.numberPad)
+                        .multilineTextAlignment(.trailing)
+                        .focused($focused, equals: .correct)
+                }
+                LabeledContent("Questions") {
+                    TextField("e.g. 60", text: $total)
+                        .keyboardType(.numberPad)
+                        .multilineTextAlignment(.trailing)
+                        .focused($focused, equals: .total)
+                }
+                if let result {
+                    LabeledContent("Score", value: result.fraction.percentText)
+                }
+            } header: {
+                Text("Score (optional)")
+            } footer: {
+                Text("Leave blank to just mark the QBank as done.")
+            }
+            if model.progress(chapterID).video == nil {
+                Section {
+                    Text("This also marks the chapter's video as watched.")
+                        .amgiFont(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                }
+            }
+        }
+        .navigationTitle("Log QBank")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { dismiss() }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { save() }
+                    .disabled(!correct.isEmpty && !total.isEmpty && result == nil)
+            }
+        }
+        .onAppear {
+            focused = .correct
+            if let existing = model.progress(chapterID).qbankResult {
+                correct = "\(existing.correct)"
+                total = "\(existing.total)"
+            }
+        }
+    }
+
+    private func save() {
+        let result = self.result
+        let id = chapterID
+        let needsVideo = model.progress(id).video == nil
+        Task {
+            if needsVideo { await model.set(.video, chapterID: id, done: true, result: nil) }
+            await model.set(.qbank, chapterID: id, done: true, result: result)
+        }
+        dismiss()
+    }
+}
+
+// MARK: - Settings
+
+struct PlanSettingsView: View {
+    let model: PlanModel
+    let isFirstRun: Bool
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft = PlanSettings()
+    @State private var hasExamDate = true
+    @State private var customTarget = false
+    @State private var confirmRemove: PlanSubject?
+
+    var body: some View {
+        Form {
+            if isFirstRun {
+                Section {
+                    Text("Set your exam date to start the countdown and pace check. You can change it any time from Plan settings.")
+                        .amgiFont(.caption)
+                }
+            }
+            Section("Exam") {
+                TextField("Exam name", text: $draft.examName)
+                DatePicker(
+                    "Exam date",
+                    selection: Binding(
+                        get: { draft.examDate ?? defaultExamDate },
+                        set: { draft.examDate = $0 }
+                    ),
+                    in: Date()...,
+                    displayedComponents: .date
+                )
+            }
+            Section {
+                Toggle("Custom syllabus target", isOn: $customTarget)
+                if customTarget {
+                    DatePicker(
+                        "Finish first pass by",
+                        selection: Binding(
+                            get: { draft.syllabusTargetDate ?? defaultTarget },
+                            set: { draft.syllabusTargetDate = $0 }
+                        ),
+                        in: Date()...,
+                        displayedComponents: .date
+                    )
+                }
+            } header: {
+                Text("Pace")
+            } footer: {
+                Text(customTarget
+                     ? "Pace is measured against this date."
+                     : "Pace is measured against 30 days before the exam, leaving a month for revision.")
+            }
+            Section("Daily goals") {
+                Stepper("Videos: \(draft.dailyVideoGoal)", value: $draft.dailyVideoGoal, in: 0...10)
+                Stepper("QBanks: \(draft.dailyQBankGoal)", value: $draft.dailyQBankGoal, in: 0...10)
+            }
+            if !isFirstRun, !model.state.syllabus.subjects.isEmpty {
+                Section {
+                    ForEach(model.state.syllabus.subjects) { subject in
+                        HStack {
+                            Text(subject.name)
+                            Spacer()
+                            Text(subject.source == .tags ? "From tags" : "Pasted")
+                                .amgiFont(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .swipeActions {
+                            if subject.source == .manual {
+                                Button("Remove", role: .destructive) { confirmRemove = subject }
+                            }
+                        }
+                    }
+                    .onMove { from, to in
+                        Task { await model.moveSubjects(from: from, to: to) }
+                    }
+                } header: {
+                    Text("Subjects")
+                } footer: {
+                    Text("Subjects from tags update themselves when your decks change. Swipe a pasted subject to remove it.")
+                }
+            }
+        }
+        .navigationTitle(isFirstRun ? "Welcome to Plan" : "Plan Settings")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !isFirstRun {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button(isFirstRun ? "Start" : "Save") { save() }
+            }
+        }
+        .interactiveDismissDisabled(isFirstRun)
+        .onAppear {
+            draft = model.state.settings
+            if draft.examDate == nil { draft.examDate = defaultExamDate }
+            customTarget = draft.syllabusTargetDate != nil
+        }
+        .confirmationDialog(
+            "Remove \(confirmRemove?.name ?? "subject")?",
+            isPresented: Binding(get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Remove Subject and Its Progress", role: .destructive) {
+                if let id = confirmRemove?.id {
+                    Task { await model.removeSubject(id: id) }
+                }
+                confirmRemove = nil
+            }
+        }
+    }
+
+    private var defaultExamDate: Date {
+        Calendar.current.date(byAdding: .month, value: 4, to: Date()) ?? Date()
+    }
+
+    private var defaultTarget: Date {
+        let exam = draft.examDate ?? defaultExamDate
+        return Calendar.current.date(byAdding: .day, value: -30, to: exam) ?? exam
+    }
+
+    private func save() {
+        var settings = draft
+        if !customTarget { settings.syllabusTargetDate = nil }
+        if settings.examName.trimmingCharacters(in: .whitespaces).isEmpty { settings.examName = "NEET PG" }
+        Task { await model.saveSettings(settings) }
+        dismiss()
+    }
+}
+
+// MARK: - Add subject
+
+struct AddSubjectView: View {
+    let model: PlanModel
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var text = ""
+
+    private var preview: PlanSubject {
+        SyllabusBuilder.subject(named: name.isEmpty ? "New subject" : name, fromText: text)
+    }
+
+    var body: some View {
+        Form {
+            Section("Subject") {
+                TextField("Name, e.g. Surgery", text: $name)
+            }
+            Section {
+                TextEditor(text: $text)
+                    .frame(minHeight: 200)
+                    .font(.body)
+                    .autocorrectionDisabled()
+            } header: {
+                Text("Chapters")
+            } footer: {
+                Text("Paste one chapter per line. Start a line with # to begin a system, e.g. \"# GI Surgery\". Numbering and bullets are removed.")
+            }
+            if !text.isEmpty {
+                Section("Preview") {
+                    let p = preview
+                    Text("\(p.systems.count) system\(p.systems.count == 1 ? "" : "s"), \(p.chapters.count) chapter\(p.chapters.count == 1 ? "" : "s")")
+                    ForEach(p.systems.prefix(3)) { system in
+                        VStack(alignment: .leading) {
+                            Text(system.name).bold()
+                            Text(system.chapters.prefix(3).map(\.name).joined(separator: ", ") + (system.chapters.count > 3 ? "…" : ""))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Add Subject")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { dismiss() }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Add") {
+                    let subject = SyllabusBuilder.subject(named: name, fromText: text)
+                    Task { await model.addSubject(subject) }
+                    dismiss()
+                }
+                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || preview.chapters.isEmpty)
+            }
+        }
+    }
+}
+
+// MARK: - Marrow prompt help
+
+struct MarrowPromptHelpView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        List {
+            Section {
+                Text("Get asked \"Finished this video?\" every time you close Marrow. Vitals already knows which chapter comes next, so one tap marks it.")
+            }
+            Section("Set it up once") {
+                step(1, "Open the Shortcuts app and tap Automation, then New Automation.")
+                step(2, "Choose App, pick Marrow, select \"Is Closed\" and \"Run Immediately\".")
+                step(3, "Tap New Blank Automation, add the action \"Mark Video Watched\" from Vitals.")
+                step(4, "Leave \"Ask First\" switched on, then tap Done.")
+            }
+            Section("Other quick ways") {
+                Label("Say \"Mark video watched in Vitals\" to Siri.", systemImage: "mic")
+                Label("Settings › Accessibility › Touch › Back Tap › Double Tap › Mark Video Watched.", systemImage: "hand.tap")
+                Label("Add the Up Next widget and tap Watched.", systemImage: "square.grid.2x2")
+            }
+        }
+        .navigationTitle("Mark Videos from Marrow")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { dismiss() }
+            }
+        }
+    }
+
+    private func step(_ n: Int, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text("\(n)")
+                .font(.headline)
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(Color.accentColor.opacity(0.15)))
+            Text(text)
+        }
+        .padding(.vertical, 4)
+    }
+}

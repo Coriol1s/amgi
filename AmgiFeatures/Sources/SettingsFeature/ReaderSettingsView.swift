@@ -18,7 +18,7 @@ import AppShared
 /// own pass and weren't gating any current user flow.
 struct ReaderSettingsView: View {
     @Shared(.appStorage(ReaderPreferences.Keys.showTab))
-    private var showTab: Bool = true
+    private var showTab: Bool = false
 
     @Shared(.appStorage(ReaderPreferences.Keys.tapLookup))
     private var tapLookup: Bool = true

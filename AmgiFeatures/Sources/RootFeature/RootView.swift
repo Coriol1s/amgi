@@ -43,7 +43,8 @@ public struct RootView: View {
     @State private var lastLoad = Date()
 
     @Shared(.appStorage(ReaderPreferences.Keys.showTab))
-    private var showReaderTab: Bool = true
+    private var showReaderTab: Bool = false
+    @State private var selectedTab: MainTab = .plan
 
     public var body: some View {
         routed
@@ -80,6 +81,16 @@ public struct RootView: View {
                 }
             }
             .onOpenURL { url in
+                if url.scheme == PlanLink.scheme, url.host == PlanLink.host {
+                    selectedTab = .plan
+                    if let mark = PlanLink.parseMark(url) {
+                        Task {
+                            try? await PlanRepository.mark(chapterID: mark.chapterID, kind: mark.kind)
+                            refreshID = UUID()
+                        }
+                    }
+                    return
+                }
                 if let link = WordSpotlightLink(url: url) {
                     wordSheet = .word(link)
                     return
@@ -145,7 +156,8 @@ public struct RootView: View {
             refreshID: refreshID,
             showReaderTab: showReaderTab,
             onImport: { showImport = true },
-            onSelectStudyDeck: { pendingReviewDeckId = $0 }
+            onSelectStudyDeck: { pendingReviewDeckId = $0 },
+            selection: $selectedTab
         )
         .alert(
             "Couldn't switch profile",

@@ -38,5 +38,32 @@ struct AmgiShortcuts: AppShortcutsProvider {
             shortTitle: "Cards Due",
             systemImageName: "tray.full"
         )
+        AppShortcut(
+            intent: MarkVideoWatchedIntent(),
+            phrases: [
+                "Mark video watched in \(.applicationName)",
+                "I finished a video in \(.applicationName)",
+            ],
+            shortTitle: "Mark Video Watched",
+            systemImageName: "checkmark.circle"
+        )
+        AppShortcut(
+            intent: LogQBankIntent(),
+            phrases: [
+                "Log QBank in \(.applicationName)",
+                "I finished a QBank in \(.applicationName)",
+            ],
+            shortTitle: "Log QBank",
+            systemImageName: "list.bullet.clipboard"
+        )
+        AppShortcut(
+            intent: ExamCountdownIntent(),
+            phrases: [
+                "How many days until my exam in \(.applicationName)",
+                "Exam countdown in \(.applicationName)",
+            ],
+            shortTitle: "Days Until Exam",
+            systemImageName: "calendar"
+        )
     }
 }

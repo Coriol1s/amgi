@@ -8,6 +8,7 @@
 import AppCore
 import AnkiKit
 import DecksFeature
+import PlanFeature
 import ReaderFeature
 import SettingsFeature
 import StatsFeature
@@ -34,11 +35,7 @@ struct MainTabView: View {
 
     @Environment(\.startSync) private var startSync
 
-    private enum MainTab: Hashable {
-        case library, read, study, stats, settings
-    }
-
-    @State private var selection: MainTab = .library
+    @Binding var selection: MainTab
 
     var body: some View {
         TabView(selection: $selection) {
@@ -52,17 +49,19 @@ struct MainTabView: View {
                     )
                 }
             }
-            // 2. Reader and 3. Study both live in ReaderFeature.
+            // 2. Plan: exam countdown, syllabus progress and cards due. It
+            //    replaces the Study tab, whose due-cards summary it carries.
+            Tab("Plan", systemImage: "calendar.badge.checkmark", value: MainTab.plan) {
+                NavigationStack {
+                    PlanView(refreshID: refreshID, onStudyDeck: onSelectStudyDeck)
+                }
+            }
+            // 3. Reader (off by default; Settings › Reader brings it back).
             if showReaderTab {
                 Tab("Read", systemImage: "book", value: MainTab.read) {
                     NavigationStack {
                         ReaderLibraryView(refreshID: refreshID)
                     }
-                }
-            }
-            Tab("Study", systemImage: "graduationcap", value: MainTab.study) {
-                NavigationStack {
-                    StudyLandingView(onSelectDeck: onSelectStudyDeck)
                 }
             }
             // 4. Stats
@@ -87,3 +86,9 @@ struct MainTabView: View {
     }
 
 }
+
+/// The tabs, lifted out so RootView can switch tabs from a deep link.
+enum MainTab: Hashable {
+    case library, plan, read, stats, settings
+}
+

@@ -1,0 +1,197 @@
+//
+//  PlanRepository.swift
+//  AppShared
+//
+//  Loads and saves the study plan in the Anki collection config, keeps the
+//  syllabus in step with the collection's tags, and writes the Plan widget
+//  snapshot. Shared by the Plan tab, the deep-link handler and the intents.
+//
+
+public import AppCore
+import AnkiClients
+import AnkiKit
+import Dependencies
+public import Foundation
+import OSLog
+import WidgetKit
+
+public enum PlanRepository {
+    private static var log: Logger { Log.plan }
+
+    private static func decoder() -> JSONDecoder {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        return d
+    }
+
+    private static func encoder() -> JSONEncoder {
+        let e = JSONEncoder()
+        e.dateEncodingStrategy = .iso8601
+        e.outputFormatting = [.sortedKeys]
+        return e
+    }
+
+    private static func read<T: Decodable>(_ type: T.Type, key: String) async throws -> T? {
+        @Dependency(\.planDataClient) var client
+        guard let data = try await client.load(key) else { return nil }
+        do {
+            return try decoder().decode(T.self, from: data)
+        } catch {
+            log.error("Couldn't decode \(key): \(error)")
+            return nil
+        }
+    }
+
+    private static func write<T: Encodable>(_ value: T, key: String) async throws {
+        @Dependency(\.planDataClient) var client
+        try await client.save(key, try encoder().encode(value))
+    }
+
+    // MARK: - Load
+
+    public static func load() async throws -> PlanState {
+        let settings = try await read(PlanSettings.self, key: PlanKeys.settings) ?? PlanSettings()
+        let syllabus = try await read(PlanSyllabus.self, key: PlanKeys.syllabus) ?? PlanSyllabus()
+        let progress = try await read(PlanProgress.self, key: PlanKeys.progress) ?? PlanProgress()
+        return PlanState(settings: settings, syllabus: syllabus, progress: progress)
+    }
+
+    // MARK: - Save
+
+    public static func saveSettings(_ settings: PlanSettings) async throws {
+        try await write(settings, key: PlanKeys.settings)
+    }
+
+    public static func saveSyllabus(_ syllabus: PlanSyllabus) async throws {
+        try await write(syllabus, key: PlanKeys.syllabus)
+    }
+
+    /// Applies `change` to the stored progress (re-read first, so an edit
+    /// never overwrites newer data from sync) and returns the result.
+    @discardableResult
+    public static func updateProgress(_ change: @Sendable (inout PlanProgress) -> Void) async throws -> PlanProgress {
+        var progress = try await read(PlanProgress.self, key: PlanKeys.progress) ?? PlanProgress()
+        change(&progress)
+        try await write(progress, key: PlanKeys.progress)
+        return progress
+    }
+
+    @discardableResult
+    public static func setDone(_ kind: PlanItemKind, chapterID: String, done: Bool, result: QBankResult? = nil) async throws -> PlanProgress {
+        try await updateProgress { progress in
+            var p = progress[chapterID]
+            p.set(kind, done: done)
+            if kind == .qbank, done { p.qbankResult = result }
+            progress[chapterID] = p
+        }
+    }
+
+    // MARK: - Syllabus from tags
+
+    /// Rebuilds tag-backed subjects from the collection's tags and saves the
+    /// syllabus when it changed. Manual subjects are kept as they are.
+    @discardableResult
+    public static func refreshSyllabusFromTags(_ current: PlanSyllabus) async throws -> PlanSyllabus {
+        @Dependency(\.planDataClient) var client
+        @Dependency(\.deckClient) var deckClient
+        let tags = try await client.allTags()
+        let deckNames = (try? await deckClient.fetchAll().map(\.name)) ?? []
+        let rebuilt = SyllabusBuilder.subjects(fromTags: tags, deckNames: deckNames)
+        let merged = SyllabusBuilder.merge(existing: current, rebuiltFromTags: rebuilt)
+        if merged != current {
+            try await saveSyllabus(merged)
+        }
+        return merged
+    }
+
+    // MARK: - Cards
+
+    /// Cards seen / total / due for a chapter's tag.
+    public struct CardCounts: Sendable, Equatable {
+        public var total: Int
+        public var seen: Int
+        public var due: Int
+        public var fraction: Double { total > 0 ? Double(seen) / Double(total) : 0 }
+    }
+
+    public static func cardCounts(forTagQuery tagQuery: String) async -> CardCounts? {
+        @Dependency(\.planDataClient) var client
+        do {
+            let total = try await client.countCards(tagQuery)
+            guard total > 0 else { return CardCounts(total: 0, seen: 0, due: 0) }
+            let seen = try await client.countCards("\(tagQuery) -is:new")
+            let due = try await client.countCards("\(tagQuery) is:due")
+            return CardCounts(total: total, seen: seen, due: due)
+        } catch {
+            log.error("Card counts failed for \(tagQuery): \(error)")
+            return nil
+        }
+    }
+
+    public static func tagQuery(for chapter: PlanChapter) -> String? {
+        chapter.tag.map { "\"tag:\($0)\"" }
+    }
+
+    // MARK: - Widgets
+
+    /// Writes the Plan widget snapshot and reloads widget timelines.
+    public static func writeWidgetSnapshot(_ state: PlanState, cardsDue: Int? = nil) {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return }
+        let tally = PlanMath.tally(state.syllabus.allChapters, progress: state.progress)
+        let today = PlanMath.today(state.progress)
+        let due = cardsDue ?? WidgetSnapshotStore.read(deckId: 0)?.totalDue ?? 0
+        let reviewDays = reviewActiveDays()
+        let snapshot = PlanWidgetSnapshot(
+            examName: state.settings.examName,
+            examDate: state.settings.examDate,
+            syllabusFraction: tally.fraction,
+            streak: PlanMath.streak(activeDays: PlanMath.activeDays(state.progress).union(reviewDays)),
+            next: PlanMath.next(in: state, preferring: .video),
+            videosToday: today.videos,
+            qbanksToday: today.qbanks,
+            videoGoal: state.settings.dailyVideoGoal,
+            qbankGoal: state.settings.dailyQBankGoal,
+            cardsDue: due
+        )
+        do {
+            try PlanWidgetSnapshotStore.write(snapshot)
+            WidgetCenter.shared.reloadAllTimelines()
+        } catch {
+            log.error("Plan widget snapshot not written: \(error)")
+        }
+    }
+
+    /// Days with card reviews in the last week, from the deck widget snapshot.
+    public static func reviewActiveDays(calendar: Calendar = .current, now: Date = Date()) -> Set<Date> {
+        guard let snapshot = WidgetSnapshotStore.read(deckId: 0) else { return [] }
+        var days = Set<Date>()
+        let base = calendar.startOfDay(for: snapshot.snapshotDate)
+        for (index, count) in snapshot.lastSevenDays.enumerated() where count > 0 {
+            if let day = calendar.date(byAdding: .day, value: index - 6, to: base) {
+                days.insert(day)
+            }
+        }
+        return days
+    }
+
+    // MARK: - Intents and deep links
+
+    /// Marks the next item of `kind` in syllabus order. Returns what was marked.
+    public static func markNext(_ kind: PlanItemKind) async throws -> PlanNextItem? {
+        var state = try await load()
+        guard let next = PlanMath.next(in: state, preferring: kind) else { return nil }
+        state.progress = try await setDone(kind, chapterID: next.chapterID, done: true)
+        writeWidgetSnapshot(state)
+        return next
+    }
+
+    /// Marks a specific chapter item, from a widget or notification link.
+    public static func mark(chapterID: String, kind: PlanItemKind) async throws {
+        var state = try await load()
+        if kind == .qbank, state.progress[chapterID].video == nil {
+            _ = try await setDone(.video, chapterID: chapterID, done: true)
+        }
+        state.progress = try await setDone(kind, chapterID: chapterID, done: true)
+        writeWidgetSnapshot(state)
+    }
+}

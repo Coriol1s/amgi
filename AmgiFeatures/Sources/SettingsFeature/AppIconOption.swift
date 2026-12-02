@@ -26,7 +26,7 @@ enum AppIconOption: CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
-        case .standard: "Dojang"
+        case .standard: "Vitals"
         case .handwritten: "Handwritten"
         case .deepTeal: "Deep Teal"
         case .midnight: "Midnight"

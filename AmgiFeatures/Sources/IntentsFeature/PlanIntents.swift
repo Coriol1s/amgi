@@ -1,0 +1,112 @@
+//
+//  PlanIntents.swift
+//  IntentsFeature
+//
+//  Shortcuts actions for the Plan tab. They run headless inside the app's
+//  process, so the close-Marrow automation, Siri and Back Tap can mark the
+//  next chapter without opening Vitals.
+//
+
+import AppCore
+import AppShared
+public import AppIntents
+import Foundation
+
+/// "Mark video watched in Vitals" — ticks the next unwatched chapter.
+public struct MarkVideoWatchedIntent: AppIntent {
+    public init() {}
+
+    public static let title: LocalizedStringResource = "Mark Video Watched"
+    public static let description = IntentDescription(
+        "Marks the next unwatched chapter's video as watched. With Ask First on, it asks before marking — useful in an automation that runs when you close your video app.",
+        categoryName: "Plan"
+    )
+    public static let openAppWhenRun = false
+
+    @Parameter(title: "Ask First", default: true)
+    public var askFirst: Bool
+
+    public static var parameterSummary: some ParameterSummary {
+        Summary("Mark the next video watched") {
+            \.$askFirst
+        }
+    }
+
+    public func perform() async throws -> some IntentResult & ProvidesDialog {
+        let state = try await PlanRepository.load()
+        guard let next = PlanMath.next(in: state, preferring: .video) else {
+            return .result(dialog: "Every video in your plan is already marked watched.")
+        }
+        if askFirst {
+            try await requestConfirmation(result: .result(dialog: "Finished \(next.chapterName)?"))
+        }
+        _ = try await PlanRepository.setDone(.video, chapterID: next.chapterID, done: true)
+        var updated = state
+        updated.progress[next.chapterID].set(.video, done: true)
+        PlanRepository.writeWidgetSnapshot(updated)
+        let after = PlanMath.next(in: updated, preferring: .video)
+        if let after {
+            return .result(dialog: "Marked \(next.chapterName). Next up: \(after.chapterName).")
+        }
+        return .result(dialog: "Marked \(next.chapterName). That was the last video in your plan!")
+    }
+}
+
+/// "Log QBank in Vitals" — records the QBank for the next chapter whose video
+/// is watched but QBank isn't, with an optional score.
+public struct LogQBankIntent: AppIntent {
+    public init() {}
+
+    public static let title: LocalizedStringResource = "Log QBank"
+    public static let description = IntentDescription(
+        "Marks the QBank done for the next chapter you've watched but not yet practised, with an optional score.",
+        categoryName: "Plan"
+    )
+    public static let openAppWhenRun = false
+
+    @Parameter(title: "Correct")
+    public var correct: Int?
+
+    @Parameter(title: "Questions")
+    public var total: Int?
+
+    public static var parameterSummary: some ParameterSummary {
+        Summary("Log QBank with \(\.$correct) out of \(\.$total)")
+    }
+
+    public func perform() async throws -> some IntentResult & ProvidesDialog {
+        let state = try await PlanRepository.load()
+        guard let next = PlanMath.next(in: state, preferring: .qbank) else {
+            return .result(dialog: "No QBank is waiting: mark a video watched first.")
+        }
+        var result: QBankResult?
+        if let correct, let total, total > 0, correct <= total {
+            result = QBankResult(correct: correct, total: total)
+        }
+        _ = try await PlanRepository.setDone(.qbank, chapterID: next.chapterID, done: true, result: result)
+        var updated = state
+        updated.progress[next.chapterID].set(.qbank, done: true)
+        PlanRepository.writeWidgetSnapshot(updated)
+        if let result {
+            return .result(dialog: "Logged \(next.chapterName): \(result.correct) of \(result.total).")
+        }
+        return .result(dialog: "Logged the QBank for \(next.chapterName).")
+    }
+}
+
+/// "How many days until my exam in Vitals".
+public struct ExamCountdownIntent: AppIntent {
+    public init() {}
+
+    public static let title: LocalizedStringResource = "Days Until Exam"
+    public static let description = IntentDescription("Reports how many days are left until your exam.", categoryName: "Plan")
+    public static let openAppWhenRun = false
+
+    public func perform() async throws -> some IntentResult & ReturnsValue<Int> & ProvidesDialog {
+        let state = try await PlanRepository.load()
+        guard let days = PlanMath.daysUntilExam(state.settings) else {
+            return .result(value: 0, dialog: "Set your exam date in the Plan tab first.")
+        }
+        return .result(value: days, dialog: "\(days) days until \(state.settings.examName).")
+    }
+}

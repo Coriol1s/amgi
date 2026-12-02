@@ -307,6 +307,19 @@ let project = AmgiModule.project(
             watchOS: true
         ),
         AmgiModule.target(
+            "PlanFeature",
+            package: "AmgiFeatures",
+            dependencies: [
+                .target(name: "AppCore"),
+                .target(name: "AppShared"),
+                .project(target: "AnkiKit", path: .relativeToRoot(".")),
+                .project(target: "AnkiClients", path: .relativeToRoot(".")),
+                .project(target: "Theme", path: .relativeToRoot("AmgiUI")),
+                .project(target: "UI", path: .relativeToRoot("AmgiUI")),
+                .external(name: "Dependencies"),
+            ]
+        ),
+        AmgiModule.target(
             "IntentsFeature",
             package: "AmgiFeatures",
             dependencies: [
@@ -324,6 +337,7 @@ let project = AmgiModule.project(
                 .target(name: "AppCore"),
                 .target(name: "AppShared"),
                 .target(name: "DecksFeature"),
+                .target(name: "PlanFeature"),
                 .target(name: "ReaderFeature"),
                 .target(name: "ReviewFeature"),
                 .target(name: "SettingsFeature"),

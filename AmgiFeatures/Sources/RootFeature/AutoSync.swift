@@ -14,6 +14,7 @@ import AppCore
 import AppShared
 import Dependencies
 import Foundation
+import OSLog
 import UIKit
 
 @MainActor

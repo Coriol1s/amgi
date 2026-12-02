@@ -21,7 +21,7 @@ What Amgi does today. For how it is put together, see [ARCHITECTURE.md](ARCHITEC
 - **Weak areas** — per chapter: fail rate over 30 days, probably-forgotten cards (FSRS), cards failed 3+ times and QBank score; weakest first or by subject, with a Study button that builds a filtered deck of the weak cards.
 - **Reminders** — a morning plan, an evening nudge when today's goals aren't met, and per-task reminders, all local notifications.
 - **Auto-sync** — syncs on opening (if 10 minutes have passed) and on leaving the app, when a sync server is signed in.
-- **Widgets** — Exam Countdown (small, lock screen) and Up Next (medium, with Watched / QBank buttons that open the app and mark the chapter).
+- **Widgets** — Exam Countdown (small, lock screen); Up Next (medium) whose Watched / QBank buttons tick the chapter right in the widget and move on to the next one (the app saves the tick next time it opens); Today's Goals (lock screen ring or line, or small) with videos, QBanks and tasks done today.
 
 ## Decks
 
@@ -56,6 +56,8 @@ What Amgi does today. For how it is put together, see [ARCHITECTURE.md](ARCHITEC
 - **Offline-first** — everything works offline; sync when you have a connection.
 
 ## Statistics
+
+The Stats tab has four sections: **Overview** (days left, syllabus %, streak, projected finish date, a 12-week heatmap of videos, QBanks and card reviews together, readiness by subject from videos, QBank score and card retention, and planned-vs-done tasks per week), **Syllabus** (chapters finished over time against the line that meets your target, progress by subject and by revision round), **QBank** (weekly score and question counts, chapters under 60% with a button to study their weak cards, and chapters where QBank score and card results disagree) and **Cards**, the flashcard dashboard below.
 
 - **Dashboard** — all-time and windowed summaries (reviewed, time, young, mature, new, relearn), future-due forecast with backlog toggle, stacked review history, and card count breakdown.
 - **Review heatmap** — full-year contribution-style heatmap that auto-scrolls to today, with a streak counter.

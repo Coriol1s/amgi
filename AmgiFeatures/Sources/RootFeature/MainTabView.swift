@@ -11,7 +11,6 @@ import DecksFeature
 import PlanFeature
 import ReaderFeature
 import SettingsFeature
-import StatsFeature
 import SwiftUI
 import SyncFeature
 
@@ -67,7 +66,7 @@ struct MainTabView: View {
             // 4. Stats
             Tab("Stats", systemImage: "chart.bar", value: MainTab.stats) {
                 NavigationStack {
-                    StatsDashboardView(refreshID: refreshID)
+                    StatsHubView(refreshID: refreshID, onStudyDeck: onSelectStudyDeck)
                 }
             }
             // 5. Settings

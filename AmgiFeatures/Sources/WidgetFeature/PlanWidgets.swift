@@ -7,6 +7,7 @@
 //
 
 import AppCore
+import AppIntents
 import Foundation
 public import SwiftUI
 import Theme
@@ -186,24 +187,22 @@ private struct PlanUpNextView: View {
             Spacer(minLength: 0)
             if let next = snapshot?.next {
                 HStack(spacing: 8) {
-                    if let url = PlanLink.mark(chapterID: next.chapterID, kind: .video) {
-                        Link(destination: url) {
-                            Label("Watched", systemImage: "checkmark")
-                                .amgiFont(.captionBold)
-                                .frame(maxWidth: .infinity, minHeight: 40)
-                                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.accent))
-                                .foregroundStyle(.white)
-                        }
+                    Button(intent: MarkFromWidgetIntent(chapterID: next.chapterID, kind: .video)) {
+                        Label("Watched", systemImage: "checkmark")
+                            .amgiFont(.captionBold)
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.accent))
+                            .foregroundStyle(.white)
                     }
-                    if let url = PlanLink.mark(chapterID: next.chapterID, kind: .qbank) {
-                        Link(destination: url) {
-                            Label("QBank", systemImage: "checkmark")
-                                .amgiFont(.captionBold)
-                                .frame(maxWidth: .infinity, minHeight: 40)
-                                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.warning.opacity(0.15)))
-                                .foregroundStyle(palette.warning)
-                        }
+                    .buttonStyle(.plain)
+                    Button(intent: MarkFromWidgetIntent(chapterID: next.chapterID, kind: .qbank)) {
+                        Label("QBank", systemImage: "checkmark")
+                            .amgiFont(.captionBold)
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.warning.opacity(0.15)))
+                            .foregroundStyle(palette.warning)
                     }
+                    .buttonStyle(.plain)
                 }
             }
             if let snapshot {
@@ -215,6 +214,109 @@ private struct PlanUpNextView: View {
             }
         }
         .foregroundStyle(palette.textPrimary)
+        .containerBackground(palette.surface, for: .widget)
+        .widgetURL(PlanLink.open)
+    }
+}
+
+// MARK: - Tick from the widget
+
+/// Runs in the widget: records the mark for the app to save, and moves the
+/// widget on to the next chapter straight away.
+struct MarkFromWidgetIntent: AppIntent {
+    static let title: LocalizedStringResource = "Mark Chapter Done"
+    static let isDiscoverable = false
+
+    @Parameter(title: "Chapter") var chapterID: String
+    @Parameter(title: "Item") var kindRaw: String
+
+    init() {}
+
+    init(chapterID: String, kind: PlanItemKind) {
+        self.chapterID = chapterID
+        self.kindRaw = kind.rawValue
+    }
+
+    func perform() async throws -> some IntentResult {
+        let kind = PlanItemKind(rawValue: kindRaw) ?? .video
+        PlanPendingMarks.append(PlanPendingMark(chapterID: chapterID, kind: kind))
+        if var snapshot = PlanWidgetSnapshotStore.read() {
+            if kind == .video { snapshot.videosToday += 1 } else { snapshot.qbanksToday += 1 }
+            if kind == .video || snapshot.next?.chapterID == chapterID {
+                let upcoming = (snapshot.upcoming ?? []).filter { $0.chapterID != chapterID }
+                snapshot.next = upcoming.first
+                snapshot.upcoming = upcoming
+            }
+            try? PlanWidgetSnapshotStore.write(snapshot)
+        }
+        return .result()
+    }
+}
+
+// MARK: - Today's goals (lock screen)
+
+public struct PlanTodayWidget: Widget {
+    public init() {}
+
+    public var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "VitalsTodayWidget", provider: PlanProvider()) { entry in
+            PlanTodayView(entry: entry)
+        }
+        .configurationDisplayName("Today's Goals")
+        .description("Videos, QBanks and tasks done today.")
+        .supportedFamilies([.accessoryCircular, .accessoryRectangular, .systemSmall])
+    }
+}
+
+private struct PlanTodayView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.widgetFamily) private var family
+    let entry: PlanEntry
+
+    var body: some View {
+        let palette = ThemeManager.shared.palette(for: colorScheme)
+        let s = entry.snapshot
+        // Counts are for the snapshot's day; a new day starts at zero.
+        let sameDay = s.map { Calendar.current.isDate($0.snapshotDate, inSameDayAs: entry.date) } ?? false
+        let videos = sameDay ? (s?.videosToday ?? 0) : 0
+        let qbanks = sameDay ? (s?.qbanksToday ?? 0) : 0
+        let fraction = sameDay ? (s?.goalFraction ?? 0) : 0
+        Group {
+            switch family {
+            case .accessoryCircular:
+                Gauge(value: fraction) {
+                    Image(systemName: "checkmark")
+                } currentValueLabel: {
+                    Text("\(Int((fraction * 100).rounded()))%")
+                }
+                .gaugeStyle(.accessoryCircular)
+            case .accessoryRectangular:
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Today").font(.headline)
+                    Text("\(videos)/\(s?.videoGoal ?? 0) videos · \(qbanks)/\(s?.qbankGoal ?? 0) QBanks").font(.caption)
+                    if let total = s?.tasksTotal, total > 0, sameDay {
+                        Text("\(s?.tasksDone ?? 0)/\(total) tasks").font(.caption)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            default:
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("TODAY").amgiFont(.micro).foregroundStyle(palette.textSecondary)
+                    Gauge(value: fraction) { EmptyView() }
+                        .gaugeStyle(.accessoryLinearCapacity)
+                        .tint(palette.positive)
+                    Label("\(videos)/\(s?.videoGoal ?? 0) videos", systemImage: "play.rectangle")
+                    Label("\(qbanks)/\(s?.qbankGoal ?? 0) QBanks", systemImage: "list.bullet.clipboard")
+                    if let total = s?.tasksTotal, total > 0, sameDay {
+                        Label("\(s?.tasksDone ?? 0)/\(total) tasks", systemImage: "checklist")
+                    }
+                    Spacer(minLength: 0)
+                }
+                .amgiFont(.caption)
+                .foregroundStyle(palette.textPrimary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+        }
         .containerBackground(palette.surface, for: .widget)
         .widgetURL(PlanLink.open)
     }

@@ -145,12 +145,22 @@ public enum PlanRepository {
     // MARK: - Widgets
 
     /// Writes the Plan widget snapshot and reloads widget timelines.
-    public static func writeWidgetSnapshot(_ state: PlanState, cardsDue: Int? = nil) {
+    public static func writeWidgetSnapshot(_ state: PlanState, cardsDue: Int? = nil, tasks: PlanTaskList? = nil) {
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return }
         let tally = PlanMath.tally(state.syllabus.allChapters, progress: state.progress)
         let today = PlanMath.today(state.progress)
         let due = cardsDue ?? WidgetSnapshotStore.read(deckId: 0)?.totalDue ?? 0
         let reviewDays = reviewActiveDays()
+        var upcoming: [PlanNextItem] = []
+        outer: for subject in state.syllabus.subjects {
+            for system in subject.systems {
+                for chapter in system.chapters where state.progress[chapter.id].video == nil {
+                    upcoming.append(PlanNextItem(chapterID: chapter.id, chapterName: chapter.name, systemName: system.name, subjectName: subject.name, kind: .video))
+                    if upcoming.count >= 4 { break outer }
+                }
+            }
+        }
+        let todayTasks = tasks.map { PlanSchedule.tasks(on: Date(), in: $0, progress: state.progress) }
         let snapshot = PlanWidgetSnapshot(
             examName: state.settings.examName,
             examDate: state.settings.examDate,
@@ -161,7 +171,10 @@ public enum PlanRepository {
             qbanksToday: today.qbanks,
             videoGoal: state.settings.dailyVideoGoal,
             qbankGoal: state.settings.dailyQBankGoal,
-            cardsDue: due
+            cardsDue: due,
+            upcoming: upcoming,
+            tasksDone: todayTasks?.filter { $0.isDone(in: state.progress) }.count,
+            tasksTotal: todayTasks?.count
         )
         do {
             try PlanWidgetSnapshotStore.write(snapshot)
@@ -193,6 +206,29 @@ public enum PlanRepository {
         state.progress = try await setDone(kind, chapterID: next.chapterID, done: true)
         writeWidgetSnapshot(state)
         return next
+    }
+
+    /// Saves marks made from widgets while the app wasn't running.
+    /// Returns true when there were any.
+    @discardableResult
+    public static func applyPendingMarks() async -> Bool {
+        let marks = PlanPendingMarks.load()
+        guard !marks.isEmpty else { return false }
+        PlanPendingMarks.clear()
+        do {
+            try await updateProgress { progress in
+                for mark in marks {
+                    var p = progress[mark.chapterID]
+                    if !p.isDone(mark.kind) { p.set(mark.kind, done: true, at: mark.date) }
+                    if mark.kind == .qbank, p.video == nil { p.set(.video, done: true, at: mark.date) }
+                    progress[mark.chapterID] = p
+                }
+            }
+            return true
+        } catch {
+            log.error("Pending widget marks not saved: \(error)")
+            return false
+        }
     }
 
     /// Marks a specific chapter item, from a widget or notification link.

@@ -16,5 +16,6 @@ struct AmgiWidgetBundle: WidgetBundle {
         WordSpotlightWidget()
         PlanCountdownWidget()
         PlanUpNextWidget()
+        PlanTodayWidget()
     }
 }

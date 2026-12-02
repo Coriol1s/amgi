@@ -19,6 +19,12 @@ public struct PlanWidgetSnapshot: Codable, Sendable, Equatable {
     public var qbankGoal: Int
     public var cardsDue: Int
     public var snapshotDate: Date
+    /// The next few unwatched chapters, so a widget tap can move on to the
+    /// next one before the app runs.
+    public var upcoming: [PlanNextItem]?
+    /// Planner tasks for today: done and total.
+    public var tasksDone: Int?
+    public var tasksTotal: Int?
 
     public init(
         examName: String,
@@ -31,7 +37,10 @@ public struct PlanWidgetSnapshot: Codable, Sendable, Equatable {
         videoGoal: Int,
         qbankGoal: Int,
         cardsDue: Int,
-        snapshotDate: Date = Date()
+        snapshotDate: Date = Date(),
+        upcoming: [PlanNextItem]? = nil,
+        tasksDone: Int? = nil,
+        tasksTotal: Int? = nil
     ) {
         self.examName = examName
         self.examDate = examDate
@@ -44,6 +53,16 @@ public struct PlanWidgetSnapshot: Codable, Sendable, Equatable {
         self.qbankGoal = qbankGoal
         self.cardsDue = cardsDue
         self.snapshotDate = snapshotDate
+        self.upcoming = upcoming
+        self.tasksDone = tasksDone
+        self.tasksTotal = tasksTotal
+    }
+
+    /// Today's goals met, as a fraction (videos + QBanks).
+    public var goalFraction: Double {
+        let goal = videoGoal + qbankGoal
+        guard goal > 0 else { return 0 }
+        return min(1, Double(min(videosToday, videoGoal) + min(qbanksToday, qbankGoal)) / Double(goal))
     }
 
     /// Days left counted from `now`, so the widget stays right past midnight
@@ -115,5 +134,37 @@ public enum PlanLink {
               let kind = items.first(where: { $0.name == "kind" })?.value.flatMap(PlanItemKind.init(rawValue:))
         else { return nil }
         return (chapter, kind)
+    }
+}
+
+/// Marks made from a widget, waiting for the app to save them.
+public struct PlanPendingMark: Codable, Sendable, Equatable {
+    public var chapterID: String
+    public var kind: PlanItemKind
+    public var date: Date
+
+    public init(chapterID: String, kind: PlanItemKind, date: Date = Date()) {
+        self.chapterID = chapterID
+        self.kind = kind
+        self.date = date
+    }
+}
+
+public enum PlanPendingMarks {
+    private static let key = "vitals.plan.pendingMarks"
+
+    public static func load() -> [PlanPendingMark] {
+        guard let data = AppGroup.defaults.data(forKey: key) else { return [] }
+        return (try? JSONDecoder().decode([PlanPendingMark].self, from: data)) ?? []
+    }
+
+    public static func append(_ mark: PlanPendingMark) {
+        var marks = load()
+        marks.append(mark)
+        if let data = try? JSONEncoder().encode(marks) { AppGroup.defaults.set(data, forKey: key) }
+    }
+
+    public static func clear() {
+        AppGroup.defaults.removeObject(forKey: key)
     }
 }

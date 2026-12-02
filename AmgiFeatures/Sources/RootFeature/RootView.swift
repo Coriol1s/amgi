@@ -73,6 +73,9 @@ public struct RootView: View {
                     Task { await writeWidgetSnapshot() }
                     Task { await wordSpotlight.refreshIfNeeded() }
                     Task {
+                        if await PlanRepository.applyPendingMarks() { refreshID = UUID() }
+                    }
+                    Task {
                         if await AutoSync.run() {
                             store.invalidateAll()
                             refreshID = UUID()

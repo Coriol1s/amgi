@@ -74,6 +74,7 @@ final class PlanModel {
 
     func load() async {
         do {
+            await PlanRepository.applyPendingMarks()
             var loadedState = try await PlanRepository.load()
             loadedState.syllabus = try await PlanRepository.refreshSyllabusFromTags(loadedState.syllabus)
             state = loadedState
@@ -86,13 +87,13 @@ final class PlanModel {
             loaded = true
         }
         await loadCards()
-        PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total)
+        PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks)
         await PlanNotifications.reschedule(state: state, tasks: tasks, cardsDue: cards.total)
     }
 
     /// Re-run after any change: widgets and notifications follow the plan.
     func afterChange() {
-        PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total)
+        PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks)
         let state = self.state, tasks = self.tasks, due = cards.total
         Task { await PlanNotifications.reschedule(state: state, tasks: tasks, cardsDue: due) }
     }

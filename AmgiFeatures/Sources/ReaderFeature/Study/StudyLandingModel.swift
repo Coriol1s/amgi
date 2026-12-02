@@ -56,12 +56,22 @@ final class StudyLandingModel {
                 )
             }
 
-            // 2. Total counts for the summary ring (sum of all decks, not just due)
-            let totalDue = allDecks.reduce(0) { $0 + $1.counts.total }
-            let totalNew = allDecks.reduce(0) { $0 + $1.counts.newCount }
-            let totalLearn = allDecks.reduce(0) { $0 + $1.counts.learnCount }
-            let totalReview = allDecks.reduce(0) { $0 + $1.counts.reviewCount }
-            let deckCount = dueDecks.count
+            // 2. Total counts for the summary ring. A parent's counts already
+            //    include its subdecks (capped by the parent's limits), so only
+            //    top-level decks are summed — summing the flattened tree counted
+            //    each card once per ancestor.
+            let totalDue = tree.reduce(0) { $0 + $1.counts.total }
+            let totalNew = tree.reduce(0) { $0 + $1.counts.newCount }
+            let totalLearn = tree.reduce(0) { $0 + $1.counts.learnCount }
+            let totalReview = tree.reduce(0) { $0 + $1.counts.reviewCount }
+            // Decks with cards of their own to study: leaves, so a parent and
+            // its children aren't each counted as a separate due deck.
+            func dueLeaves(_ nodes: [DeckTreeNode]) -> Int {
+                nodes.reduce(0) { sum, node in
+                    sum + (node.children.isEmpty ? (node.counts.total > 0 ? 1 : 0) : dueLeaves(node.children))
+                }
+            }
+            let deckCount = dueLeaves(tree)
 
             // 3. Build subtitle label from current weekday + deck count
             let weekday = Date().formatted(.dateTime.weekday(.wide))

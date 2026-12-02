@@ -108,7 +108,7 @@ jobs:
               -workspace AmgiApp/AmgiApp.xcworkspace \
               -scheme AmgiApp \
               -configuration Debug \
-              -destination 'generic/platform=iOS Simulator' \
+              -destination 'generic/platform=iOS Simulator' ARCHS=arm64 \
               -derivedDataPath "$DERIVED_DATA_PATH" \
               -disableAutomaticPackageResolution \
               -skipPackagePluginValidation \
@@ -119,7 +119,7 @@ jobs:
               -workspace AmgiApp/AmgiApp.xcworkspace \
               -scheme AmgiApp \
               -configuration Debug \
-              -destination 'generic/platform=iOS Simulator' \
+              -destination 'generic/platform=iOS Simulator' ARCHS=arm64 \
               -derivedDataPath "$DERIVED_DATA_PATH" \
               -disableAutomaticPackageResolution \
               -skipPackagePluginValidation \

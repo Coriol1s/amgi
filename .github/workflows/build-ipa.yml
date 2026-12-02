@@ -63,17 +63,18 @@ jobs:
       - name: Install Rust nightly with rust-src
         run: rustup toolchain install "$NIGHTLY_TOOLCHAIN" --profile minimal --component rust-src
 
-      - name: Cache Rust build artifacts
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Restore Rust build artifacts
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             anki-bridge-rs/target
             anki-upstream/out
-          key: ${{ runner.os }}-rust-1.95-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-1.95-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-rust-1.95-
+            ${{ runner.os }}-${{ runner.arch }}-rust-1.95-
 
       - name: Install Homebrew dependencies
         run: |
@@ -86,6 +87,17 @@ jobs:
         run: |
           chmod +x ./scripts/build-xcframework.sh
           ./scripts/build-xcframework.sh
+
+      - name: Save Rust build artifacts
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            anki-bridge-rs/target
+            anki-upstream/out
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-1.95-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Generate Swift protobuf types
         run: |
@@ -100,6 +112,8 @@ jobs:
           ls -la AmgiApp/
 
       - name: Build Debug Simulator (Compatibility Smoke Check)
+        # The Rust engine has no x86_64 simulator slice, so skip on Intel runners.
+        if: ${{ !contains(inputs.runner || 'macos-26', 'intel') }}
         run: |
           set -o pipefail
           DERIVED_DATA_PATH="$RUNNER_TEMP/DerivedData"
@@ -108,7 +122,7 @@ jobs:
               -workspace AmgiApp/AmgiApp.xcworkspace \
               -scheme AmgiApp \
               -configuration Debug \
-              -destination 'generic/platform=iOS Simulator' ARCHS=arm64 \
+              -destination 'generic/platform=iOS Simulator' \
               -derivedDataPath "$DERIVED_DATA_PATH" \
               -disableAutomaticPackageResolution \
               -skipPackagePluginValidation \
@@ -119,7 +133,7 @@ jobs:
               -workspace AmgiApp/AmgiApp.xcworkspace \
               -scheme AmgiApp \
               -configuration Debug \
-              -destination 'generic/platform=iOS Simulator' ARCHS=arm64 \
+              -destination 'generic/platform=iOS Simulator' \
               -derivedDataPath "$DERIVED_DATA_PATH" \
               -disableAutomaticPackageResolution \
               -skipPackagePluginValidation \

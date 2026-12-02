@@ -8,6 +8,7 @@
 //
 
 import AppCore
+import AppShared
 import SwiftUI
 import Theme
 import UI

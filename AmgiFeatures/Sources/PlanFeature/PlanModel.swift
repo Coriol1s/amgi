@@ -9,6 +9,7 @@ import AnkiKit
 import Dependencies
 import Foundation
 import Observation
+import OSLog
 import SwiftUI
 
 /// One due deck row on the Plan tab.

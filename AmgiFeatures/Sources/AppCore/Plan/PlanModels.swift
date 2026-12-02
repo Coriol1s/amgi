@@ -14,6 +14,11 @@ public enum PlanKeys {
     public static let settings = "vitals.plan.settings"
     public static let syllabus = "vitals.plan.syllabus"
     public static let progress = "vitals.plan.progress"
+
+    /// Progress is kept per round: round 1 under the original key.
+    public static func progress(round: Int) -> String {
+        round <= 1 ? progress : "\(progress).r\(round)"
+    }
 }
 
 public struct PlanSettings: Codable, Sendable, Equatable {
@@ -24,19 +29,45 @@ public struct PlanSettings: Codable, Sendable, Equatable {
     public var syllabusTargetDate: Date?
     public var dailyVideoGoal: Int
     public var dailyQBankGoal: Int
+    /// Unsuspend a chapter's cards when its video is marked watched.
+    public var unsuspendOnWatched: Bool
+    /// 1 = first pass, 2 = Revision 1, 3 = Revision 2…
+    public var currentRound: Int
+    /// Show a celebration when a chapter, system or subject is finished.
+    public var celebrations: Bool
 
     public init(
         examName: String = "NEET PG",
         examDate: Date? = nil,
         syllabusTargetDate: Date? = nil,
         dailyVideoGoal: Int = 2,
-        dailyQBankGoal: Int = 1
+        dailyQBankGoal: Int = 1,
+        unsuspendOnWatched: Bool = false,
+        currentRound: Int = 1,
+        celebrations: Bool = true
     ) {
         self.examName = examName
         self.examDate = examDate
         self.syllabusTargetDate = syllabusTargetDate
         self.dailyVideoGoal = dailyVideoGoal
         self.dailyQBankGoal = dailyQBankGoal
+        self.unsuspendOnWatched = unsuspendOnWatched
+        self.currentRound = currentRound
+        self.celebrations = celebrations
+    }
+
+    // Decodes settings saved by older versions, which lack newer keys.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = PlanSettings()
+        examName = try c.decodeIfPresent(String.self, forKey: .examName) ?? d.examName
+        examDate = try c.decodeIfPresent(Date.self, forKey: .examDate)
+        syllabusTargetDate = try c.decodeIfPresent(Date.self, forKey: .syllabusTargetDate)
+        dailyVideoGoal = try c.decodeIfPresent(Int.self, forKey: .dailyVideoGoal) ?? d.dailyVideoGoal
+        dailyQBankGoal = try c.decodeIfPresent(Int.self, forKey: .dailyQBankGoal) ?? d.dailyQBankGoal
+        unsuspendOnWatched = try c.decodeIfPresent(Bool.self, forKey: .unsuspendOnWatched) ?? d.unsuspendOnWatched
+        currentRound = max(1, try c.decodeIfPresent(Int.self, forKey: .currentRound) ?? 1)
+        celebrations = try c.decodeIfPresent(Bool.self, forKey: .celebrations) ?? d.celebrations
     }
 
     /// The date the syllabus pace is measured against.
@@ -45,6 +76,12 @@ public struct PlanSettings: Codable, Sendable, Equatable {
         guard let examDate else { return nil }
         return Calendar.current.date(byAdding: .day, value: -30, to: examDate)
     }
+
+    public static func roundName(_ round: Int) -> String {
+        round <= 1 ? "Round 1" : "Revision \(round - 1)"
+    }
+
+    public var roundName: String { Self.roundName(currentRound) }
 }
 
 public struct PlanChapter: Codable, Sendable, Hashable, Identifiable {

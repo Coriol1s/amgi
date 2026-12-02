@@ -29,6 +29,7 @@ package struct PlanView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var model = PlanModel()
     @State private var sheet: PlanSheet?
+    @AppStorage("vitals.plan.syllabusAsMap") private var syllabusAsMap = true
 
     package var body: some View {
         ScrollView {
@@ -46,6 +47,7 @@ package struct PlanView: View {
                     Button("Add QBank Questions…", systemImage: "text.viewfinder") { sheet = .addQuestions }
                     Button("Add a Task…", systemImage: "checklist") { sheet = .addTask }
                     Button("Add a Subject…", systemImage: "plus") { sheet = .addSubject }
+                    Button("Catch Up from Screenshots…", systemImage: "checklist.checked") { sheet = .catchUp }
                     Button("Mark Videos from Marrow…", systemImage: "bolt") { sheet = .marrowHelp }
                     Button("Plan Settings", systemImage: "gearshape") { sheet = .settings }
                 } label: {
@@ -63,6 +65,9 @@ package struct PlanView: View {
         .sheet(item: $sheet) { which in
             NavigationStack { sheetContent(which) }
         }
+        .overlay(alignment: .top) { celebrationBanner }
+        .overlay(alignment: .bottom) { toastBanner }
+        .sensoryFeedback(.success, trigger: model.celebration?.id)
     }
 
     private struct TaskKey: Hashable {
@@ -85,6 +90,8 @@ package struct PlanView: View {
             TaskEditView(model: model, target: .new(defaultDay: Date()))
         case .addQuestions:
             AddQuestionsView(plan: model)
+        case .catchUp:
+            CatchUpView(model: model)
         }
     }
 
@@ -132,6 +139,53 @@ package struct PlanView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    // MARK: Celebration and toast
+
+    @ViewBuilder
+    private var celebrationBanner: some View {
+        if let c = model.celebration {
+            HStack(spacing: AmgiSpacing.md) {
+                Image(systemName: c.level == .chapter ? "checkmark.seal.fill" : "trophy.fill")
+                    .font(.system(size: 30))
+                    .foregroundStyle(c.level == .chapter ? palette.positive : palette.warning)
+                    .symbolEffect(.bounce, value: c.id)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(c.heading).amgiFont(.bodyEmphasis)
+                    Text(c.title).amgiFont(.caption).foregroundStyle(palette.textSecondary)
+                }
+                Spacer()
+            }
+            .padding(AmgiSpacing.lg)
+            .background(RoundedRectangle(cornerRadius: AmgiRadius.hero, style: .continuous).fill(palette.surfaceElevated).shadow(radius: 12, y: 4))
+            .padding(.horizontal, AmgiSpacing.lg)
+            .padding(.top, AmgiSpacing.sm)
+            .transition(.move(edge: .top).combined(with: .opacity))
+            .onTapGesture { model.celebration = nil }
+            .task(id: c.id) {
+                try? await Task.sleep(for: .seconds(c.level == .chapter ? 2.5 : 4))
+                withAnimation { model.celebration = nil }
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    @ViewBuilder
+    private var toastBanner: some View {
+        if let toast = model.toast {
+            Text(toast)
+                .amgiFont(.caption)
+                .padding(.horizontal, AmgiSpacing.lg)
+                .padding(.vertical, AmgiSpacing.sm)
+                .background(Capsule().fill(palette.surfaceElevated).shadow(radius: 8, y: 2))
+                .padding(.bottom, AmgiSpacing.lg)
+                .transition(.opacity)
+                .task(id: toast) {
+                    try? await Task.sleep(for: .seconds(3))
+                    withAnimation { model.toast = nil }
+                }
+        }
+    }
+
     // MARK: Countdown
 
     private var countdownCard: some View {
@@ -139,7 +193,7 @@ package struct PlanView: View {
             VStack(alignment: .leading, spacing: AmgiSpacing.md) {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: AmgiSpacing.xxs) {
-                        Text("\(model.state.settings.examName.uppercased()) IN")
+                        Text("\(model.state.settings.examName.uppercased()) IN · \(model.state.settings.roundName.uppercased())")
                             .amgiFont(.captionBold)
                             .foregroundStyle(palette.textSecondary)
                         if let days = model.daysLeft {
@@ -518,7 +572,18 @@ package struct PlanView: View {
     private var syllabusSection: some View {
         if !model.state.syllabus.subjects.isEmpty {
             VStack(alignment: .leading, spacing: AmgiSpacing.sm) {
-                PlanSectionHeader(title: "Syllabus")
+                HStack {
+                    PlanSectionHeader(title: "Syllabus")
+                    Picker("View", selection: $syllabusAsMap) {
+                        Image(systemName: "square.grid.2x2").tag(true).accessibilityLabel("Map")
+                        Image(systemName: "list.bullet").tag(false).accessibilityLabel("List")
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 110)
+                }
+                if syllabusAsMap {
+                    subjectMap
+                } else {
                 VStack(spacing: 0) {
                     ForEach(model.state.syllabus.subjects) { subject in
                         NavigationLink {
@@ -533,6 +598,50 @@ package struct PlanView: View {
                     }
                 }
                 .background(RoundedRectangle(cornerRadius: AmgiRadius.hero, style: .continuous).fill(palette.surface))
+                }
+            }
+        }
+    }
+
+    /// All subjects as tiles that fill up as you go.
+    private var subjectMap: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: AmgiSpacing.sm)], spacing: AmgiSpacing.sm) {
+            ForEach(model.state.syllabus.subjects) { subject in
+                let tally = PlanMath.tally(subject.chapters, progress: model.state.progress)
+                let done = tally.chapters > 0 && tally.complete == tally.chapters
+                NavigationLink {
+                    SubjectView(model: model, subjectID: subject.id)
+                } label: {
+                    ZStack(alignment: .bottom) {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.surface)
+                        GeometryReader { geo in
+                            VStack {
+                                Spacer(minLength: 0)
+                                Rectangle()
+                                    .fill((done ? palette.positive : palette.accent).opacity(0.22))
+                                    .frame(height: geo.size.height * tally.fraction)
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        VStack(spacing: 4) {
+                            Text(subject.name)
+                                .amgiFont(.captionBold)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.8)
+                            Text(done ? "Done" : tally.fraction.percentText)
+                                .amgiFont(.micro, .monospacedDigits)
+                                .foregroundStyle(done ? palette.positive : palette.textSecondary)
+                        }
+                        .foregroundStyle(palette.textPrimary)
+                        .padding(AmgiSpacing.sm)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .frame(height: 84)
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.separator))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(subject.name), \(tally.fraction.percentText) done")
             }
         }
     }
@@ -568,6 +677,7 @@ enum PlanSheet: Identifiable, Equatable {
     case marrowHelp
     case addTask
     case addQuestions
+    case catchUp
     case logQBank(String)
 
     var id: String {
@@ -578,6 +688,7 @@ enum PlanSheet: Identifiable, Equatable {
         case .marrowHelp: "marrowHelp"
         case .addTask: "addTask"
         case .addQuestions: "addQuestions"
+        case .catchUp: "catchUp"
         case .logQBank(let id): "qbank-\(id)"
         }
     }

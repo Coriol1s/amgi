@@ -303,10 +303,12 @@ public enum QBankParser {
             if continues, let last = current?.explanation.last {
                 switch last {
                 case .paragraph(let p):
-                    current?.explanation[current!.explanation.count - 1] = .paragraph(join(p, text))
+                    let index = (current?.explanation.count ?? 1) - 1
+                    current?.explanation[index] = .paragraph(join(p, text))
                     return
                 case .bullet(let b):
-                    current?.explanation[current!.explanation.count - 1] = .bullet(join(b, text))
+                    let index = (current?.explanation.count ?? 1) - 1
+                    current?.explanation[index] = .bullet(join(b, text))
                     return
                 case .image:
                     break
@@ -396,11 +398,13 @@ public enum QBankParser {
 
                 switch phase {
                 case .stem:
-                    current?.stem = join(current?.stem ?? "", text)
+                    let stem = current?.stem ?? ""
+                    current?.stem = join(stem, text)
                 case .options:
                     // A wrapped option continues the last one.
                     if let lastIndex = current?.options.indices.last {
-                        current?.options[lastIndex] = stripPercent(join(current!.options[lastIndex], text))
+                        let previous = current?.options[lastIndex] ?? ""
+                        current?.options[lastIndex] = stripPercent(join(previous, text))
                         if line.isGreen { current?.correctIndex = lastIndex }
                     }
                 case .explanation:
@@ -421,7 +425,8 @@ public enum QBankParser {
                         current?.hashtags.append(contentsOf: tags.filter { !$0.isEmpty })
                     }
                 case .reference:
-                    current?.reference = join(current?.reference ?? "", text)
+                    let reference = current?.reference ?? ""
+                    current?.reference = join(reference, text)
                 case .seeking:
                     break
                 }

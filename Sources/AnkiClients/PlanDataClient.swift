@@ -30,6 +30,8 @@ public struct PlanDataClient: Sendable {
     /// Adds a two-field note (front, back) using the stock "Basic" notetype
     /// in the deck named `deckName`, creating the deck when needed.
     public var addBasicNote: @Sendable (_ front: String, _ back: String, _ tags: [String], _ deckName: String) async throws -> Void
+    /// Unsuspends every suspended card matching `query`; returns how many.
+    public var unsuspend: @Sendable (_ query: String) async throws -> Int
     /// Creates or updates the filtered deck named `name` with `search`, and
     /// returns its id. Throws when nothing matches.
     public var buildFilteredDeck: @Sendable (_ name: String, _ search: String, _ limit: Int) async throws -> DeckID
@@ -88,6 +90,14 @@ extension PlanDataClient: DependencyKey {
                     note.fields[1] = back
                     note.tags = tags
                     try backend.invoke(.addNote(template: note, deckId: deckID))
+                }
+            },
+            unsuspend: { query in
+                try await backendOffload {
+                    let ids = try backend.invoke(.searchCardIds(query: "(\(query)) is:suspended"))
+                    guard !ids.isEmpty else { return 0 }
+                    try backend.invoke(.restoreBuriedAndSuspended(cardIds: ids))
+                    return ids.count
                 }
             },
             buildFilteredDeck: { name, search, limit in

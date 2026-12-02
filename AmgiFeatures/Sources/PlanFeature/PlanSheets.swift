@@ -115,6 +115,7 @@ struct PlanSettingsView: View {
     @State private var customTarget = false
     @State private var confirmRemove: PlanSubject?
     @State private var reminders = PlanReminderSettings.load()
+    @State private var confirmNewRound = false
 
     var body: some View {
         Form {
@@ -175,6 +176,25 @@ struct PlanSettingsView: View {
                 Text("The morning plan lists what's planned for the day. The evening nudge only comes if today's goals or tasks aren't done.")
             }
             Section {
+                Toggle("Unsuspend cards when a video is watched", isOn: $draft.unsuspendOnWatched)
+                Toggle("Celebrate finished chapters", isOn: $draft.celebrations)
+            } header: {
+                Text("Flashcards")
+            } footer: {
+                Text("With unsuspend on, ticking a chapter's video also unsuspends that chapter's cards, so you only review what you've studied.")
+            }
+            if !isFirstRun {
+                Section {
+                    LabeledContent("Current round", value: draft.roundName)
+                    Button("Start \(PlanSettings.roundName(draft.currentRound + 1))…") { confirmNewRound = true }
+                        .frame(minHeight: 44)
+                } header: {
+                    Text("Revision rounds")
+                } footer: {
+                    Text("A new round clears the video and QBank ticks so you can go through the syllabus again. Earlier rounds are kept.")
+                }
+            }
+            Section {
                 Toggle("Sync automatically", isOn: $reminders.autoSync)
             } footer: {
                 Text("Syncs when you open Vitals (if it's been 10 minutes) and when you leave it. Needs a sync server signed in under Settings.")
@@ -222,6 +242,18 @@ struct PlanSettingsView: View {
             draft = model.state.settings
             if draft.examDate == nil { draft.examDate = defaultExamDate }
             customTarget = draft.syllabusTargetDate != nil
+        }
+        .confirmationDialog(
+            "Start \(PlanSettings.roundName(draft.currentRound + 1))?",
+            isPresented: $confirmNewRound,
+            titleVisibility: .visible
+        ) {
+            Button("Start New Round") {
+                Task { await model.startNextRound() }
+                dismiss()
+            }
+        } message: {
+            Text("All video and QBank ticks start empty again. \(draft.roundName) stays saved.")
         }
         .confirmationDialog(
             "Remove \(confirmRemove?.name ?? "subject")?",

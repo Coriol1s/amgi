@@ -52,8 +52,17 @@ public enum PlanRepository {
     public static func load() async throws -> PlanState {
         let settings = try await read(PlanSettings.self, key: PlanKeys.settings) ?? PlanSettings()
         let syllabus = try await read(PlanSyllabus.self, key: PlanKeys.syllabus) ?? PlanSyllabus()
-        let progress = try await read(PlanProgress.self, key: PlanKeys.progress) ?? PlanProgress()
+        let progress = try await read(PlanProgress.self, key: PlanKeys.progress(round: settings.currentRound)) ?? PlanProgress()
         return PlanState(settings: settings, syllabus: syllabus, progress: progress)
+    }
+
+    public static func currentRound() async throws -> Int {
+        try await read(PlanSettings.self, key: PlanKeys.settings)?.currentRound ?? 1
+    }
+
+    /// Progress of an earlier round, for history and stats.
+    public static func progress(round: Int) async throws -> PlanProgress {
+        try await read(PlanProgress.self, key: PlanKeys.progress(round: round)) ?? PlanProgress()
     }
 
     // MARK: - Save
@@ -70,9 +79,10 @@ public enum PlanRepository {
     /// never overwrites newer data from sync) and returns the result.
     @discardableResult
     public static func updateProgress(_ change: @Sendable (inout PlanProgress) -> Void) async throws -> PlanProgress {
-        var progress = try await read(PlanProgress.self, key: PlanKeys.progress) ?? PlanProgress()
+        let key = PlanKeys.progress(round: try await currentRound())
+        var progress = try await read(PlanProgress.self, key: key) ?? PlanProgress()
         change(&progress)
-        try await write(progress, key: PlanKeys.progress)
+        try await write(progress, key: key)
         return progress
     }
 

@@ -48,6 +48,10 @@ final class PlanModel {
     var weakness: [String: ChapterWeakness] = WeaknessCache.load()
     /// 0…1 while weak areas are being worked out.
     var weaknessProgress: Double?
+    /// A finished chapter, system or subject to celebrate.
+    var celebration: PlanCelebration?
+    /// A short note shown after an action (e.g. cards unsuspended).
+    var toast: String?
 
     @ObservationIgnored @Dependency(\.collectionStore) private var store
 
@@ -135,6 +139,7 @@ final class PlanModel {
     }
 
     func set(_ kind: PlanItemKind, chapterID: String, done: Bool, result: QBankResult?) async {
+        let wasComplete = state.progress[chapterID].isComplete
         // Update the screen first, then persist.
         var p = state.progress[chapterID]
         p.set(kind, done: done)
@@ -146,6 +151,65 @@ final class PlanModel {
             Log.plan.error("Saving progress failed: \(error)")
             errorMessage = "Couldn't save that change."
         }
+        afterChange()
+        if done, kind == .video, state.settings.unsuspendOnWatched,
+           let tag = state.syllabus.location(of: chapterID)?.chapter.tag {
+            await unsuspendCards(tag: tag)
+        }
+        if done, !wasComplete, state.progress[chapterID].isComplete, state.settings.celebrations {
+            celebrate(chapterID)
+        }
+    }
+
+    private func unsuspendCards(tag: String) async {
+        @Dependency(\.planDataClient) var client
+        do {
+            let count = try await client.unsuspend("\"tag:\(tag)\"")
+            if count > 0 {
+                toast = "Unsuspended \(count) card\(count == 1 ? "" : "s") for this chapter"
+                store.invalidateAll()
+            }
+        } catch {
+            Log.plan.error("Unsuspend failed: \(error)")
+        }
+    }
+
+    private func celebrate(_ chapterID: String) {
+        guard let location = state.syllabus.location(of: chapterID) else { return }
+        let progress = state.progress
+        if location.subject.chapters.allSatisfy({ progress[$0.id].isComplete }) {
+            celebration = PlanCelebration(level: .subject, title: location.subject.name)
+        } else if location.system.chapters.allSatisfy({ progress[$0.id].isComplete }) {
+            celebration = PlanCelebration(level: .system, title: location.system.name)
+        } else {
+            celebration = PlanCelebration(level: .chapter, title: location.chapter.name)
+        }
+    }
+
+    // MARK: Rounds
+
+    /// Starts the next revision round: ticks reset, earlier rounds are kept.
+    /// Syllabus tasks already done keep their done state as plain tasks.
+    func startNextRound() async {
+        let old = state.progress
+        do {
+            tasks = try await PlanTaskRepository.update { list in
+                for i in list.tasks.indices {
+                    guard let chapterID = list.tasks[i].chapterID, let kind = list.tasks[i].kind,
+                          let done = old[chapterID].date(for: kind) else { continue }
+                    list.tasks[i].completedAt = done
+                    list.tasks[i].chapterID = nil
+                    list.tasks[i].kind = nil
+                    list.tasks[i].updatedAt = Date()
+                }
+            }
+        } catch {
+            Log.plan.error("Round tasks failed: \(error)")
+        }
+        var settings = state.settings
+        settings.currentRound += 1
+        await saveSettings(settings)
+        state.progress = PlanProgress()
         afterChange()
     }
 
@@ -271,4 +335,19 @@ struct PlanDayGroup: Identifiable {
     var day: Date
     var tasks: [PlanTask]
     var id: Date { day }
+}
+
+struct PlanCelebration: Identifiable, Equatable {
+    enum Level { case chapter, system, subject }
+    var id = UUID()
+    var level: Level
+    var title: String
+
+    var heading: String {
+        switch level {
+        case .chapter: "Chapter done"
+        case .system: "System complete!"
+        case .subject: "Subject complete!"
+        }
+    }
 }

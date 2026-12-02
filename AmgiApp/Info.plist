@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Vitals reads your QBank screenshots to turn questions into flashcards. They are processed on this iPhone only.</string>
 	<key>CFBundleDisplayName</key>
 	<string>Vitals</string>
 	<key>CFBundleExecutable</key>

@@ -44,6 +44,10 @@ final class PlanModel {
     var subjectCards: [String: PlanRepository.CardCounts] = [:]
     /// Planner tasks.
     var tasks = PlanTaskList()
+    /// Flashcard weakness per chapter id (last computed results).
+    var weakness: [String: ChapterWeakness] = WeaknessCache.load()
+    /// 0…1 while weak areas are being worked out.
+    var weaknessProgress: Double?
 
     @ObservationIgnored @Dependency(\.collectionStore) private var store
 

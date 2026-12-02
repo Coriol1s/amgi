@@ -43,6 +43,7 @@ package struct PlanView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    Button("Add QBank Questions…", systemImage: "text.viewfinder") { sheet = .addQuestions }
                     Button("Add a Task…", systemImage: "checklist") { sheet = .addTask }
                     Button("Add a Subject…", systemImage: "plus") { sheet = .addSubject }
                     Button("Mark Videos from Marrow…", systemImage: "bolt") { sheet = .marrowHelp }
@@ -82,6 +83,8 @@ package struct PlanView: View {
             LogQBankView(model: model, chapterID: chapterID)
         case .addTask:
             TaskEditView(model: model, target: .new(defaultDay: Date()))
+        case .addQuestions:
+            AddQuestionsView(plan: model)
         }
     }
 
@@ -101,6 +104,7 @@ package struct PlanView: View {
                 .frame(maxWidth: .infinity)
                 VStack(spacing: AmgiSpacing.lg) {
                     cardsCard
+                    weakAreasCard
                     syllabusSection
                 }
                 .frame(maxWidth: .infinity)
@@ -114,6 +118,7 @@ package struct PlanView: View {
                 todayPlanCard
                 goalsCard
                 cardsCard
+                weakAreasCard
                 syllabusSection
             }
             .padding(.top, AmgiSpacing.sm)
@@ -439,6 +444,74 @@ package struct PlanView: View {
         }
     }
 
+    // MARK: Weak areas
+
+    @ViewBuilder
+    private var weakAreasCard: some View {
+        if !model.state.syllabus.subjects.isEmpty {
+            let weak = model.weakChapters.filter { $0.weakness.level >= .watch }.prefix(3)
+            AmgiCard {
+                VStack(alignment: .leading, spacing: AmgiSpacing.sm) {
+                    HStack {
+                        Text("Weak areas")
+                            .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(palette.textPrimary)
+                        Spacer()
+                        NavigationLink {
+                            WeakAreasView(model: model, onStudyDeck: onStudyDeck)
+                        } label: {
+                            Text(model.weakness.isEmpty ? "Check" : "See all")
+                                .amgiFont(.captionBold)
+                                .frame(minHeight: 44)
+                        }
+                    }
+                    if model.weakness.isEmpty {
+                        Text("See which chapters your flashcards say need work.")
+                            .amgiFont(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                    } else if weak.isEmpty {
+                        Label("No weak chapters right now", systemImage: "checkmark.circle.fill")
+                            .amgiFont(.caption)
+                            .foregroundStyle(palette.positive)
+                    } else {
+                        ForEach(Array(weak)) { item in
+                            HStack {
+                                Circle()
+                                    .fill(item.weakness.level == .weak ? palette.danger : palette.warning)
+                                    .frame(width: 8, height: 8)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(item.chapter.name)
+                                        .amgiFont(.body)
+                                        .foregroundStyle(palette.textPrimary)
+                                        .lineLimit(1)
+                                    Text(item.systemName)
+                                        .amgiFont(.micro)
+                                        .foregroundStyle(palette.textTertiary)
+                                }
+                                Spacer()
+                                if let rate = item.weakness.failRate {
+                                    Text("\(Int((rate * 100).rounded()))% failed")
+                                        .amgiFont(.micro, .monospacedDigits)
+                                        .foregroundStyle(palette.textSecondary)
+                                }
+                            }
+                            .frame(minHeight: 36)
+                        }
+                    }
+                    Button {
+                        sheet = .addQuestions
+                    } label: {
+                        Label("Add QBank questions not in notes", systemImage: "text.viewfinder")
+                            .amgiFont(.bodyEmphasis)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(palette.accent)
+                }
+            }
+        }
+    }
+
     // MARK: Syllabus
 
     @ViewBuilder
@@ -494,6 +567,7 @@ enum PlanSheet: Identifiable, Equatable {
     case addSubject
     case marrowHelp
     case addTask
+    case addQuestions
     case logQBank(String)
 
     var id: String {
@@ -503,6 +577,7 @@ enum PlanSheet: Identifiable, Equatable {
         case .addSubject: "addSubject"
         case .marrowHelp: "marrowHelp"
         case .addTask: "addTask"
+        case .addQuestions: "addQuestions"
         case .logQBank(let id): "qbank-\(id)"
         }
     }

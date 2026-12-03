@@ -7,6 +7,7 @@
 //  weekly review.
 //
 
+import AnkiKit
 import AppCore
 import AppShared
 import SwiftUI
@@ -24,7 +25,8 @@ enum PlannerRange: String, CaseIterable, Identifiable {
 
 struct PlannerView: View {
     let model: PlanModel
-    @State var range: PlannerRange = .today
+    @State var range: PlannerRange = .week
+    var onStudyDeck: ((DeckID) -> Void)? = nil
 
     @Environment(\.palette) private var palette
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -61,7 +63,7 @@ struct PlannerView: View {
             }
         }
         .sheet(item: $editing) { target in
-            NavigationStack { TaskEditView(model: model, target: target) }
+            NavigationStack { TaskComposerView(model: model, target: target, onStudyDeck: onStudyDeck) }
         }
         .sheet(item: $moving) { task in
             NavigationStack { MoveTaskView(model: model, task: task) }
@@ -208,6 +210,8 @@ struct PlannerView: View {
             task: task,
             isDone: model.isDone(task),
             isOverdue: model.isOverdue(task),
+            tagColor: model.color(for: task),
+            tagName: model.tag(for: task)?.name,
             onToggle: { Task { await model.toggleTask(task) } }
         )
         .contentShape(Rectangle())
@@ -275,16 +279,20 @@ struct TaskRow: View {
     let task: PlanTask
     let isDone: Bool
     let isOverdue: Bool
+    var tagColor: Color? = nil
+    var tagName: String? = nil
     let onToggle: () -> Void
 
     @Environment(\.palette) private var palette
 
     private var tint: Color {
+        if let tagColor { return tagColor }
         if let kind = task.kind {
             switch kind {
             case .video: return palette.accent
             case .qbank: return palette.warning
             case .notes: return palette.info
+            case .flashcards: return palette.cardStateMature
             }
         }
         switch task.priority {
@@ -307,22 +315,27 @@ struct TaskRow: View {
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: AmgiSpacing.sm) {
                     if isOverdue, let day = task.day {
-                        Label("From \(day.formatted(.dateTime.weekday(.abbreviated)))", systemImage: "exclamationmark.circle")
+                        Label(day.formatted(.dateTime.day().month(.abbreviated)), systemImage: "exclamationmark.circle")
                             .foregroundStyle(palette.danger)
                     }
-                    if let minutes = task.reminderMinutes {
-                        Label(timeText(minutes), systemImage: "bell")
+                    if let start = task.startMinutes, let end = task.endMinutes {
+                        Label("\(timeText(start)) – \(timeText(end))", systemImage: "clock")
                     }
                     if task.repeats != .never {
                         Label(task.repeats.title, systemImage: "repeat")
                     }
                     if let kind = task.kind {
-                        Text(kind.title)
+                        Label(kind.title, systemImage: kind.symbol)
+                    }
+                    if let tagName {
+                        Label(tagName, systemImage: "tag.fill")
+                            .foregroundStyle(tagColor ?? palette.textSecondary)
                     }
                 }
                 .amgiFont(.micro)
                 .foregroundStyle(palette.textSecondary)
                 .labelStyle(.titleAndIcon)
+                .lineLimit(1)
             }
             Spacer(minLength: 0)
         }
@@ -330,206 +343,8 @@ struct TaskRow: View {
     }
 
     private func timeText(_ minutes: Int) -> String {
-        let date = Calendar.current.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: Date()) ?? Date()
+        let date = Calendar.current.date(bySettingHour: (minutes / 60) % 24, minute: minutes % 60, second: 0, of: Date()) ?? Date()
         return date.formatted(date: .omitted, time: .shortened)
-    }
-}
-
-// MARK: - Add / edit
-
-enum TaskEditTarget: Identifiable {
-    case new(defaultDay: Date?)
-    case edit(PlanTask)
-
-    var id: String {
-        switch self {
-        case .new: "new"
-        case .edit(let task): task.id
-        }
-    }
-}
-
-struct TaskEditView: View {
-    let model: PlanModel
-    let target: TaskEditTarget
-
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.palette) private var palette
-    @State private var title = ""
-    @State private var hasDay = true
-    @State private var day = Date()
-    @State private var hasReminder = false
-    @State private var reminder = Date()
-    @State private var priority = 4
-    @State private var repeats: PlanTaskRepeat = .never
-    @State private var chapterChoice: ChapterChoice?
-    @FocusState private var titleFocused: Bool
-
-    struct ChapterChoice: Hashable {
-        var chapterID: String
-        var name: String
-        var kind: PlanItemKind
-    }
-
-    private var isNew: Bool { if case .new = target { true } else { false } }
-
-    var body: some View {
-        Form {
-            Section {
-                TextField("e.g. Renal 05 QBank tomorrow", text: $title, axis: .vertical)
-                    .focused($titleFocused)
-                    .onChange(of: title) { _, text in
-                        guard isNew else { return }
-                        let parsed = QuickAddParser.parse(text)
-                        if let parsedDay = parsed.day { day = parsedDay; hasDay = true }
-                    }
-                if isNew, chapterChoice == nil {
-                    Menu {
-                        if let next = model.nextVideo {
-                            Button("Next video: \(next.chapterName)") {
-                                chapterChoice = ChapterChoice(chapterID: next.chapterID, name: next.chapterName, kind: .video)
-                            }
-                        }
-                        if let next = PlanMath.next(in: model.state, preferring: .qbank) {
-                            Button("Next QBank: \(next.chapterName)") {
-                                chapterChoice = ChapterChoice(chapterID: next.chapterID, name: next.chapterName, kind: .qbank)
-                            }
-                        }
-                    } label: {
-                        Label("Use the next syllabus item", systemImage: "books.vertical")
-                            .frame(minHeight: 44)
-                    }
-                }
-                if let choice = chapterChoice {
-                    HStack {
-                        Label("\(choice.name) — \(choice.kind.title)", systemImage: "books.vertical")
-                        Spacer()
-                        Button("Remove", systemImage: "xmark.circle.fill") { chapterChoice = nil }
-                            .labelStyle(.iconOnly)
-                            .frame(width: 44, height: 44)
-                    }
-                    Text("Ticking this task marks the chapter's \(choice.kind.title.lowercased()) done, and the other way round.")
-                        .amgiFont(.caption)
-                        .foregroundStyle(palette.textSecondary)
-                }
-            } footer: {
-                if isNew {
-                    Text("End with today, tomorrow, a weekday, \"in 3 days\" or \"next week\" to set the day.")
-                }
-            }
-            Section("When") {
-                Toggle("Planned day", isOn: $hasDay)
-                if hasDay {
-                    DatePicker("Day", selection: $day, displayedComponents: .date)
-                    Toggle("Reminder", isOn: $hasReminder)
-                    if hasReminder {
-                        DatePicker("Time", selection: $reminder, displayedComponents: .hourAndMinute)
-                    }
-                    if chapterChoice == nil {
-                        Picker("Repeat", selection: $repeats) {
-                            ForEach(PlanTaskRepeat.allCases) { Text($0.title).tag($0) }
-                        }
-                    }
-                }
-            }
-            if chapterChoice == nil {
-                Section("Priority") {
-                    Picker("Priority", selection: $priority) {
-                        Text("P1").tag(1)
-                        Text("P2").tag(2)
-                        Text("P3").tag(3)
-                        Text("None").tag(4)
-                    }
-                    .pickerStyle(.segmented)
-                }
-            }
-            if case .edit(let task) = target {
-                Section {
-                    Button("Delete Task", role: .destructive) {
-                        Task { await model.deleteTask(task) }
-                        dismiss()
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                }
-            }
-        }
-        .navigationTitle(isNew ? "New Task" : "Edit Task")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
-            }
-            ToolbarItem(placement: .confirmationAction) {
-                Button(isNew ? "Add" : "Save") { save() }
-                    .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty && chapterChoice == nil)
-            }
-        }
-        .onAppear(perform: populate)
-    }
-
-    private func populate() {
-        switch target {
-        case .new(let defaultDay):
-            hasDay = defaultDay != nil
-            day = defaultDay ?? Date()
-            titleFocused = true
-        case .edit(let task):
-            title = task.title
-            hasDay = task.day != nil
-            day = task.day ?? Date()
-            if let minutes = task.reminderMinutes {
-                hasReminder = true
-                reminder = Calendar.current.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: Date()) ?? Date()
-            }
-            priority = task.priority
-            repeats = task.repeats
-            if let id = task.chapterID, let kind = task.kind {
-                chapterChoice = ChapterChoice(chapterID: id, name: model.state.syllabus.location(of: id)?.chapter.name ?? task.title, kind: kind)
-            }
-        }
-    }
-
-    private func save() {
-        let cal = Calendar.current
-        let parsed = isNew ? QuickAddParser.parse(title) : (title: title, day: nil)
-        var finalTitle = parsed.title.trimmingCharacters(in: .whitespaces)
-        if let choice = chapterChoice, finalTitle.isEmpty {
-            finalTitle = "\(choice.name) — \(choice.kind == .video ? "video" : "QBank")"
-        }
-        let comps = cal.dateComponents([.hour, .minute], from: reminder)
-        let minutes = hasDay && hasReminder ? (comps.hour ?? 0) * 60 + (comps.minute ?? 0) : nil
-        let plannedDay = hasDay ? cal.startOfDay(for: day) : nil
-
-        switch target {
-        case .new:
-            let task = PlanTask(
-                title: finalTitle,
-                day: plannedDay,
-                reminderMinutes: minutes,
-                priority: chapterChoice == nil ? priority : 4,
-                repeats: chapterChoice == nil && hasDay ? repeats : .never,
-                chapterID: chapterChoice?.chapterID,
-                kind: chapterChoice?.kind
-            )
-            Task {
-                if minutes != nil { _ = await PlanNotifications.requestAuthorization() }
-                await model.addTasks([task])
-            }
-        case .edit(var task):
-            task.title = finalTitle
-            task.day = plannedDay
-            task.reminderMinutes = minutes
-            task.priority = priority
-            task.repeats = hasDay ? repeats : .never
-            task.chapterID = chapterChoice?.chapterID
-            task.kind = chapterChoice?.kind
-            let edited = task
-            Task {
-                if minutes != nil { _ = await PlanNotifications.requestAuthorization() }
-                await model.editTask(edited)
-            }
-        }
-        dismiss()
     }
 }
 

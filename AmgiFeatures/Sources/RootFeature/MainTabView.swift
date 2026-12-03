@@ -52,7 +52,17 @@ struct MainTabView: View {
             //    replaces the Study tab, whose due-cards summary it carries.
             Tab("Plan", systemImage: "calendar.badge.checkmark", value: MainTab.plan) {
                 NavigationStack {
-                    PlanView(refreshID: refreshID, onStudyDeck: onSelectStudyDeck)
+                    PlanView(
+                        refreshID: refreshID,
+                        onStudyDeck: onSelectStudyDeck,
+                        onOpenCalendar: { selection = .calendar }
+                    )
+                }
+            }
+            // 3. Calendar: the day's tasks on a timeline, and where they're added.
+            Tab("Calendar", systemImage: "calendar.day.timeline.left", value: MainTab.calendar) {
+                NavigationStack {
+                    CalendarView(refreshID: refreshID, onStudyDeck: onSelectStudyDeck)
                 }
             }
             // 3. Reader (off by default; Settings › Reader brings it back).
@@ -88,6 +98,6 @@ struct MainTabView: View {
 
 /// The tabs, lifted out so RootView can switch tabs from a deep link.
 enum MainTab: Hashable {
-    case library, plan, read, stats, settings
+    case library, plan, calendar, read, stats, settings
 }
 

@@ -1,0 +1,579 @@
+//
+//  CalendarView.swift
+//  PlanFeature
+//
+//  The Calendar tab, after Todoist's Upcoming view: a week strip, then the
+//  chosen day as an hour-by-hour timeline. Timed tasks are blocks from start
+//  to end in their subject's colour; untimed ones sit above the hours, and
+//  overdue ones above those. The + button adds a task; tapping a task or an
+//  empty hour opens the editor.
+//
+
+package import AnkiKit
+import AppCore
+import AppShared
+import Dependencies
+package import SwiftUI
+import Theme
+import UI
+
+package struct CalendarView: View {
+    let refreshID: UUID
+    let onStudyDeck: (DeckID) -> Void
+
+    package init(refreshID: UUID, onStudyDeck: @escaping (DeckID) -> Void) {
+        self.refreshID = refreshID
+        self.onStudyDeck = onStudyDeck
+    }
+
+    @Dependency(\.collectionStore) private var store
+    @Environment(\.palette) private var palette
+    @State private var model = PlanModel.shared
+    @State private var selected = Calendar.current.startOfDay(for: Date())
+    @State private var editing: TaskEditTarget?
+    @State private var showMonth = false
+    @State private var showPlanner = false
+    @State private var showTags = false
+    @State private var overdueOpen = true
+    @State private var message: String?
+    @AppStorage("vitals.calendar.timeline") private var showTimeline = true
+
+    static let hourHeight: CGFloat = 64
+    static let gutter: CGFloat = 56
+    /// The week pager reaches this far either side of the current week.
+    static let weekRange = -26...78
+
+    package var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            if showTimeline {
+                timeline
+            } else {
+                agenda
+            }
+        }
+        .background(palette.background)
+        .overlay(alignment: .bottomTrailing) { addButton }
+        .navigationTitle("Calendar")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { toolbar }
+        .task(id: LoadKey(generation: store.generation, refresh: refreshID)) { await model.load() }
+        .sheet(item: $editing) { target in
+            NavigationStack {
+                TaskComposerView(model: model, target: target, onStudyDeck: onStudyDeck)
+            }
+            .presentationDetents([.large])
+        }
+        .sheet(isPresented: $showMonth) { monthPicker }
+        .navigationDestination(isPresented: $showPlanner) { PlannerView(model: model, onStudyDeck: onStudyDeck) }
+        .navigationDestination(isPresented: $showTags) { SubjectTagsView(model: model) }
+        .alert(message ?? "", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            Button("OK", role: .cancel) { message = nil }
+        }
+    }
+
+    private struct LoadKey: Hashable {
+        var generation: Int
+        var refresh: UUID
+    }
+
+    private var isToday: Bool { Calendar.current.isDateInToday(selected) }
+
+    // MARK: Toolbar
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Button("Go to Today", systemImage: "sun.max") { select(Date()) }
+                Picker("View", selection: $showTimeline) {
+                    Label("Timeline", systemImage: "calendar.day.timeline.left").tag(true)
+                    Label("List", systemImage: "list.bullet").tag(false)
+                }
+                Divider()
+                Button("Week & Upcoming", systemImage: "calendar") { showPlanner = true }
+                Button("Auto-plan Next 5 Chapters", systemImage: "sparkles") {
+                    Task {
+                        let added = await model.autoPlan(count: 5)
+                        message = added == 0
+                            ? "Everything up next is already planned."
+                            : "Added \(added) task\(added == 1 ? "" : "s") across the week."
+                    }
+                }
+                Button("Subject Tags & Colours", systemImage: "tag") { showTags = true }
+            } label: {
+                Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Calendar options")
+        }
+    }
+
+    // MARK: Header: month and week strip
+
+    private var header: some View {
+        VStack(spacing: AmgiSpacing.sm) {
+            HStack {
+                Button {
+                    showMonth = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(selected.formatted(.dateTime.month(.abbreviated).year()))
+                            .amgiFont(.cardTitle)
+                        Image(systemName: "chevron.right")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(palette.textPrimary)
+                    .frame(minHeight: 44)
+                }
+                .accessibilityLabel("Pick a date")
+                Spacer()
+                if !isToday {
+                    Button("Today") { select(Date()) }
+                        .amgiFont(.bodyEmphasis)
+                        .frame(minHeight: 44)
+                }
+            }
+            .padding(.horizontal, AmgiSpacing.lg)
+
+            TabView(selection: weekBinding) {
+                ForEach(Self.weekRange, id: \.self) { offset in
+                    weekRow(offset).tag(offset)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .frame(height: 72)
+        }
+        .padding(.top, AmgiSpacing.xs)
+        .background(palette.surface)
+    }
+
+    private static var thisWeekStart: Date {
+        PlanSchedule.week(containing: Date()).first ?? Calendar.current.startOfDay(for: Date())
+    }
+
+    private func weekOffset(of day: Date) -> Int {
+        let start = PlanSchedule.week(containing: day).first ?? day
+        let days = Calendar.current.dateComponents([.day], from: Self.thisWeekStart, to: start).day ?? 0
+        return Int((Double(days) / 7).rounded())
+    }
+
+    /// Swiping the strip moves the selected day by whole weeks.
+    private var weekBinding: Binding<Int> {
+        Binding(
+            get: { min(max(weekOffset(of: selected), Self.weekRange.lowerBound), Self.weekRange.upperBound) },
+            set: { newOffset in
+                let delta = newOffset - weekOffset(of: selected)
+                guard delta != 0, let day = Calendar.current.date(byAdding: .day, value: 7 * delta, to: selected) else { return }
+                selected = day
+            }
+        )
+    }
+
+    private func weekRow(_ offset: Int) -> some View {
+        let start = Calendar.current.date(byAdding: .day, value: 7 * offset, to: Self.thisWeekStart) ?? Self.thisWeekStart
+        let days = PlanSchedule.week(containing: start)
+        return HStack(spacing: 0) {
+            ForEach(days, id: \.self) { day in
+                dayCell(day)
+            }
+        }
+        .padding(.horizontal, AmgiSpacing.sm)
+    }
+
+    private func dayCell(_ day: Date) -> some View {
+        let cal = Calendar.current
+        let isSelected = cal.isDate(day, inSameDayAs: selected)
+        let isToday = cal.isDateInToday(day)
+        let colors = Array(Set(model.plannedTasks(on: day).compactMap { model.tag(for: $0)?.id })).sorted().prefix(3)
+        let hasTasks = !model.plannedTasks(on: day).isEmpty
+        return Button {
+            withAnimation(.snappy) { selected = cal.startOfDay(for: day) }
+        } label: {
+            VStack(spacing: 4) {
+                Text(day.formatted(.dateTime.weekday(.narrow)))
+                    .amgiFont(.micro)
+                    .foregroundStyle(palette.textSecondary)
+                Text(day.formatted(.dateTime.day()))
+                    .amgiFont(.bodyEmphasis, .monospacedDigits)
+                    .foregroundStyle(isSelected ? Color.white : (isToday ? palette.danger : palette.textPrimary))
+                    .frame(width: 36, height: 36)
+                    .background(Circle().fill(isSelected ? palette.danger : Color.clear))
+                HStack(spacing: 3) {
+                    if colors.isEmpty, hasTasks {
+                        Circle().fill(palette.textTertiary).frame(width: 5, height: 5)
+                    }
+                    ForEach(Array(colors), id: \.self) { id in
+                        Circle()
+                            .fill(model.color(for: model.subjectTags[id]) ?? palette.textTertiary)
+                            .frame(width: 5, height: 5)
+                    }
+                }
+                .frame(height: 5)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(day.formatted(date: .complete, time: .omitted))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private func select(_ day: Date) {
+        withAnimation(.snappy) { selected = Calendar.current.startOfDay(for: day) }
+    }
+
+    private var monthPicker: some View {
+        NavigationStack {
+            DatePicker("Day", selection: Binding(get: { selected }, set: { select($0); showMonth = false }), displayedComponents: .date)
+                .datePickerStyle(.graphical)
+                .padding()
+                .navigationTitle("Go to Date")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") { showMonth = false }
+                    }
+                }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    // MARK: Day contents
+
+    private var dayTasks: [PlanTask] { model.plannedTasks(on: selected) }
+    private var untimed: [PlanTask] { dayTasks.filter { $0.startMinutes == nil } }
+    private var timed: [PlanTask] { dayTasks.filter { $0.startMinutes != nil } }
+    private var overdue: [PlanTask] { isToday ? model.overdueTasks : [] }
+
+    private var dayTitle: String {
+        let cal = Calendar.current
+        let base = selected.formatted(.dateTime.day().month(.abbreviated).weekday(.wide))
+        if cal.isDateInToday(selected) { return "Today · \(base)" }
+        if cal.isDateInTomorrow(selected) { return "Tomorrow · \(base)" }
+        return base
+    }
+
+    private func row(_ task: PlanTask) -> some View {
+        TaskRow(
+            task: task,
+            isDone: model.isDone(task),
+            isOverdue: model.isOverdue(task),
+            tagColor: model.color(for: task),
+            tagName: model.tag(for: task)?.name,
+            onToggle: { Task { await model.toggleTask(task) } }
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { editing = .edit(task) }
+        .contextMenu { taskMenu(task) }
+    }
+
+    @ViewBuilder
+    private func taskMenu(_ task: PlanTask) -> some View {
+        Button(model.isDone(task) ? "Mark Not Done" : "Mark Done", systemImage: "checkmark.circle") {
+            Task { await model.toggleTask(task) }
+        }
+        Button("Edit…", systemImage: "pencil") { editing = .edit(task) }
+        Button("Move to Tomorrow", systemImage: "arrow.right") {
+            let base = task.day ?? selected
+            Task { await model.moveTask(task, to: Calendar.current.date(byAdding: .day, value: 1, to: base)) }
+        }
+        Button("Delete", systemImage: "trash", role: .destructive) { Task { await model.deleteTask(task) } }
+    }
+
+    private func sectionHeader(_ title: String, trailing: (() -> AnyView)? = nil) -> some View {
+        HStack {
+            Text(title)
+                .amgiFont(.captionBold)
+                .foregroundStyle(palette.textSecondary)
+            Spacer()
+            trailing?()
+        }
+        .padding(.horizontal, AmgiSpacing.lg)
+        .padding(.top, AmgiSpacing.md)
+    }
+
+    @ViewBuilder
+    private var overdueSection: some View {
+        if !overdue.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Text("Overdue")
+                        .amgiFont(.bodyEmphasis)
+                        .foregroundStyle(palette.textPrimary)
+                    Spacer()
+                    Button("Reschedule") {
+                        Task { await model.rescheduleOverdue(to: selected) }
+                    }
+                    .amgiFont(.bodyEmphasis)
+                    .foregroundStyle(palette.danger)
+                    .frame(minHeight: 44)
+                    Button {
+                        withAnimation(.snappy) { overdueOpen.toggle() }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .rotationEffect(.degrees(overdueOpen ? 0 : -90))
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel(overdueOpen ? "Hide overdue" : "Show overdue")
+                }
+                if overdueOpen {
+                    ForEach(overdue) { task in
+                        row(task)
+                        Divider().padding(.leading, 44)
+                    }
+                }
+            }
+            .padding(.horizontal, AmgiSpacing.lg)
+        }
+    }
+
+    // MARK: Timeline
+
+    private var timeline: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(dayTitle)
+                        .amgiFont(.bodyEmphasis)
+                        .foregroundStyle(palette.textPrimary)
+                        .padding(.horizontal, AmgiSpacing.lg)
+                        .padding(.top, AmgiSpacing.md)
+                    overdueSection
+                    if !untimed.isEmpty {
+                        sectionHeader("ANY TIME")
+                        VStack(spacing: 0) {
+                            ForEach(untimed) { task in
+                                row(task)
+                                Divider().padding(.leading, 44)
+                            }
+                        }
+                        .padding(.horizontal, AmgiSpacing.lg)
+                    }
+                    hourGrid
+                        .padding(.top, AmgiSpacing.md)
+                        .padding(.bottom, 96)
+                }
+            }
+            .onAppear { scrollToStart(proxy, animated: false) }
+            .onChange(of: selected) { scrollToStart(proxy, animated: true) }
+            .simultaneousGesture(daySwipe)
+        }
+    }
+
+    /// Swipe left or right across the timeline for the next or previous day.
+    private var daySwipe: some Gesture {
+        DragGesture(minimumDistance: 30)
+            .onEnded { value in
+                let dx = value.translation.width, dy = value.translation.height
+                guard abs(dx) > 80, abs(dx) > abs(dy) * 2 else { return }
+                if let day = Calendar.current.date(byAdding: .day, value: dx < 0 ? 1 : -1, to: selected) {
+                    select(day)
+                }
+            }
+    }
+
+    private func scrollToStart(_ proxy: ScrollViewProxy, animated: Bool) {
+        let first = timed.first?.startMinutes.map { $0 / 60 }
+        let now = Calendar.current.component(.hour, from: Date())
+        let hour = max(0, min(isToday ? min(now, first ?? now) - 1 : (first ?? 7), 20))
+        if animated {
+            withAnimation { proxy.scrollTo("hour-\(hour)", anchor: .top) }
+        } else {
+            proxy.scrollTo("hour-\(hour)", anchor: .top)
+        }
+    }
+
+    private var hourGrid: some View {
+        let h = Self.hourHeight
+        return ZStack(alignment: .topLeading) {
+            // Hour lines; tapping an empty hour adds a task there.
+            VStack(spacing: 0) {
+                ForEach(0..<24, id: \.self) { hour in
+                    HStack(alignment: .top, spacing: AmgiSpacing.sm) {
+                        Text(hourLabel(hour))
+                            .amgiFont(.micro, .monospacedDigits)
+                            .foregroundStyle(palette.textTertiary)
+                            .frame(width: Self.gutter - AmgiSpacing.sm, alignment: .trailing)
+                            .offset(y: -6)
+                        Rectangle()
+                            .fill(palette.separator)
+                            .frame(height: 0.5)
+                    }
+                    .frame(height: h, alignment: .top)
+                    .contentShape(Rectangle())
+                    .onTapGesture { editing = .new(defaultDay: selected, startMinutes: hour * 60) }
+                    .id("hour-\(hour)")
+                    .accessibilityElement()
+                    .accessibilityLabel("Add a task at \(hourLabel(hour))")
+                    .accessibilityAddTraits(.isButton)
+                }
+            }
+            GeometryReader { geo in
+                let width = geo.size.width - Self.gutter - AmgiSpacing.sm
+                let byID = Dictionary(timed.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                ForEach(PlanSchedule.timeline(timed), id: \.taskID) { slot in
+                    if let task = byID[slot.taskID] {
+                        let columnWidth = width / CGFloat(slot.columns)
+                        let top = CGFloat(slot.start) / 60 * h
+                        let height = max(26, CGFloat(min(slot.end, 24 * 60) - slot.start) / 60 * h - 2)
+                        TimelineBlock(
+                            task: task,
+                            color: model.color(for: task) ?? palette.accent,
+                            isDone: model.isDone(task),
+                            height: height
+                        )
+                        .frame(width: max(20, columnWidth - 2), height: height)
+                        .offset(x: Self.gutter + CGFloat(slot.column) * columnWidth, y: top)
+                        .onTapGesture { editing = .edit(task) }
+                        .contextMenu { taskMenu(task) }
+                    }
+                }
+                if isToday {
+                    nowLine(width: geo.size.width)
+                }
+            }
+        }
+        .frame(height: 24 * h)
+        .padding(.trailing, AmgiSpacing.sm)
+    }
+
+    private func nowLine(width: CGFloat) -> some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let c = Calendar.current.dateComponents([.hour, .minute], from: context.date)
+            let y = CGFloat((c.hour ?? 0) * 60 + (c.minute ?? 0)) / 60 * Self.hourHeight
+            HStack(spacing: 0) {
+                Circle().fill(palette.danger).frame(width: 9, height: 9)
+                Rectangle().fill(palette.danger).frame(height: 1.5)
+            }
+            .frame(width: width - Self.gutter + 5)
+            .offset(x: Self.gutter - 5, y: y - 4.5)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private func hourLabel(_ hour: Int) -> String {
+        let date = Calendar.current.date(bySettingHour: hour, minute: 0, second: 0, of: Date()) ?? Date()
+        return date.formatted(.dateTime.hour())
+    }
+
+    // MARK: List view
+
+    private var agenda: some View {
+        List {
+            if !overdue.isEmpty {
+                Section {
+                    if overdueOpen {
+                        ForEach(overdue) { row($0) }
+                    }
+                } header: {
+                    HStack {
+                        Text("Overdue")
+                        Spacer()
+                        Button("Reschedule") { Task { await model.rescheduleOverdue(to: selected) } }
+                            .foregroundStyle(palette.danger)
+                    }
+                }
+            }
+            Section(dayTitle) {
+                if dayTasks.isEmpty {
+                    Text("Nothing planned. Tap + to add a task.")
+                        .foregroundStyle(palette.textSecondary)
+                }
+                ForEach(timed + untimed) { task in
+                    row(task)
+                        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                            Button {
+                                Task { await model.toggleTask(task) }
+                            } label: {
+                                Label("Done", systemImage: "checkmark")
+                            }
+                            .tint(palette.positive)
+                        }
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                Task { await model.deleteTask(task) }
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
+                }
+            }
+            Color.clear.frame(height: 72).listRowBackground(Color.clear)
+        }
+        .listStyle(.insetGrouped)
+        .simultaneousGesture(daySwipe)
+    }
+
+    // MARK: Add
+
+    private var addButton: some View {
+        Button {
+            editing = .new(defaultDay: selected)
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 26, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 60, height: 60)
+                .background(Circle().fill(palette.danger))
+                .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
+        }
+        .padding(.trailing, AmgiSpacing.lg)
+        .padding(.bottom, AmgiSpacing.lg)
+        .accessibilityLabel("Add task")
+    }
+}
+
+// MARK: - Timeline block
+
+struct TimelineBlock: View {
+    let task: PlanTask
+    let color: Color
+    let isDone: Bool
+    let height: CGFloat
+
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Rectangle().fill(color).frame(width: 4)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    if isDone {
+                        Image(systemName: "checkmark.circle.fill").font(.caption2)
+                    } else if let kind = task.kind {
+                        Image(systemName: kind.symbol).font(.caption2)
+                    }
+                    Text(task.title)
+                        .font(.caption.weight(.semibold))
+                        .strikethrough(isDone)
+                        .lineLimit(height > 44 ? 2 : 1)
+                }
+                if height > 40, let start = task.startMinutes, let end = task.endMinutes {
+                    Text("\(time(start)) – \(time(end))")
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+            .foregroundStyle(palette.textPrimary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            Spacer(minLength: 0)
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(color.opacity(isDone ? 0.12 : 0.26))
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .opacity(isDone ? 0.6 : 1)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+    }
+
+    private func time(_ minutes: Int) -> String {
+        let date = Calendar.current.date(bySettingHour: (minutes / 60) % 24, minute: minutes % 60, second: 0, of: Date()) ?? Date()
+        return date.formatted(date: .omitted, time: .shortened)
+    }
+}

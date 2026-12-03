@@ -12,6 +12,8 @@ import Foundation
 import Observation
 import OSLog
 import SwiftUI
+import Theme
+import UIKit
 
 /// One due deck row on the Plan tab.
 struct PlanDueDeck: Identifiable, Equatable {
@@ -35,7 +37,13 @@ struct PlanCardsSummary: Equatable {
 @Observable
 @MainActor
 final class PlanModel {
+    /// One model for the Plan and Calendar tabs, so a task added in one
+    /// shows in the other straight away.
+    static let shared = PlanModel()
+
     var state = PlanState()
+    /// Subject tags and their colours.
+    var subjectTags = SubjectTagList()
     var loaded = false
     var errorMessage: String?
     var cards = PlanCardsSummary()
@@ -80,6 +88,7 @@ final class PlanModel {
             loadedState.syllabus = try await PlanRepository.refreshSyllabusFromTags(loadedState.syllabus)
             state = loadedState
             tasks = try await PlanTaskRepository.load()
+            subjectTags = await PlanRepository.loadSubjectTags()
             loaded = true
             errorMessage = nil
         } catch {
@@ -316,13 +325,102 @@ final class PlanModel {
         if days.isEmpty || (!nextWeek && days.count == 1 && cal.component(.weekday, from: today) == 1) {
             days = PlanSchedule.week(containing: cal.date(byAdding: .day, value: 1, to: today) ?? today)
         }
-        let new = PlanSchedule.autoPlan(state, list: tasks, days: days, count: count)
+        let new = PlanSchedule.autoPlan(state, list: tasks, days: days, count: count, tags: subjectTags)
         guard !new.isEmpty else { return 0 }
         await addTasks(new)
         return new.count
     }
 
     private func saveTasks(_ work: () async throws -> PlanTaskList) async {
+        do {
+            tasks = try await work()
+        } catch {
+            Log.plan.error("Saving tasks failed: \(error)")
+            errorMessage = "Couldn't save that change."
+        }
+        afterChange()
+    }
+}
+
+// MARK: - Calendar and tags
+
+extension PlanModel {
+    /// The task's subject tag: the one it was filed under, else the tag of
+    /// its chapter's subject.
+    func tag(for task: PlanTask) -> SubjectTag? {
+        if let tag = subjectTags[task.subjectTagID] { return tag }
+        if let chapterID = task.chapterID, let subject = state.syllabus.location(of: chapterID)?.subject {
+            return subjectTags.tag(forSubjectName: subject.name)
+        }
+        return nil
+    }
+
+    func color(for tag: SubjectTag?) -> Color? {
+        guard let tag, let ui = UIColor(amgiHex: tag.colorHex) else { return nil }
+        return Color(uiColor: ui)
+    }
+
+    func color(for task: PlanTask) -> Color? { color(for: tag(for: task)) }
+
+    func plannedTasks(on day: Date) -> [PlanTask] {
+        PlanSchedule.planned(on: day, in: tasks)
+    }
+
+    var overdueTasks: [PlanTask] {
+        PlanSchedule.overdue(in: tasks, progress: state.progress)
+    }
+
+    /// Moves every overdue task to `day`, keeping their times.
+    func rescheduleOverdue(to day: Date) async {
+        let ids = Set(overdueTasks.map(\.id))
+        guard !ids.isEmpty else { return }
+        let target = Calendar.current.startOfDay(for: day)
+        for i in tasks.tasks.indices where ids.contains(tasks.tasks[i].id) {
+            tasks.tasks[i].day = target
+        }
+        await saveTasksChange {
+            try await PlanTaskRepository.update { list in
+                for i in list.tasks.indices where ids.contains(list.tasks[i].id) {
+                    list.tasks[i].day = target
+                    list.tasks[i].updatedAt = Date()
+                }
+            }
+        }
+    }
+
+    func saveSubjectTags(_ tags: SubjectTagList) async {
+        subjectTags = tags
+        do {
+            try await PlanRepository.saveSubjectTags(tags)
+        } catch {
+            Log.plan.error("Saving subject tags failed: \(error)")
+            errorMessage = "Couldn't save the tag colours."
+        }
+    }
+
+    /// Whether a chapter has flashcards: nil until its counts are loaded.
+    func hasCards(_ chapter: PlanChapter) -> Bool? {
+        guard chapter.tag != nil else { return false }
+        return chapterCards[chapter.id].map { $0.total > 0 }
+    }
+
+    /// Builds a filtered deck of all of a chapter's cards to revise it.
+    func chapterDeck(chapterID: String) async -> DeckID? {
+        @Dependency(\.planDataClient) var client
+        guard let location = state.syllabus.location(of: chapterID), let tag = location.chapter.tag else { return nil }
+        let title = "\(location.subject.name) – \(location.chapter.name)".replacingOccurrences(of: "::", with: " ")
+        do {
+            let id = try await client.buildFilteredDeck("Chapter revision::\(title)", "\"tag:\(tag)\" -is:suspended", 9999)
+            store.invalidateAll()
+            return id
+        } catch {
+            Log.plan.error("Chapter deck failed: \(error)")
+            errorMessage = "No cards to revise in that chapter yet."
+            return nil
+        }
+    }
+
+    fileprivate func saveTasksChange(_ work: () async throws -> PlanTaskList) async {
         do {
             tasks = try await work()
         } catch {

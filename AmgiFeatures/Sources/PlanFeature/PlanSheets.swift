@@ -194,6 +194,18 @@ struct PlanSettingsView: View {
                     Text("A new round clears the video and QBank ticks so you can go through the syllabus again. Earlier rounds are kept.")
                 }
             }
+            if !isFirstRun {
+                Section {
+                    NavigationLink {
+                        SubjectTagsView(model: model)
+                    } label: {
+                        Label("Subject Tags & Colours", systemImage: "tag")
+                            .frame(minHeight: 44)
+                    }
+                } footer: {
+                    Text("Each subject's colour is used for its tasks in the calendar.")
+                }
+            }
             Section {
                 Toggle("Sync automatically", isOn: $reminders.autoSync)
             } footer: {
@@ -321,7 +333,18 @@ struct AddSubjectView: View {
     var body: some View {
         Form {
             Section("Subject") {
-                TextField("Name, e.g. Surgery", text: $name)
+                HStack {
+                    TextField("Name, e.g. Anatomy", text: $name)
+                    Menu {
+                        ForEach(model.subjectTags.tags) { tag in
+                            Button(tag.name) { name = tag.name }
+                        }
+                    } label: {
+                        Image(systemName: "list.bullet")
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Pick a subject")
+                }
             }
             Section {
                 TextEditor(text: $text)
@@ -331,20 +354,26 @@ struct AddSubjectView: View {
             } header: {
                 Text("Chapters")
             } footer: {
-                Text("Paste one chapter per line. Start a line with # to begin a system, e.g. \"# GI Surgery\". Numbering and bullets are removed.")
+                Text("Paste the contents page of your notes. Page numbers, dot leaders, bullets and lines like \"Contents\" are removed. Headings in CAPITALS, ending with a colon, or starting with # begin a system. Check the preview, and fix the text above if something landed in the wrong place.")
             }
             if !text.isEmpty {
-                Section("Preview") {
-                    let p = preview
-                    Text("\(p.systems.count) system\(p.systems.count == 1 ? "" : "s"), \(p.chapters.count) chapter\(p.chapters.count == 1 ? "" : "s")")
-                    ForEach(p.systems.prefix(3)) { system in
-                        VStack(alignment: .leading) {
+                let p = preview
+                Section {
+                    ForEach(p.systems) { system in
+                        VStack(alignment: .leading, spacing: 4) {
                             Text(system.name).bold()
-                            Text(system.chapters.prefix(3).map(\.name).joined(separator: ", ") + (system.chapters.count > 3 ? "…" : ""))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            ForEach(Array(system.chapters.enumerated()), id: \.offset) { index, chapter in
+                                Text("\(String(format: "%02d", index + 1))  \(chapter.name)")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
+                        .padding(.vertical, 2)
                     }
+                } header: {
+                    Text("Preview · \(p.systems.count) system\(p.systems.count == 1 ? "" : "s"), \(p.chapters.count) chapter\(p.chapters.count == 1 ? "" : "s")")
+                } footer: {
+                    Text("Each chapter gets a tag like \(p.chapters.first?.tag ?? "Marrow_ED8::Subject::System::01_Chapter"). Cards you make later with that tag count toward the chapter.")
                 }
             }
         }

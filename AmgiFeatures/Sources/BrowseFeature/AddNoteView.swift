@@ -7,6 +7,7 @@
 
 package import SwiftUI
 package import AnkiKit
+import AppCore
 import Theme
 #if canImport(UIKit)
 import UIKit
@@ -238,10 +239,34 @@ struct AddNoteContent: View {
                 }
             }
 
-            Section("Tags") {
+            Section {
                 TextField("Tags (space-separated)", text: $model.tags)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
+                if !model.syllabus.subjects.isEmpty {
+                    Menu {
+                        ForEach(model.syllabus.subjects) { subject in
+                            Menu(subject.name) {
+                                ForEach(subject.systems) { system in
+                                    if subject.systems.count == 1 {
+                                        chapterButtons(system)
+                                    } else {
+                                        Menu(system.name) { chapterButtons(system) }
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("Tag with a Chapter…", systemImage: "books.vertical")
+                            .frame(minHeight: 44)
+                    }
+                }
+            } header: {
+                Text("Tags")
+            } footer: {
+                if !model.syllabus.subjects.isEmpty {
+                    Text("A chapter tag links the card to that chapter in Plan: its card counts, weak areas and Flashcards tasks.")
+                }
             }
 
             if let errorMessage = model.errorMessage {
@@ -253,6 +278,17 @@ struct AddNoteContent: View {
             }
         }
         .disabled(model.isSaving || model.isLoadingFields)
+    }
+}
+
+extension AddNoteContent {
+    @ViewBuilder
+    func chapterButtons(_ system: PlanSystem) -> some View {
+        ForEach(system.chapters) { chapter in
+            if let tag = chapter.tag {
+                Button(chapter.name) { model.addChapterTag(tag) }
+            }
+        }
     }
 }
 

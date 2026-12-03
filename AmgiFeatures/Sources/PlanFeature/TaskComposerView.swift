@@ -1,0 +1,549 @@
+//
+//  TaskComposerView.swift
+//  PlanFeature
+//
+//  Add or edit a planner task. Type it in plain words ("Medicine 01 video
+//  today 8am to 10am") and the fields fill themselves, or pick Subject →
+//  System → Chapter and the kind from lists. Both stay in step.
+//
+
+import AnkiKit
+import AppCore
+import AppShared
+import SwiftUI
+import Theme
+import UI
+
+enum TaskEditTarget: Identifiable {
+    case new(defaultDay: Date?, startMinutes: Int? = nil)
+    case edit(PlanTask)
+
+    var id: String {
+        switch self {
+        case .new: "new"
+        case .edit(let task): task.id
+        }
+    }
+}
+
+struct TaskComposerView: View {
+    let model: PlanModel
+    let target: TaskEditTarget
+    /// Opens the reviewer, for "Revise these cards now".
+    var onStudyDeck: ((DeckID) -> Void)?
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.palette) private var palette
+
+    // Quick add
+    @State private var text = ""
+    @State private var parse = TaskTextParse()
+    @FocusState private var textFocused: Bool
+
+    // Fields
+    @State private var tagID: String?
+    @State private var subjectID: String?
+    @State private var systemID: String?
+    @State private var chapterID: String?
+    @State private var kind: PlanItemKind?
+    @State private var title = ""
+    @State private var hasDay = true
+    @State private var day = Date()
+    @State private var hasTime = false
+    @State private var start = Date()
+    @State private var duration = 60
+    @State private var priority = 4
+    @State private var repeats: PlanTaskRepeat = .never
+    @State private var populated = false
+
+    private var isNew: Bool { if case .new = target { true } else { false } }
+    private var syllabus: PlanSyllabus { model.state.syllabus }
+    private var subject: PlanSubject? { syllabus.subjects.first { $0.id == subjectID } }
+    private var system: PlanSystem? { subject?.systems.first { $0.id == systemID } }
+    private var chapter: PlanChapter? { chapterID.flatMap { syllabus.location(of: $0)?.chapter } }
+    private var tag: SubjectTag? { model.subjectTags[tagID] }
+
+    private static let durations = [15, 30, 45, 60, 90, 120, 180]
+
+    var body: some View {
+        Form {
+            if isNew { quickAddSection }
+            subjectSection
+            kindSection
+            titleSection
+            whenSection
+            if chapter == nil { extrasSection }
+            if case .edit(let task) = target { editActions(task) }
+        }
+        .navigationTitle(isNew ? "New Task" : "Edit Task")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { dismiss() }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button(isNew ? "Add" : "Save") { save() }
+                    .bold()
+                    .disabled(!canSave)
+            }
+        }
+        .onAppear(perform: populate)
+        .task(id: subjectID) {
+            if let subject { await model.loadCardCounts(for: subject) }
+        }
+    }
+
+    // MARK: Quick add
+
+    private var quickAddSection: some View {
+        Section {
+            TextField("e.g. Medicine 01 video today 8am to 10am", text: $text, axis: .vertical)
+                .focused($textFocused)
+                .submitLabel(.done)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .onChange(of: text) { _, newText in apply(newText) }
+                .onSubmit { if canSave { save() } }
+            if !parse.isEmpty {
+                recognised
+            }
+            if parse.chapterIDs.count > 1 {
+                chapterChooser
+            }
+        } header: {
+            Text("Type it")
+        } footer: {
+            Text("Subject, system, chapter number or name, video / qbank / flashcards, a day (today, tomorrow, fri, 5/12, 3 dec) and a time (8am to 10am, 6pm for 2h).")
+        }
+    }
+
+    /// Chips for what the text was understood to say.
+    private var recognised: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: AmgiSpacing.xs) {
+                if let tag = model.subjectTags[parse.tagID] {
+                    chip(tag.name, symbol: "tag.fill", color: model.color(for: tag) ?? palette.accent)
+                }
+                if let id = parse.chapterID, let location = syllabus.location(of: id) {
+                    chip(location.chapter.name, symbol: "book.closed", color: palette.textSecondary)
+                } else if let systemID = parse.systemID,
+                          let name = syllabus.subjects.flatMap(\.systems).first(where: { $0.id == systemID })?.name {
+                    chip(name, symbol: "square.stack.3d.up", color: palette.textSecondary)
+                }
+                if let kind = parse.kind {
+                    chip(kind.title, symbol: kind.symbol, color: palette.accent)
+                }
+                if let day = parse.day {
+                    chip(dayText(day), symbol: "calendar", color: palette.positive)
+                }
+                if let start = parse.startMinutes {
+                    let end = parse.durationMinutes.map { start + $0 }
+                    chip(timeRange(start, end), symbol: "clock", color: palette.warning)
+                } else if let minutes = parse.durationMinutes {
+                    chip(durationText(minutes), symbol: "hourglass", color: palette.warning)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func chip(_ text: String, symbol: String, color: Color) -> some View {
+        Label(text, systemImage: symbol)
+            .amgiFont(.captionBold)
+            .lineLimit(1)
+            .foregroundStyle(color)
+            .padding(.horizontal, AmgiSpacing.sm)
+            .padding(.vertical, AmgiSpacing.xs)
+            .background(Capsule().fill(color.opacity(0.14)))
+    }
+
+    /// "Medicine 01" fits a chapter in every system: ask which.
+    private var chapterChooser: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Which chapter?")
+                .amgiFont(.captionBold)
+                .foregroundStyle(palette.textSecondary)
+                .padding(.bottom, AmgiSpacing.xs)
+            ForEach(parse.chapterIDs.prefix(12), id: \.self) { id in
+                if let location = syllabus.location(of: id) {
+                    Button {
+                        pickChapter(id)
+                        parse.chapterIDs = [id]
+                    } label: {
+                        HStack {
+                            Text(location.system.name)
+                                .foregroundStyle(palette.textSecondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundStyle(palette.textTertiary)
+                            Text(location.chapter.name)
+                                .foregroundStyle(palette.textPrimary)
+                            Spacer()
+                            if chapterID == id {
+                                Image(systemName: "checkmark").foregroundStyle(palette.accent)
+                            }
+                        }
+                        .amgiFont(.body)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    // MARK: Subject → System → Chapter
+
+    private var subjectSection: some View {
+        Section {
+            Picker(selection: Binding(get: { tagID }, set: { pickTag($0) })) {
+                Text("None").tag(String?.none)
+                ForEach(model.subjectTags.tags) { tag in
+                    Text(tag.name).tag(Optional(tag.id))
+                }
+            } label: {
+                HStack(spacing: AmgiSpacing.sm) {
+                    Circle()
+                        .fill(model.color(for: tag) ?? palette.textTertiary.opacity(0.4))
+                        .frame(width: 12, height: 12)
+                    Text("Subject")
+                }
+            }
+            if let subject {
+                Picker("System", selection: Binding(get: { systemID }, set: { pickSystem($0) })) {
+                    Text("Choose…").tag(String?.none)
+                    ForEach(subject.systems) { system in
+                        Text(system.name).tag(Optional(system.id))
+                    }
+                }
+                if let system {
+                    Picker("Chapter", selection: Binding(get: { chapterID }, set: { id in
+                        if let id { pickChapter(id) } else { chapterID = nil }
+                    })) {
+                        Text("Choose…").tag(String?.none)
+                        ForEach(system.chapters) { chapter in
+                            Text(chapter.name).tag(Optional(chapter.id))
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text("Subject")
+        } footer: {
+            if let tag = tag, subject == nil {
+                Text("\(tag.name) has no chapter list yet. Add one from Plan › ⋯ › Add a Subject, or type a title below.")
+            }
+        }
+    }
+
+    private var kindChoices: [PlanItemKind] {
+        guard let chapter else { return PlanItemKind.taskKinds }
+        // Flashcards only where the chapter has cards (or might: not counted yet).
+        return PlanItemKind.taskKinds.filter { $0 != .flashcards || model.hasCards(chapter) != false }
+    }
+
+    private var kindSection: some View {
+        Section {
+            Picker("Type", selection: $kind) {
+                if chapter == nil { Text("Task").tag(PlanItemKind?.none) }
+                ForEach(kindChoices) { kind in
+                    Text(kind.title).tag(Optional(kind))
+                }
+            }
+            .pickerStyle(.segmented)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets())
+        } footer: {
+            if chapter != nil, let kind {
+                Text(kind == .flashcards
+                     ? "Ticking this task records a revision of the chapter's cards."
+                     : "Ticking this task marks the chapter's \(kind.title.lowercased()) done, and the other way round.")
+            }
+        }
+    }
+
+    private var autoTitle: String {
+        if let chapter { return PlanTask.chapterTitle(chapter.name, kind: kind ?? .video) }
+        if let tag = tag, let kind = kind { return "\(tag.name) — \(kind.title)" }
+        return ""
+    }
+
+    private var titleSection: some View {
+        Section("Title") {
+            TextField(autoTitle.isEmpty ? "What's the task?" : autoTitle, text: $title, axis: .vertical)
+        }
+    }
+
+    // MARK: When
+
+    private var whenSection: some View {
+        Section("When") {
+            Toggle("Date", isOn: $hasDay)
+            if hasDay {
+                DatePicker("Day", selection: $day, displayedComponents: .date)
+                Toggle("Time", isOn: $hasTime.animation())
+                if hasTime {
+                    DatePicker("Starts", selection: $start, displayedComponents: .hourAndMinute)
+                    VStack(alignment: .leading, spacing: AmgiSpacing.sm) {
+                        HStack {
+                            Text("Duration")
+                            Spacer()
+                            Text(durationText(duration))
+                                .monospacedDigit()
+                                .foregroundStyle(palette.textSecondary)
+                            Stepper("Duration", value: $duration, in: 15...(12 * 60), step: 15)
+                                .labelsHidden()
+                        }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: AmgiSpacing.xs) {
+                                ForEach(Self.durations, id: \.self) { minutes in
+                                    Button(durationText(minutes)) { duration = minutes }
+                                        .amgiFont(.captionBold)
+                                        .padding(.horizontal, AmgiSpacing.md)
+                                        .frame(minHeight: 36)
+                                        .background(Capsule().fill(duration == minutes ? palette.accent : palette.surfaceElevated))
+                                        .foregroundStyle(duration == minutes ? Color.white : palette.textPrimary)
+                                        .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.vertical, AmgiSpacing.xs)
+                    LabeledContent("Ends", value: timeText(minutes(of: start) + duration))
+                }
+            }
+        }
+    }
+
+    private var extrasSection: some View {
+        Section("Repeat and priority") {
+            if hasDay {
+                Picker("Repeat", selection: $repeats) {
+                    ForEach(PlanTaskRepeat.allCases) { Text($0.title).tag($0) }
+                }
+            }
+            Picker("Priority", selection: $priority) {
+                Text("P1").tag(1)
+                Text("P2").tag(2)
+                Text("P3").tag(3)
+                Text("None").tag(4)
+            }
+            .pickerStyle(.segmented)
+        }
+    }
+
+    @ViewBuilder
+    private func editActions(_ task: PlanTask) -> some View {
+        Section {
+            if task.kind == .flashcards, let id = task.chapterID, onStudyDeck != nil {
+                Button {
+                    Task {
+                        if let deck = await model.chapterDeck(chapterID: id) {
+                            dismiss()
+                            onStudyDeck?(deck)
+                        }
+                    }
+                } label: {
+                    Label("Revise these cards now", systemImage: "play.fill")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+            }
+            Button {
+                Task { await model.toggleTask(task) }
+                dismiss()
+            } label: {
+                Label(model.isDone(task) ? "Mark as not done" : "Mark as done",
+                      systemImage: model.isDone(task) ? "arrow.uturn.backward" : "checkmark.circle")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            Button("Delete Task", role: .destructive) {
+                Task { await model.deleteTask(task) }
+                dismiss()
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+        }
+    }
+
+    // MARK: Picking
+
+    private func pickTag(_ id: String?) {
+        tagID = id
+        let match = id.flatMap { id in syllabus.subjects.first { model.subjectTags.tag(forSubjectName: $0.name)?.id == id } }
+        if match?.id != subjectID {
+            subjectID = match?.id
+            systemID = match?.systems.count == 1 ? match?.systems.first?.id : nil
+            chapterID = nil
+        }
+    }
+
+    private func pickSystem(_ id: String?) {
+        systemID = id
+        if let chapterID, system?.chapters.contains(where: { $0.id == chapterID }) != true {
+            self.chapterID = nil
+        }
+    }
+
+    private func pickChapter(_ id: String) {
+        guard let location = syllabus.location(of: id) else { return }
+        chapterID = id
+        subjectID = location.subject.id
+        systemID = location.system.id
+        tagID = model.subjectTags.tag(forSubjectName: location.subject.name)?.id ?? tagID
+        if kind == nil { kind = .video }
+    }
+
+    /// Fills the fields from the typed text; only what it recognised.
+    private func apply(_ newText: String) {
+        parse = TaskTextParser.parse(newText, syllabus: syllabus, tags: model.subjectTags)
+        if let id = parse.tagID { tagID = id }
+        if let id = parse.subjectID, id != subjectID {
+            subjectID = id
+            systemID = nil
+            chapterID = nil
+        }
+        if let id = parse.systemID { systemID = id }
+        if let id = parse.chapterID {
+            pickChapter(id)
+        } else if parse.chapterIDs.count > 1 {
+            chapterID = nil
+        }
+        if let k = parse.kind { kind = k }
+        if let d = parse.day { day = d; hasDay = true }
+        if let s = parse.startMinutes {
+            hasDay = true
+            hasTime = true
+            start = date(atMinutes: s)
+        }
+        if let d = parse.durationMinutes {
+            duration = d
+            if parse.startMinutes == nil, !hasTime { hasTime = true }
+        }
+        title = parse.leftover
+    }
+
+    // MARK: Load and save
+
+    private func populate() {
+        guard !populated else { return }
+        populated = true
+        switch target {
+        case .new(let defaultDay, let startMinutes):
+            hasDay = defaultDay != nil || startMinutes != nil
+            day = defaultDay ?? Date()
+            if let startMinutes {
+                hasTime = true
+                start = date(atMinutes: startMinutes)
+            }
+            textFocused = true
+        case .edit(let task):
+            title = task.chapterID != nil && task.title == PlanTask.chapterTitle(chapterName(task) ?? "", kind: task.kind ?? .video) ? "" : task.title
+            hasDay = task.day != nil
+            day = task.day ?? Date()
+            if let minutes = task.startMinutes {
+                hasTime = true
+                start = date(atMinutes: minutes)
+                duration = task.durationMinutes ?? PlanTask.defaultDuration
+            }
+            priority = task.priority
+            repeats = task.repeats
+            kind = task.kind
+            tagID = model.tag(for: task)?.id
+            if let id = task.chapterID, let location = syllabus.location(of: id) {
+                subjectID = location.subject.id
+                systemID = location.system.id
+                chapterID = id
+            } else if let tagID = tagID {
+                subjectID = syllabus.subjects.first { model.subjectTags.tag(forSubjectName: $0.name)?.id == tagID }?.id
+            }
+        }
+    }
+
+    private func chapterName(_ task: PlanTask) -> String? {
+        task.chapterID.flatMap { syllabus.location(of: $0)?.chapter.name }
+    }
+
+    private var finalTitle: String {
+        let typed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return typed.isEmpty ? autoTitle : typed
+    }
+
+    private var canSave: Bool { !finalTitle.isEmpty }
+
+    private func save() {
+        guard canSave else { return }
+        let cal = Calendar.current
+        let plannedDay = hasDay ? cal.startOfDay(for: day) : nil
+        let startMinutes = hasDay && hasTime ? minutes(of: start) : nil
+        let chapterKind: PlanItemKind? = chapterID != nil ? (kind ?? .video) : kind
+
+        switch target {
+        case .new:
+            let task = PlanTask(
+                title: finalTitle,
+                day: plannedDay,
+                reminderMinutes: startMinutes,
+                durationMinutes: startMinutes != nil ? duration : nil,
+                subjectTagID: tagID,
+                priority: chapterID == nil ? priority : 4,
+                repeats: chapterID == nil && hasDay ? repeats : .never,
+                chapterID: chapterID,
+                kind: chapterKind
+            )
+            Task {
+                if startMinutes != nil { _ = await PlanNotifications.requestAuthorization() }
+                await model.addTasks([task])
+            }
+        case .edit(var task):
+            task.title = finalTitle
+            task.day = plannedDay
+            task.startMinutes = startMinutes
+            task.durationMinutes = startMinutes != nil ? duration : nil
+            task.subjectTagID = tagID
+            task.priority = chapterID == nil ? priority : 4
+            task.repeats = chapterID == nil && hasDay ? repeats : .never
+            task.chapterID = chapterID
+            task.kind = chapterKind
+            let edited = task
+            Task {
+                if startMinutes != nil { _ = await PlanNotifications.requestAuthorization() }
+                await model.editTask(edited)
+            }
+        }
+        dismiss()
+    }
+
+    // MARK: Formatting
+
+    private func minutes(of date: Date) -> Int {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return (c.hour ?? 0) * 60 + (c.minute ?? 0)
+    }
+
+    private func date(atMinutes minutes: Int) -> Date {
+        Calendar.current.date(bySettingHour: (minutes / 60) % 24, minute: minutes % 60, second: 0, of: Date()) ?? Date()
+    }
+
+    private func timeText(_ minutes: Int) -> String {
+        date(atMinutes: minutes % (24 * 60)).formatted(date: .omitted, time: .shortened)
+    }
+
+    private func timeRange(_ start: Int, _ end: Int?) -> String {
+        guard let end else { return timeText(start) }
+        return "\(timeText(start)) – \(timeText(end))"
+    }
+
+    private func dayText(_ day: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(day) { return "Today" }
+        if cal.isDateInTomorrow(day) { return "Tomorrow" }
+        return day.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+    }
+}
+
+/// "45 min", "1 h", "1 h 30".
+func durationText(_ minutes: Int) -> String {
+    let h = minutes / 60, m = minutes % 60
+    if h == 0 { return "\(m) min" }
+    return m == 0 ? "\(h) h" : "\(h) h \(m)"
+}

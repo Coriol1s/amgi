@@ -18,16 +18,19 @@ package struct PlanView: View {
     /// Opens the reviewer for a deck (RootView's full-screen review cover).
     let onStudyDeck: (DeckID) -> Void
     let refreshID: UUID
+    /// Switches to the Calendar tab, where tasks are planned.
+    let onOpenCalendar: () -> Void
 
-    package init(refreshID: UUID, onStudyDeck: @escaping (DeckID) -> Void) {
+    package init(refreshID: UUID, onStudyDeck: @escaping (DeckID) -> Void, onOpenCalendar: @escaping () -> Void = {}) {
         self.refreshID = refreshID
         self.onStudyDeck = onStudyDeck
+        self.onOpenCalendar = onOpenCalendar
     }
 
     @Dependency(\.collectionStore) private var store
     @Environment(\.palette) private var palette
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var model = PlanModel()
+    @State private var model = PlanModel.shared
     @State private var sheet: PlanSheet?
     @AppStorage("vitals.plan.syllabusAsMap") private var syllabusAsMap = true
 
@@ -45,7 +48,6 @@ package struct PlanView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("Add QBank Questions…", systemImage: "text.viewfinder") { sheet = .addQuestions }
-                    Button("Add a Task…", systemImage: "checklist") { sheet = .addTask }
                     Button("Add a Subject…", systemImage: "plus") { sheet = .addSubject }
                     Button("Catch Up from Screenshots…", systemImage: "checklist.checked") { sheet = .catchUp }
                     Button("Mark Videos from Marrow…", systemImage: "bolt") { sheet = .marrowHelp }
@@ -86,8 +88,8 @@ package struct PlanView: View {
             MarrowPromptHelpView()
         case .logQBank(let chapterID):
             LogQBankView(model: model, chapterID: chapterID)
-        case .addTask:
-            TaskEditView(model: model, target: .new(defaultDay: Date()))
+        case .editTask(let task):
+            TaskComposerView(model: model, target: .edit(task), onStudyDeck: onStudyDeck)
         case .addQuestions:
             AddQuestionsView(plan: model)
         case .catchUp:
@@ -280,44 +282,38 @@ package struct PlanView: View {
                     }
                 }
                 if tasks.isEmpty {
-                    Text("Nothing planned for today yet.")
+                    Text("Nothing planned for today. Plan your day in the Calendar tab.")
                         .amgiFont(.caption)
                         .foregroundStyle(palette.textSecondary)
                 } else {
                     VStack(spacing: 0) {
-                        ForEach(tasks.prefix(6)) { task in
+                        ForEach(tasks.prefix(8)) { task in
                             TaskRow(
                                 task: task,
                                 isDone: model.isDone(task),
                                 isOverdue: model.isOverdue(task),
+                                tagColor: model.color(for: task),
+                                tagName: model.tag(for: task)?.name,
                                 onToggle: { Task { await model.toggleTask(task) } }
                             )
+                            .contentShape(Rectangle())
+                            .onTapGesture { sheet = .editTask(task) }
                         }
                     }
-                    if tasks.count > 6 {
-                        Text("+\(tasks.count - 6) more")
+                    if tasks.count > 8 {
+                        Button("+\(tasks.count - 8) more in Calendar") { onOpenCalendar() }
                             .amgiFont(.caption)
-                            .foregroundStyle(palette.textSecondary)
+                            .frame(minHeight: 44)
                     }
                 }
-                HStack(spacing: AmgiSpacing.sm) {
-                    NavigationLink {
-                        PlannerView(model: model)
-                    } label: {
-                        Label("Planner", systemImage: "calendar")
-                            .amgiFont(.bodyEmphasis)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.bordered)
-                    Button {
-                        sheet = .addTask
-                    } label: {
-                        Label("Add task", systemImage: "plus")
-                            .amgiFont(.bodyEmphasis)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.bordered)
+                Button {
+                    onOpenCalendar()
+                } label: {
+                    Label("Open Calendar", systemImage: "calendar.day.timeline.left")
+                        .amgiFont(.bodyEmphasis)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
+                .buttonStyle(.bordered)
                 .tint(palette.accent)
             }
         }
@@ -514,13 +510,13 @@ package struct PlanView: View {
                         NavigationLink {
                             WeakAreasView(model: model, onStudyDeck: onStudyDeck)
                         } label: {
-                            Text(model.weakness.isEmpty ? "Check" : "See all")
+                            Text(model.weakness.isEmpty && model.weakChapters.isEmpty ? "Check" : "See all")
                                 .amgiFont(.captionBold)
                                 .frame(minHeight: 44)
                         }
                     }
-                    if model.weakness.isEmpty {
-                        Text("See which chapters your flashcards say need work.")
+                    if model.weakness.isEmpty && model.weakChapters.isEmpty {
+                        Text("See which chapters your QBank scores and flashcards say need work.")
                             .amgiFont(.caption)
                             .foregroundStyle(palette.textSecondary)
                     } else if weak.isEmpty {
@@ -545,6 +541,10 @@ package struct PlanView: View {
                                 Spacer()
                                 if let rate = item.weakness.failRate {
                                     Text("\(Int((rate * 100).rounded()))% failed")
+                                        .amgiFont(.micro, .monospacedDigits)
+                                        .foregroundStyle(palette.textSecondary)
+                                } else if let q = item.weakness.qbank, q.total > 0 {
+                                    Text("QBank \(Int((q.fraction * 100).rounded()))%")
                                         .amgiFont(.micro, .monospacedDigits)
                                         .foregroundStyle(palette.textSecondary)
                                 }
@@ -675,7 +675,7 @@ enum PlanSheet: Identifiable, Equatable {
     case settings
     case addSubject
     case marrowHelp
-    case addTask
+    case editTask(PlanTask)
     case addQuestions
     case catchUp
     case logQBank(String)
@@ -686,7 +686,7 @@ enum PlanSheet: Identifiable, Equatable {
         case .settings: "settings"
         case .addSubject: "addSubject"
         case .marrowHelp: "marrowHelp"
-        case .addTask: "addTask"
+        case .editTask(let task): "task-\(task.id)"
         case .addQuestions: "addQuestions"
         case .catchUp: "catchUp"
         case .logQBank(let id): "qbank-\(id)"

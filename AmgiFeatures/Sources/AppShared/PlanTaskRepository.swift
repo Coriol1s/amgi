@@ -173,7 +173,12 @@ public enum PlanNotifications {
                   fire > now else { continue }
             let content = UNMutableNotificationContent()
             content.title = task.title
-            content.body = "Planned for now in Vitals."
+            if let end = task.endMinutes,
+               let endDate = calendar.date(byAdding: .minute, value: end, to: calendar.startOfDay(for: day)) {
+                content.body = "Now until \(endDate.formatted(date: .omitted, time: .shortened))."
+            } else {
+                content.body = "Planned for now in Vitals."
+            }
             content.sound = .default
             requests.append(request(id: "\(prefix)task.\(task.id)", content: content, at: fire, calendar: calendar))
         }

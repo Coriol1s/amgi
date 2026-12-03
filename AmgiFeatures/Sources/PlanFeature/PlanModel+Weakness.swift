@@ -2,7 +2,8 @@
 //  PlanModel+Weakness.swift
 //  PlanFeature
 //
-//  Works out weak chapters from flashcard performance, and builds filtered
+//  Works out weak chapters from flashcard performance and QBank scores
+//  (QBank alone for chapters without cards), and builds filtered
 //  decks of a chapter's or system's weak cards.
 //
 
@@ -29,7 +30,14 @@ extension PlanModel {
         for subject in state.syllabus.subjects {
             for system in subject.systems {
                 for chapter in system.chapters {
-                    guard let w = weakness[chapter.id], w.level != .notEnoughData else { continue }
+                    // The QBank score is read live: it may be newer than the
+                    // last flashcard count, and chapters without cards have
+                    // only this.
+                    let qbank = state.progress[chapter.id].qbankResult
+                    var w = weakness[chapter.id]
+                        ?? ChapterWeakness(seen: 0, reviewed30: 0, failed30: 0, forgotten: 0, trouble: 0, qbank: nil)
+                    w.qbank = qbank
+                    guard w.level != .notEnoughData else { continue }
                     items.append(WeakItem(id: chapter.id, chapter: chapter, systemName: system.name, subjectName: subject.name, weakness: w))
                 }
             }

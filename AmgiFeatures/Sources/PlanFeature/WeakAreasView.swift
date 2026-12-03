@@ -29,7 +29,7 @@ struct WeakAreasView: View {
     var body: some View {
         List {
             Section {
-                Text("From your flashcard reviews: cards failed in the last 30 days, cards you've probably forgotten, and cards failed three or more times. A low QBank score counts too.")
+                Text("From your flashcard reviews (cards failed in the last 30 days, cards you've probably forgotten, cards failed three or more times) and your QBank scores. Chapters without flashcards are judged on their QBank score alone.")
                     .amgiFont(.caption)
                     .foregroundStyle(palette.textSecondary)
                 if let progress = model.weaknessProgress {
@@ -71,7 +71,7 @@ struct WeakAreasView: View {
         let flagged = items.filter { $0.weakness.level >= .watch }
         Section {
             if flagged.isEmpty {
-                Text(model.weakness.isEmpty ? "Not checked yet." : "No weak chapters right now.")
+                Text(model.weakness.isEmpty && items.isEmpty ? "Not checked yet." : "No weak chapters right now.")
                     .foregroundStyle(palette.textSecondary)
             }
             ForEach(flagged) { item in
@@ -91,11 +91,12 @@ struct WeakAreasView: View {
 
     @ViewBuilder
     private var subjectSections: some View {
-        ForEach(model.state.syllabus.subjects.filter { $0.source == .tags }) { subject in
+        let judged = Dictionary(model.weakChapters.map { ($0.id, $0.weakness) }, uniquingKeysWith: { a, _ in a })
+        ForEach(model.state.syllabus.subjects.filter { subject in subject.chapters.contains { judged[$0.id] != nil } }) { subject in
             Section(subject.name) {
-                ForEach(subject.systems) { system in
+                ForEach(subject.systems.filter { system in system.chapters.contains { judged[$0.id] != nil } }) { system in
                     let chapters = system.chapters.compactMap { c -> WeakPair? in
-                        model.weakness[c.id].map { WeakPair(chapter: c, weakness: $0) }
+                        judged[c.id].map { WeakPair(chapter: c, weakness: $0) }
                     }
                     let total = ChapterWeakness.combine(chapters.map { $0.weakness })
                     DisclosureGroup {

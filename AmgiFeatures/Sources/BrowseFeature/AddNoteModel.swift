@@ -30,6 +30,8 @@ final class AddNoteModel {
     var fieldNames: [String] = []
     var fieldValues: [String] = []
     var tags: String = ""
+    /// The study plan's syllabus, for tagging a card with its chapter.
+    var syllabus = PlanSyllabus()
     var fieldAudio: [[URL]] = []
     var isSaving = false
     var isLoadingFields = false
@@ -136,7 +138,16 @@ final class AddNoteModel {
         set { if index < fieldValues.count { fieldValues[index] = newValue } }
     }
 
+    /// Adds a chapter tag (once), so the card counts toward that chapter.
+    func addChapterTag(_ tag: String) {
+        var list = tags.split(separator: " ").map(String.init)
+        guard !list.contains(tag) else { return }
+        list.append(tag)
+        tags = list.joined(separator: " ")
+    }
+
     func loadData() async {
+        syllabus = (try? await PlanRepository.load())?.syllabus ?? PlanSyllabus()
         decks = (try? await deckClient.fetchAll()) ?? []
         if let preselectedDeckId, decks.contains(where: { $0.id == preselectedDeckId }) {
             selectedDeckId = preselectedDeckId

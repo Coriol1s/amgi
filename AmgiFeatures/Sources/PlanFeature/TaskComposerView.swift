@@ -164,32 +164,37 @@ struct TaskComposerView: View {
                 .amgiFont(.captionBold)
                 .foregroundStyle(palette.textSecondary)
                 .padding(.bottom, AmgiSpacing.xs)
-            ForEach(parse.chapterIDs.prefix(12), id: \.self) { id in
-                if let location = syllabus.location(of: id) {
-                    Button {
-                        pickChapter(id)
-                        parse.chapterIDs = [id]
-                    } label: {
-                        HStack {
-                            Text(location.system.name)
-                                .foregroundStyle(palette.textSecondary)
-                            Image(systemName: "chevron.right")
-                                .font(.caption2)
-                                .foregroundStyle(palette.textTertiary)
-                            Text(location.chapter.name)
-                                .foregroundStyle(palette.textPrimary)
-                            Spacer()
-                            if chapterID == id {
-                                Image(systemName: "checkmark").foregroundStyle(palette.accent)
-                            }
-                        }
-                        .amgiFont(.body)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
+            ForEach(Array(parse.chapterIDs.prefix(12)), id: \.self) { (id: String) in
+                chooserRow(id)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func chooserRow(_ id: String) -> some View {
+        if let location = syllabus.location(of: id) {
+            Button {
+                pickChapter(id)
+                parse.chapterIDs = [id]
+            } label: {
+                HStack {
+                    Text(location.system.name)
+                        .foregroundStyle(palette.textSecondary)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .foregroundStyle(palette.textTertiary)
+                    Text(location.chapter.name)
+                        .foregroundStyle(palette.textPrimary)
+                    Spacer()
+                    if chapterID == id {
+                        Image(systemName: "checkmark").foregroundStyle(palette.accent)
+                    }
+                }
+                .amgiFont(.body)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
     }
 

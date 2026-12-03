@@ -37,6 +37,8 @@ public struct TaskTextParse: Equatable, Sendable {
     public var leftover: String = ""
     public var highlights: [Highlight] = []
 
+    public init() {}
+
     public var chapterID: String? { chapterIDs.count == 1 ? chapterIDs[0] : nil }
     public var isEmpty: Bool { highlights.isEmpty }
 }

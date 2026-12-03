@@ -197,8 +197,8 @@ package struct CalendarView: View {
                 Text(day.formatted(.dateTime.day()))
                     .amgiFont(.bodyEmphasis, .monospacedDigits)
                     .foregroundStyle(isSelected ? Color.white : (isToday ? palette.danger : palette.textPrimary))
-                    .frame(width: 36, height: 36)
-                    .background(Circle().fill(isSelected ? palette.danger : Color.clear))
+                    .frame(width: 38, height: 36)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(isSelected ? palette.danger : Color.clear))
                 HStack(spacing: 3) {
                     if colors.isEmpty, hasTasks {
                         Circle().fill(palette.textTertiary).frame(width: 5, height: 5)
@@ -337,6 +337,7 @@ package struct CalendarView: View {
                     Text(dayTitle)
                         .amgiFont(.bodyEmphasis)
                         .foregroundStyle(palette.textPrimary)
+                        .frame(maxWidth: .infinity)
                         .padding(.horizontal, AmgiSpacing.lg)
                         .padding(.top, AmgiSpacing.md)
                     overdueSection
@@ -416,7 +417,7 @@ package struct CalendarView: View {
                     if let task = byID[slot.taskID] {
                         let columnWidth = width / CGFloat(slot.columns)
                         let top = CGFloat(slot.start) / 60 * h
-                        let height = max(26, CGFloat(min(slot.end, 24 * 60) - slot.start) / 60 * h - 2)
+                        let height = max(24, CGFloat(min(slot.end, 24 * 60) - slot.start) / 60 * h - 3)
                         TimelineBlock(
                             task: task,
                             color: model.color(for: task) ?? palette.accent,
@@ -454,6 +455,7 @@ package struct CalendarView: View {
     }
 
     private func hourLabel(_ hour: Int) -> String {
+        if hour == 12 { return "Midday" }
         let date = Calendar.current.date(bySettingHour: hour, minute: 0, second: 0, of: Date()) ?? Date()
         return date.formatted(.dateTime.hour())
     }
@@ -534,39 +536,54 @@ struct TimelineBlock: View {
     let height: CGFloat
 
     @Environment(\.palette) private var palette
+    @Environment(\.colorScheme) private var scheme
+
+    /// Title in the subject's colour, as Todoist and Calendar do; a little
+    /// darker in light mode so it stays readable on the tint.
+    private var textColor: Color {
+        scheme == .dark ? color : color.mix(with: .black, by: 0.35)
+    }
+
+    private var titleFont: Font {
+        height >= 56 ? .body.weight(.semibold) : .caption.weight(.semibold)
+    }
 
     var body: some View {
-        HStack(spacing: 0) {
-            Rectangle().fill(color).frame(width: 4)
-            VStack(alignment: .leading, spacing: 1) {
+        HStack(alignment: .top, spacing: 0) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(color)
+                .frame(width: 4)
+                .padding(.vertical, 4)
+                .padding(.leading, 4)
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 4) {
                     if isDone {
-                        Image(systemName: "checkmark.circle.fill").font(.caption2)
-                    } else if let kind = task.kind {
-                        Image(systemName: kind.symbol).font(.caption2)
+                        Image(systemName: "checkmark.circle.fill")
+                    } else if let kind = task.kind, height >= 40 {
+                        Image(systemName: kind.symbol)
                     }
                     Text(task.title)
-                        .font(.caption.weight(.semibold))
                         .strikethrough(isDone)
-                        .lineLimit(height > 44 ? 2 : 1)
+                        .lineLimit(height >= 90 ? 3 : (height >= 56 ? 2 : 1))
                 }
-                if height > 40, let start = task.startMinutes, let end = task.endMinutes {
-                    Text("\(time(start)) – \(time(end))")
-                        .font(.caption2)
+                .font(titleFont)
+                if height >= 48, let start = task.startMinutes, let end = task.endMinutes {
+                    Label("\(time(start)) – \(time(end))", systemImage: "clock")
+                        .font(.caption)
                         .monospacedDigit()
-                        .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
+                        .opacity(0.85)
                 }
             }
-            .foregroundStyle(palette.textPrimary)
+            .foregroundStyle(textColor)
             .padding(.horizontal, 6)
-            .padding(.vertical, 3)
+            .padding(.vertical, height >= 40 ? 6 : 2)
             Spacer(minLength: 0)
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(color.opacity(isDone ? 0.12 : 0.26))
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .opacity(isDone ? 0.6 : 1)
+        .background(color.opacity(isDone ? 0.10 : (scheme == .dark ? 0.28 : 0.18)))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .opacity(isDone ? 0.55 : 1)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)

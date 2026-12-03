@@ -96,6 +96,18 @@ public enum PlanRepository {
         }
     }
 
+    // MARK: - Subject tags
+
+    /// The subject tags and their colours; built-ins fill any gaps.
+    public static func loadSubjectTags() async -> SubjectTagList {
+        let stored = (try? await read(SubjectTagList.self, key: PlanKeys.subjectTags)) ?? nil
+        return (stored ?? SubjectTagList()).withMissingDefaults()
+    }
+
+    public static func saveSubjectTags(_ tags: SubjectTagList) async throws {
+        try await write(tags, key: PlanKeys.subjectTags)
+    }
+
     // MARK: - Syllabus from tags
 
     /// Rebuilds tag-backed subjects from the collection's tags and saves the

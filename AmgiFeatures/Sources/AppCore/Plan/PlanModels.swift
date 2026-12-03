@@ -167,6 +167,8 @@ public enum PlanItemKind: String, Codable, Sendable, CaseIterable, Identifiable 
     case video
     case qbank
     case notes
+    /// Revising the chapter's flashcards. Not part of chapter completion.
+    case flashcards
 
     public var id: String { rawValue }
 
@@ -175,6 +177,19 @@ public enum PlanItemKind: String, Codable, Sendable, CaseIterable, Identifiable 
         case .video: "Video"
         case .qbank: "QBank"
         case .notes: "Notes"
+        case .flashcards: "Flashcards"
+        }
+    }
+
+    /// The kinds a planner task can be about.
+    public static let taskKinds: [PlanItemKind] = [.video, .qbank, .flashcards]
+
+    public var symbol: String {
+        switch self {
+        case .video: "play.rectangle"
+        case .qbank: "list.bullet.clipboard"
+        case .notes: "doc.text"
+        case .flashcards: "rectangle.stack"
         }
     }
 }
@@ -196,6 +211,8 @@ public struct ChapterProgress: Codable, Sendable, Equatable {
     public var qbank: Date?
     public var qbankResult: QBankResult?
     public var notes: Date?
+    /// Last time the chapter's flashcards were revised as a planned task.
+    public var flashcards: Date?
     public var updatedAt: Date
 
     public init(
@@ -203,12 +220,14 @@ public struct ChapterProgress: Codable, Sendable, Equatable {
         qbank: Date? = nil,
         qbankResult: QBankResult? = nil,
         notes: Date? = nil,
+        flashcards: Date? = nil,
         updatedAt: Date = Date()
     ) {
         self.video = video
         self.qbank = qbank
         self.qbankResult = qbankResult
         self.notes = notes
+        self.flashcards = flashcards
         self.updatedAt = updatedAt
     }
 
@@ -217,6 +236,7 @@ public struct ChapterProgress: Codable, Sendable, Equatable {
         case .video: video
         case .qbank: qbank
         case .notes: notes
+        case .flashcards: flashcards
         }
     }
 
@@ -230,6 +250,7 @@ public struct ChapterProgress: Codable, Sendable, Equatable {
             qbank = value
             if !done { qbankResult = nil }
         case .notes: notes = value
+        case .flashcards: flashcards = value
         }
         updatedAt = date
     }
@@ -243,7 +264,7 @@ public struct ChapterProgress: Codable, Sendable, Equatable {
         return max(video, qbank)
     }
 
-    public var isEmpty: Bool { video == nil && qbank == nil && notes == nil }
+    public var isEmpty: Bool { video == nil && qbank == nil && notes == nil && flashcards == nil }
 }
 
 public struct PlanProgress: Codable, Sendable, Equatable {

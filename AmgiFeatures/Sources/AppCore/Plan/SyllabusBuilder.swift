@@ -104,9 +104,14 @@ public enum SyllabusBuilder {
         return rank
     }
 
-    /// Parses a pasted list. A line starting with `#` (or ending with `:`)
-    /// starts a system; every other non-empty line is a chapter. Chapters
-    /// before any system heading go into a system named after the subject.
+    /// Parses a pasted list, such as a notes PDF's contents page. A line
+    /// starting with `#`, ending with `:`, written in capitals, or starting
+    /// with "Unit", "Section" or "Part" starts a system; every other line is
+    /// a chapter. Page numbers, dot leaders, list markers and lines like
+    /// "Contents" are dropped. Chapters before any system heading go into a
+    /// system named after the subject. Each chapter gets a chapter tag
+    /// (`Marrow_ED8::<Subject>::<System>::<NN_Chapter>`), so cards tagged
+    /// with it later link to the chapter.
     public static func subject(named name: String, fromText text: String) -> PlanSubject {
         let subjectName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let subjectID = "manual::\(UUID().uuidString)"
@@ -117,17 +122,24 @@ public enum SyllabusBuilder {
             if let s = current, !s.chapters.isEmpty { systems.append(s) }
         }
 
-        for raw in text.components(separatedBy: .newlines) {
-            var line = raw.trimmingCharacters(in: .whitespaces)
-            guard !line.isEmpty else { continue }
-            if line.hasPrefix("#") || line.hasSuffix(":") {
+        let lines = text.components(separatedBy: .newlines)
+            .map(cleanLine)
+            .filter { !$0.isEmpty && !isJunkLine($0) }
+        let lettered = lines.filter { $0.contains { $0.isLetter } }
+        // When every line is in capitals, capitals mean nothing.
+        let capsMeanHeading = lettered.contains { !isCapsLine($0) }
+
+        for raw in lines {
+            var line = raw
+            let isHeading = line.hasPrefix("#") || line.hasSuffix(":")
+                || line.range(of: #"^(unit|section|part|module|block)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+                || (capsMeanHeading && isCapsLine(line) && line.split(separator: " ").count >= 2)
+            if isHeading {
                 flush()
                 line = line.trimmingCharacters(in: CharacterSet(charactersIn: "#:").union(.whitespaces))
-                current = PlanSystem(id: "\(subjectID)::\(systems.count)", name: line, chapters: [])
+                current = PlanSystem(id: "\(subjectID)::\(systems.count)", name: tidyHeading(line), chapters: [])
                 continue
             }
-            // Drop list markers like "- ", "• ", "1. ".
-            line = line.replacingOccurrences(of: #"^([-•*]|\d+[.)])\s+"#, with: "", options: .regularExpression)
             if current == nil {
                 current = PlanSystem(id: "\(subjectID)::\(systems.count)", name: subjectName, chapters: [])
             }
@@ -135,22 +147,140 @@ public enum SyllabusBuilder {
             current!.chapters.append(PlanChapter(id: "\(current!.id)::\(index)", name: line))
         }
         flush()
-        return PlanSubject(id: subjectID, name: subjectName, source: .manual, systems: systems)
+        return withChapterTags(PlanSubject(id: subjectID, name: subjectName, source: .manual, systems: systems))
+    }
+
+    /// Strips list markers, "Chapter 3:", dot leaders and page numbers.
+    static func cleanLine(_ raw: String) -> String {
+        var line = raw.replacingOccurrences(of: "\t", with: "    ").trimmingCharacters(in: .whitespaces)
+        let rules: [(String, String)] = [
+            // Dot leaders and the page number (or range) after them.
+            (#"\s*[.·…_]{2,}\s*\d+(\s*[-–]\s*\d+)?\s*$"#, ""),
+            // "Page 23", "pg. 23", "p. 23" at the end.
+            (#"\s*\b(page|pg\.?|p\.)\s*\d+\s*$"#, ""),
+            // A number far to the right: a page column.
+            (#"\s{2,}\d{1,4}(\s*[-–]\s*\d{1,4})?\s*$"#, ""),
+            // "Chapter 3:", "Ch. 3 -" at the start.
+            (#"^(chapter|ch\.?)\s*\d+\s*[:.\-–]\s*"#, ""),
+            // List markers: "- ", "• ", "1. ", "1) ".
+            (#"^([-•*▪◦●]|\d+[.)])\s+"#, ""),
+        ]
+        for (pattern, replacement) in rules {
+            line = line.replacingOccurrences(of: pattern, with: replacement, options: [.regularExpression, .caseInsensitive])
+        }
+        return line.trimmingCharacters(in: .whitespaces)
+    }
+
+    static func isJunkLine(_ line: String) -> Bool {
+        let key = normalise(line)
+        if key.isEmpty { return true }
+        let junk: Set<String> = [
+            "contents", "tableofcontents", "index", "page", "pages", "pageno", "pagenumber", "pgno",
+            "sno", "srno", "slno", "chapter", "chapters", "chaptername", "topic", "topics", "topicname", "content",
+        ]
+        if junk.contains(key) { return true }
+        // Only digits or a roman numeral: a stray page or volume number.
+        if key.allSatisfy(\.isNumber) { return true }
+        if key.range(of: #"^[ivxlc]+$"#, options: .regularExpression) != nil, key.count <= 4 { return true }
+        return false
+    }
+
+    static func isCapsLine(_ line: String) -> Bool {
+        let letters = line.filter(\.isLetter)
+        return letters.count >= 3 && letters.allSatisfy(\.isUppercase)
+    }
+
+    /// "UPPER LIMB TRAUMA" → "Upper Limb Trauma".
+    static func tidyHeading(_ line: String) -> String {
+        isCapsLine(line) ? line.capitalized : line
+    }
+
+    // MARK: Chapter tags for pasted subjects
+
+    /// Tag-safe: spaces, hyphens and slashes become `_`, other symbols go.
+    public static func tagComponent(_ s: String) -> String {
+        let spaced = s.trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: #"[\s\-/–]+"#, with: "_", options: .regularExpression)
+        let kept = spaced.filter { $0.isLetter || $0.isNumber || $0 == "_" }
+        return kept.replacingOccurrences(of: #"_+"#, with: "_", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+    }
+
+    /// `Marrow_ED8::Anatomy::Upper_limb::03_Brachial_plexus`; a subject with a
+    /// single system named after itself gets `Marrow_ED8::Anatomy::03_…`.
+    public static func chapterTag(subject: String, system: String?, chapter: String, number: Int) -> String {
+        var name = tagComponent(chapter)
+        if name.first?.isNumber != true {
+            name = String(format: "%02d_", number) + name
+        }
+        var parts = [tagPrefixes[0], tagComponent(subject)]
+        if let system, normalise(system) != normalise(subject) { parts.append(tagComponent(system)) }
+        parts.append(name)
+        return parts.joined(separator: "::")
+    }
+
+    /// Gives every chapter of a pasted subject a chapter tag, keeping any it
+    /// already has.
+    public static func withChapterTags(_ subject: PlanSubject) -> PlanSubject {
+        var subject = subject
+        for s in subject.systems.indices {
+            let system = subject.systems[s]
+            for c in system.chapters.indices where subject.systems[s].chapters[c].tag == nil {
+                subject.systems[s].chapters[c].tag = chapterTag(
+                    subject: subject.name,
+                    system: system.name,
+                    chapter: system.chapters[c].name,
+                    number: c + 1
+                )
+            }
+        }
+        return subject
     }
 
     /// Replaces tag-derived subjects with a fresh build, keeping manual ones
-    /// and the existing order of subjects already present.
+    /// and the existing order of subjects already present. A pasted subject
+    /// and the tags of cards made for it later stay one subject: chapters
+    /// found only in tags join the pasted subject instead of a duplicate.
     public static func merge(existing: PlanSyllabus, rebuiltFromTags: [PlanSubject]) -> PlanSyllabus {
+        var manual: [String: Int] = [:]  // normalised name → index in result
         var result: [PlanSubject] = []
-        var fresh = Dictionary(uniqueKeysWithValues: rebuiltFromTags.map { ($0.id, $0) })
+        var fresh = Dictionary(rebuiltFromTags.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for subject in existing.subjects {
             if subject.source == .manual {
-                result.append(subject)
+                manual[normalise(subject.name)] = result.count
+                result.append(withChapterTags(subject))
             } else if let rebuilt = fresh.removeValue(forKey: subject.id) {
                 result.append(rebuilt)
             }
         }
         result.append(contentsOf: rebuiltFromTags.filter { fresh[$0.id] != nil })
-        return PlanSyllabus(subjects: result)
+
+        // Fold tag subjects into the pasted subject of the same name.
+        var merged: [PlanSubject] = []
+        for subject in result {
+            guard subject.source == .tags, let target = manual[normalise(subject.name)] else {
+                merged.append(subject)
+                continue
+            }
+            let index = result.firstIndex { $0.source == .manual && normalise($0.name) == normalise(subject.name) } ?? target
+            var host = result[index]
+            let known = Set(host.chapters.compactMap(\.tag))
+            for system in subject.systems {
+                let extra = system.chapters.filter { !known.contains($0.tag ?? $0.id) }
+                guard !extra.isEmpty else { continue }
+                if let s = host.systems.firstIndex(where: { normalise($0.name) == normalise(system.name) }) {
+                    host.systems[s].chapters.append(contentsOf: extra)
+                } else {
+                    host.systems.append(PlanSystem(id: system.id, name: system.name, chapters: extra))
+                }
+            }
+            result[index] = host
+            if let m = merged.firstIndex(where: { $0.id == host.id }) { merged[m] = host }
+        }
+        // Hosts appear in `merged` in their own position; refresh them there.
+        merged = merged.map { subject in
+            subject.source == .manual ? (result.first { $0.id == subject.id } ?? subject) : subject
+        }
+        return PlanSyllabus(subjects: merged)
     }
 }

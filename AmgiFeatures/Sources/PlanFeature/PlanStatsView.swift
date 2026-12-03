@@ -112,7 +112,7 @@ package struct PlanStatsView: View {
         let today = calendar.startOfDay(for: Date())
         var counts = [Int](repeating: 0, count: days)
         for p in model.state.progress.chapters.values {
-            for date in [p.video, p.qbank, p.notes].compactMap({ $0 }) {
+            for date in [p.video, p.qbank, p.notes, p.flashcards].compactMap({ $0 }) {
                 let offset = PlanMath.days(from: date, to: today)
                 if offset >= 0, offset < days { counts[days - 1 - offset] += 1 }
             }

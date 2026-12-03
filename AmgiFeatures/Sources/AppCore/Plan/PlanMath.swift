@@ -153,7 +153,7 @@ public enum PlanMath {
     public static func activeDays(_ progress: PlanProgress, calendar: Calendar = .current) -> Set<Date> {
         var days = Set<Date>()
         for p in progress.chapters.values {
-            for date in [p.video, p.qbank, p.notes].compactMap({ $0 }) {
+            for date in [p.video, p.qbank, p.notes, p.flashcards].compactMap({ $0 }) {
                 days.insert(calendar.startOfDay(for: date))
             }
         }

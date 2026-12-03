@@ -32,8 +32,13 @@ public struct PlanTask: Codable, Sendable, Identifiable, Equatable {
     public var title: String
     /// Start of the day the task is planned for. Nil: no date (inbox).
     public var day: Date?
-    /// Minutes after midnight for a reminder, if any.
+    /// Start time, in minutes after midnight. The reminder fires then too.
+    /// (Stored under its original name so older data keeps its times.)
     public var reminderMinutes: Int?
+    /// How long the task is planned to take. Nil with a start time: 30 min.
+    public var durationMinutes: Int?
+    /// `SubjectTag.id` the task is filed under; colours it in the calendar.
+    public var subjectTagID: String?
     /// 1 (highest) to 4 (none), as in Todoist.
     public var priority: Int
     public var repeats: PlanTaskRepeat
@@ -51,6 +56,8 @@ public struct PlanTask: Codable, Sendable, Identifiable, Equatable {
         title: String,
         day: Date?,
         reminderMinutes: Int? = nil,
+        durationMinutes: Int? = nil,
+        subjectTagID: String? = nil,
         priority: Int = 4,
         repeats: PlanTaskRepeat = .never,
         chapterID: String? = nil,
@@ -62,6 +69,8 @@ public struct PlanTask: Codable, Sendable, Identifiable, Equatable {
         self.title = title
         self.day = day
         self.reminderMinutes = reminderMinutes
+        self.durationMinutes = durationMinutes
+        self.subjectTagID = subjectTagID
         self.priority = priority
         self.repeats = repeats
         self.chapterID = chapterID
@@ -72,6 +81,26 @@ public struct PlanTask: Codable, Sendable, Identifiable, Equatable {
     }
 
     public var isChapterTask: Bool { chapterID != nil && kind != nil }
+
+    public static let defaultDuration = 30
+
+    /// Start time in minutes after midnight, when the task has one.
+    public var startMinutes: Int? {
+        get { reminderMinutes }
+        set { reminderMinutes = newValue }
+    }
+
+    /// End in minutes after midnight (may pass 24 h), for timed tasks.
+    public var endMinutes: Int? {
+        guard let start = startMinutes else { return nil }
+        return start + max(5, durationMinutes ?? Self.defaultDuration)
+    }
+
+    /// The planned start as a date, for timed tasks with a day.
+    public func startDate(calendar: Calendar = .current) -> Date? {
+        guard let day, let start = startMinutes else { return nil }
+        return calendar.date(byAdding: .minute, value: start, to: calendar.startOfDay(for: day))
+    }
 
     /// Done state, reading chapter progress for syllabus tasks.
     public func isDone(in progress: PlanProgress) -> Bool {
@@ -102,6 +131,13 @@ public struct PlanTask: Codable, Sendable, Identifiable, Equatable {
             }
             return next
         }
+    }
+}
+
+public extension PlanTask {
+    /// "01 Diarrhea — Video".
+    static func chapterTitle(_ chapterName: String, kind: PlanItemKind) -> String {
+        "\(chapterName) — \(kind.title)"
     }
 }
 
@@ -156,6 +192,17 @@ public struct PlanReminderSettings: Codable, Sendable, Equatable {
     }
 }
 
+/// Where a timed task sits on the day's timeline.
+public struct TimelineSlot: Equatable, Sendable {
+    public var taskID: String
+    /// Minutes after midnight.
+    public var start: Int
+    public var end: Int
+    /// Side-by-side position among overlapping tasks.
+    public var column: Int
+    public var columns: Int
+}
+
 public enum PlanSchedule {
     /// Tasks for `day`: those planned on it, plus (for today) undone tasks
     /// from earlier days, which roll forward as overdue.
@@ -177,9 +224,57 @@ public enum PlanSchedule {
         .sorted { a, b in
             let ad = a.isDone(in: progress), bd = b.isDone(in: progress)
             if ad != bd { return !ad }
-            if a.priority != b.priority { return a.priority < b.priority }
-            return (a.reminderMinutes ?? 24 * 60) < (b.reminderMinutes ?? 24 * 60)
+            let at = a.reminderMinutes ?? 24 * 60, bt = b.reminderMinutes ?? 24 * 60
+            if at != bt { return at < bt }
+            return a.priority < b.priority
         }
+    }
+
+    /// Tasks planned on exactly `day`, timed ones by start, then untimed.
+    public static func planned(on day: Date, in list: PlanTaskList, calendar: Calendar = .current) -> [PlanTask] {
+        let target = calendar.startOfDay(for: day)
+        return list.tasks
+            .filter { $0.day.map(calendar.startOfDay(for:)) == target }
+            .sorted { ($0.startMinutes ?? Int.max, $0.priority, $0.createdAt) < ($1.startMinutes ?? Int.max, $1.priority, $1.createdAt) }
+    }
+
+    /// Undone tasks from days before today, oldest first.
+    public static func overdue(in list: PlanTaskList, progress: PlanProgress, now: Date = Date(), calendar: Calendar = .current) -> [PlanTask] {
+        list.tasks
+            .filter { isOverdue($0, progress: progress, now: now, calendar: calendar) }
+            .sorted { ($0.day ?? .distantPast, $0.startMinutes ?? 0) < ($1.day ?? .distantPast, $1.startMinutes ?? 0) }
+    }
+
+    /// Places timed tasks side by side where they overlap, as calendars do.
+    public static func timeline(_ tasks: [PlanTask]) -> [TimelineSlot] {
+        let timed = tasks.compactMap { task -> TimelineSlot? in
+            guard let start = task.startMinutes, let end = task.endMinutes else { return nil }
+            return TimelineSlot(taskID: task.id, start: start, end: end, column: 0, columns: 1)
+        }
+        .sorted { ($0.start, -$0.end) < ($1.start, -$1.end) }
+
+        var result: [TimelineSlot] = []
+        var cluster: [TimelineSlot] = []
+        var clusterEnd = Int.min
+        func closeCluster() {
+            let columns = (cluster.map(\.column).max() ?? 0) + 1
+            result.append(contentsOf: cluster.map { var s = $0; s.columns = columns; return s })
+            cluster = []
+        }
+        for var slot in timed {
+            if !cluster.isEmpty, slot.start >= clusterEnd {
+                closeCluster()
+                clusterEnd = Int.min
+            }
+            // First column whose last task has ended.
+            var column = 0
+            while cluster.contains(where: { $0.column == column && $0.end > slot.start }) { column += 1 }
+            slot.column = column
+            cluster.append(slot)
+            clusterEnd = max(clusterEnd, slot.end)
+        }
+        if !cluster.isEmpty { closeCluster() }
+        return result
     }
 
     public static func isOverdue(_ task: PlanTask, progress: PlanProgress, now: Date = Date(), calendar: Calendar = .current) -> Bool {
@@ -209,6 +304,7 @@ public enum PlanSchedule {
         list: PlanTaskList,
         days: [Date],
         count: Int,
+        tags: SubjectTagList = SubjectTagList(),
         calendar: Calendar = .current
     ) -> [PlanTask] {
         guard !days.isEmpty, count > 0 else { return [] }
@@ -248,9 +344,11 @@ public enum PlanSchedule {
             dayFor[id] = calendar.startOfDay(for: days[min(slot, days.count - 1)])
         }
         return chosen.map { chapter, kind in
-            PlanTask(
-                title: "\(chapter.name) — \(kind == .video ? "video" : "QBank")",
+            let subject = state.syllabus.location(of: chapter.id)?.subject.name
+            return PlanTask(
+                title: PlanTask.chapterTitle(chapter.name, kind: kind),
                 day: dayFor[chapter.id],
+                subjectTagID: subject.flatMap { tags.tag(forSubjectName: $0)?.id },
                 chapterID: chapter.id,
                 kind: kind
             )

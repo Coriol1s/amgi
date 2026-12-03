@@ -26,6 +26,19 @@ public enum WeaknessLevel: Int, Codable, Sendable, Comparable {
     }
 }
 
+public enum WeaknessSource: String, Sendable {
+    case flashcards, qbank, both, none
+
+    public var label: String {
+        switch self {
+        case .flashcards: "From flashcards"
+        case .qbank: "From QBank score"
+        case .both: "From flashcards and QBank"
+        case .none: "Not enough data"
+        }
+    }
+}
+
 public struct ChapterWeakness: Codable, Sendable, Equatable {
     /// Cards studied at least once.
     public var seen: Int
@@ -51,18 +64,45 @@ public struct ChapterWeakness: Codable, Sendable, Equatable {
 
     public var failRate: Double? { reviewed30 >= 5 ? Double(failed30) / Double(reviewed30) : nil }
 
-    public var score: Double {
+    /// How weak the chapter looks from flashcards alone, 0 when unseen.
+    public var cardScore: Double {
         guard seen > 0 else { return 0 }
         let fail = failRate ?? 0
         let forgottenRate = Double(forgotten) / Double(seen)
         let troubleRate = min(1, Double(trouble) / Double(seen) * 4)
-        var s = 0.5 * fail + 0.3 * forgottenRate + 0.2 * troubleRate
-        if let q = qbank, q.total > 0, q.fraction < 0.6 { s += 0.1 }
-        return s
+        return 0.5 * fail + 0.3 * forgottenRate + 0.2 * troubleRate
+    }
+
+    /// How weak the chapter looks from its QBank score: 50% scores as weak,
+    /// 65% as one to watch, 80% and up as strong.
+    public var qbankScore: Double? {
+        guard let q = qbank, q.total > 0 else { return nil }
+        return max(0, 0.8 - q.fraction)
+    }
+
+    public var hasCardData: Bool { seen >= 8 || reviewed30 >= 5 }
+
+    /// What the verdict rests on.
+    public var source: WeaknessSource {
+        switch (hasCardData, qbankScore != nil) {
+        case (true, true): .both
+        case (true, false): .flashcards
+        case (false, true): .qbank
+        case (false, false): .none
+        }
+    }
+
+    public var score: Double {
+        switch source {
+        case .both: 0.6 * cardScore + 0.4 * (qbankScore ?? 0)
+        case .flashcards: cardScore
+        case .qbank: qbankScore ?? 0
+        case .none: 0
+        }
     }
 
     public var level: WeaknessLevel {
-        if seen < 8 && reviewed30 < 5 && qbank == nil { return .notEnoughData }
+        if source == .none { return .notEnoughData }
         if score >= 0.3 { return .weak }
         if score >= 0.15 { return .watch }
         return .strong

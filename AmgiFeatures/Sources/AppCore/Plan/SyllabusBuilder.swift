@@ -8,7 +8,8 @@
 public import Foundation
 
 public enum SyllabusBuilder {
-    /// Tag prefixes recognised as `<prefix>::<Subject>::<System>::<NN_Chapter>`.
+    /// Tag prefixes recognised as `<prefix>::<Subject>::<System>::<NN_Chapter>`,
+    /// or `<prefix>::<Subject>::<NN_Chapter>` for subjects without systems.
     public static let tagPrefixes = ["Marrow_ED8"]
 
     /// Chapters named like this are question dumps, not chapters to watch.
@@ -18,7 +19,7 @@ public enum SyllabusBuilder {
 
     /// Turns `05_Heart_failure` into `05 Heart failure`.
     public static func displayName(_ raw: String) -> String {
-        raw.replacingOccurrences(of: "_", with: " ")
+        raw.replacingOccurrences(of: "::", with: " › ").replacingOccurrences(of: "_", with: " ")
     }
 
     /// Builds tag-backed subjects. `deckNames` (full `A::B::C` deck names)
@@ -28,10 +29,23 @@ public enum SyllabusBuilder {
         // subject -> system -> [chapter tag]
         var tree: [String: [String: [String]]] = [:]
         var subjectOrder: [String] = []
-        for tag in tags {
+        let ours = tags.filter { tag in
             let parts = tag.components(separatedBy: "::")
-            guard parts.count == 4, tagPrefixes.contains(parts[0]) else { continue }
-            let subject = parts[1], system = parts[2], chapter = parts[3]
+            return parts.count >= 3 && tagPrefixes.contains(parts[0])
+        }
+        // Anki also lists parent tags (`Marrow_ED8::Medicine::Cardiology`);
+        // only leaf tags are chapters.
+        let parents = Set(ours.flatMap { tag -> [String] in
+            let parts = tag.components(separatedBy: "::")
+            return (1..<parts.count).map { parts.prefix($0).joined(separator: "::") }
+        })
+        for tag in ours where !parents.contains(tag) {
+            let parts = tag.components(separatedBy: "::")
+            // `<prefix>::<Subject>::<NN_Chapter>` (no systems, e.g. Orthopaedics)
+            // puts every chapter in one system named after the subject.
+            let subject = parts[1]
+            let chapter = parts[parts.count - 1]
+            let system = parts.count == 3 ? subject : parts[2..<(parts.count - 1)].joined(separator: "::")
             guard !isSkippedChapter(chapter) else { continue }
             if tree[subject] == nil { subjectOrder.append(subject) }
             tree[subject, default: [:]][system, default: []].append(tag)

@@ -32,6 +32,23 @@ import Testing
         #expect(medicine.cardQuery == "\"tag:Marrow_ED8::Medicine::*\"")
     }
 
+    @Test func subjectsFromTags_acceptsSubjectWithoutSystemsAndIgnoresParentTags() throws {
+        let subjects = SyllabusBuilder.subjects(fromTags: tags + [
+            "Marrow_ED8",
+            "Marrow_ED8::Medicine",
+            "Marrow_ED8::Medicine::Cardiology",
+            "Marrow_ED8::Orthopaedics",
+            "Marrow_ED8::Orthopaedics::02_Fracture_healing",
+            "Marrow_ED8::Orthopaedics::01_Bone_physiology",
+            "Marrow_ED8::Orthopaedics::99_PYQ_not_in_notes",
+        ], deckNames: deckNames)
+        #expect(subjects.map(\.name) == ["Medicine", "Orthopaedics"])
+        #expect(subjects[0].chapters.count == 4)
+        let ortho = subjects[1]
+        #expect(ortho.systems.map(\.name) == ["Orthopaedics"])
+        #expect(ortho.chapters.map(\.name) == ["01 Bone physiology", "02 Fracture healing"])
+    }
+
     @Test func pastedSubject_splitsSystemsAndStripsBullets() {
         let subject = SyllabusBuilder.subject(named: "Surgery", fromText: """
         # GI Surgery

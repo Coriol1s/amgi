@@ -171,6 +171,7 @@ jobs:
             -archivePath "$RUNNER_TEMP/AmgiApp.xcarchive" \
             -destination 'generic/platform=iOS' \
             ONLY_ACTIVE_ARCH=NO \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
@@ -200,6 +201,26 @@ jobs:
             exit 1
           fi
 
+          # What AltStore's source needs to match this IPA exactly.
+          INFO="$APP_PATH/Info.plist"
+          plutil -convert json -o /tmp/info.json "$INFO"
+          plutil -convert json -o /tmp/entitlements.json AmgiApp/AmgiApp.entitlements
+          python3 - <<'PY'
+          import json
+          info = json.load(open("/tmp/info.json"))
+          ents = json.load(open("/tmp/entitlements.json"))
+          meta = {
+              "version": info["CFBundleShortVersionString"],
+              "build": info["CFBundleVersion"],
+              "bundleIdentifier": info["CFBundleIdentifier"],
+              "minOSVersion": info.get("MinimumOSVersion", "18.0"),
+              "entitlements": sorted(ents.keys()),
+              "privacy": {k: v for k, v in info.items() if k.startswith("NS") and k.endswith("UsageDescription")},
+          }
+          json.dump(meta, open("/tmp/altstore-meta.json", "w"), indent=2)
+          print(json.dumps(meta, indent=2))
+          PY
+
           mkdir -p /tmp/Payload
           cp -r "$APP_PATH" /tmp/Payload/
 
@@ -208,6 +229,13 @@ jobs:
 
           echo "=== IPA created ==="
           ls -lh /tmp/AmgiApp-unsigned.ipa
+
+      - name: Upload AltStore build details
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: altstore-meta
+          path: /tmp/altstore-meta.json
+          retention-days: 7
 
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -331,3 +359,57 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-alpha') }}
           files: dist/AmgiApp-unsigned.ipa
           body_path: release-notes.md
+
+  # Every successful build of build/alt-runner becomes an update in the
+  # Vitals AltStore source: https://raw.githubusercontent.com/<repo>/altstore/source.json
+  publish-altstore:
+    if: github.ref == 'refs/heads/build/alt-runner'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout the publish script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: src
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Checkout the AltStore source branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: altstore
+          path: site
+
+      - name: Download unsigned IPA
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: AmgiApp-unsigned-ipa
+          path: dist
+
+      - name: Download AltStore build details
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: altstore-meta
+          path: dist
+
+      - name: Publish the release and update source.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: python3 src/.github/scripts/altstore_source.py dist/AmgiApp-unsigned.ipa dist/altstore-meta.json site
+
+      - name: Commit source.json
+        working-directory: site
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add source.json
+          git diff --cached --quiet && exit 0
+          git commit -m "Vitals build ${{ github.run_number }}"
+          git push origin HEAD:altstore

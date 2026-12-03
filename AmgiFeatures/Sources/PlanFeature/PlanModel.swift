@@ -16,14 +16,14 @@ import Theme
 import UIKit
 
 /// One due deck row on the Plan tab.
-struct PlanDueDeck: Identifiable, Equatable {
+struct PlanDueDeck: Identifiable, Equatable, Codable {
     var id: DeckID
     var name: String
     var due: Int
 }
 
 /// Cards due across the collection, as the old Study tab showed them.
-struct PlanCardsSummary: Equatable {
+struct PlanCardsSummary: Equatable, Codable {
     var total: Int = 0
     var newCount: Int = 0
     var learnCount: Int = 0
@@ -81,14 +81,56 @@ final class PlanModel {
 
     // MARK: Loading
 
+    /// True while a load runs over what is already on screen.
+    var refreshing = false
+    @ObservationIgnored private var lastLoadKey: AnyHashable?
+
+    /// Both tabs ask for a load when they appear; only the first ask for a
+    /// given collection state does the work.
+    func loadIfNeeded(key: AnyHashable) async {
+        guard key != lastLoadKey else { return }
+        lastLoadKey = key
+        await load()
+    }
+
+    private var profileID: String { AccountStore.shared.current.id }
+
+    /// Shows the last saved copy at once, so a cold launch isn't blank.
+    func restoreFromCache() {
+        guard !loaded, let cache = PlanLaunchCache.read(profile: profileID) else { return }
+        state = PlanState(settings: cache.settings, syllabus: cache.syllabus, progress: cache.progress)
+        tasks = cache.tasks
+        subjectTags = cache.subjectTags
+        cards = cache.cards
+        loaded = true
+    }
+
+    private func saveCache() {
+        PlanLaunchCache(
+            settings: state.settings,
+            syllabus: state.syllabus,
+            progress: state.progress,
+            tasks: tasks,
+            subjectTags: subjectTags,
+            cards: cards
+        ).write(profile: profileID)
+    }
+
+    /// Loads in two steps: first the saved plan and tasks (quick reads),
+    /// shown as soon as they arrive; then the slower tag scan and due-card
+    /// counts, which update the screen when done.
     func load() async {
+        restoreFromCache()
+        refreshing = true
+        defer { refreshing = false }
         do {
             await PlanRepository.applyPendingMarks()
-            var loadedState = try await PlanRepository.load()
-            loadedState.syllabus = try await PlanRepository.refreshSyllabusFromTags(loadedState.syllabus)
-            state = loadedState
-            tasks = try await PlanTaskRepository.load()
-            subjectTags = await PlanRepository.loadSubjectTags()
+            let loadedState = try await PlanRepository.load()
+            if loadedState != state { state = loadedState }
+            let loadedTasks = try await PlanTaskRepository.load()
+            if loadedTasks != tasks { tasks = loadedTasks }
+            let loadedTags = await PlanRepository.loadSubjectTags()
+            if loadedTags != subjectTags { subjectTags = loadedTags }
             loaded = true
             errorMessage = nil
         } catch {
@@ -97,12 +139,17 @@ final class PlanModel {
             loaded = true
         }
         await loadCards()
+        if let syllabus = try? await PlanRepository.refreshSyllabusFromTags(state.syllabus), syllabus != state.syllabus {
+            state.syllabus = syllabus
+        }
+        saveCache()
         PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks)
         await PlanNotifications.reschedule(state: state, tasks: tasks, cardsDue: cards.total)
     }
 
     /// Re-run after any change: widgets and notifications follow the plan.
     func afterChange() {
+        saveCache()
         PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks)
         let state = self.state, tasks = self.tasks, due = cards.total
         Task { await PlanNotifications.reschedule(state: state, tasks: tasks, cardsDue: due) }
@@ -128,6 +175,16 @@ final class PlanModel {
             .prefix(5)
             .map { PlanDueDeck(id: $0.id, name: $0.name, due: $0.counts.total) }
         cards = summary
+    }
+
+    /// Counts for a few chapters only, e.g. one system in the task editor.
+    func loadCardCounts(chapters: [PlanChapter]) async {
+        for chapter in chapters where chapterCards[chapter.id] == nil {
+            guard let query = PlanRepository.tagQuery(for: chapter) else { continue }
+            if let counts = await PlanRepository.cardCounts(forTagQuery: query) {
+                chapterCards[chapter.id] = counts
+            }
+        }
     }
 
     func loadCardCounts(for subject: PlanSubject) async {

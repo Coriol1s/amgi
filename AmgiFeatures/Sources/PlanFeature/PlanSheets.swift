@@ -209,7 +209,7 @@ struct PlanSettingsView: View {
             Section {
                 Toggle("Sync automatically", isOn: $reminders.autoSync)
             } footer: {
-                Text("Syncs when you open Vitals (if it's been 10 minutes) and when you leave it. Needs a sync server signed in under Settings.")
+                Text("Syncs once a day, the first time you open Vitals that day. Tap Sync any time to sync sooner. Needs a sync server signed in under Settings.")
             }
             if !isFirstRun, !model.state.syllabus.subjects.isEmpty {
                 Section {

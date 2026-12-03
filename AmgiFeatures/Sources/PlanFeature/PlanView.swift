@@ -45,6 +45,17 @@ package struct PlanView: View {
         .background(palette.background)
         .navigationTitle("Plan")
         .toolbar {
+            if model.refreshing && model.loaded {
+                ToolbarItem(placement: .topBarLeading) {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Updating…")
+                            .amgiFont(.micro)
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("Add QBank Questions…", systemImage: "text.viewfinder") { sheet = .addQuestions }
@@ -60,7 +71,9 @@ package struct PlanView: View {
             }
         }
         .refreshable { await model.load() }
-        .task(id: TaskKey(generation: store.generation, refresh: refreshID)) { await model.load() }
+        .task(id: TaskKey(generation: store.generation, refresh: refreshID)) {
+            await model.loadIfNeeded(key: "\(store.generation)|\(refreshID)")
+        }
         .onChange(of: model.needsSetup, initial: true) { _, needs in
             if needs, sheet == nil { sheet = .setup }
         }

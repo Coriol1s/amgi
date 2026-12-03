@@ -88,8 +88,9 @@ struct TaskComposerView: View {
             }
         }
         .onAppear(perform: populate)
-        .task(id: subjectID) {
-            if let subject { await model.loadCardCounts(for: subject) }
+        .task(id: systemID) {
+            // Only the chosen system's chapters: a whole subject is hundreds of queries.
+            if let system { await model.loadCardCounts(chapters: system.chapters) }
         }
     }
 

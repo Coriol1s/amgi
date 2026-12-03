@@ -70,20 +70,21 @@ public struct RootView: View {
             }
             .onChange(of: scenePhase) { oldPhase, newPhase in
                 if newPhase == .active {
-                    Task { await writeWidgetSnapshot() }
-                    Task { await wordSpotlight.refreshIfNeeded() }
                     Task {
                         if await PlanRepository.applyPendingMarks() { refreshID = UUID() }
                     }
+                    // The engine does one job at a time. Let the first screen
+                    // load before the widget refresh, the word of the day and
+                    // the daily sync queue up behind it.
                     Task {
+                        try? await Task.sleep(for: .seconds(3))
+                        await writeWidgetSnapshot()
+                        await wordSpotlight.refreshIfNeeded()
                         if await AutoSync.run() {
                             store.invalidateAll()
                             refreshID = UUID()
                         }
                     }
-                }
-                if newPhase == .background {
-                    AutoSync.runInBackground()
                 }
                 // A suspended app can resume past the scheduler's day
                 // rollover; due counts and today's stats would otherwise

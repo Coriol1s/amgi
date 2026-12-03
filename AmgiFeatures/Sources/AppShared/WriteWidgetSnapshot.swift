@@ -105,7 +105,13 @@ public func writeWidgetSnapshot() async {
                 $0.rolloverHour == rolloverHour && $0.dayZero == dayZero
             } ?? false
             let deckFutureDue: [Int: Int]?
-            if forecastIsCurrent, let reusable = storedForecast?.futureDue {
+            if deck.name.contains("::") {
+                // Subdecks (every chapter of a MangoMedic deck) get counts
+                // only: a forecast each meant hundreds of stats queries on
+                // the first open of the day. Top-level decks and the
+                // all-decks widget keep theirs.
+                deckFutureDue = nil
+            } else if forecastIsCurrent, let reusable = storedForecast?.futureDue {
                 // Same Anki day: re-project the stored histogram against the
                 // deck's current counts rather than re-fetching it.
                 deckFutureDue = reusable

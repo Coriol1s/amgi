@@ -2,9 +2,9 @@
 //  AutoSync.swift
 //  RootFeature
 //
-//  Syncs the collection quietly when Vitals opens (if the last sync was a
-//  while ago) and when it goes to the background, so the phone and other
-//  devices stay in step without tapping Sync.
+//  Syncs the collection quietly once a day, on the first open of the day,
+//  so the phone and the server stay in step without tapping Sync. The Sync
+//  button still syncs whenever it's tapped.
 //
 
 import AnkiClients
@@ -20,8 +20,6 @@ import UIKit
 @MainActor
 enum AutoSync {
     private static var running = false
-    /// Don't sync on every app switch.
-    private static let minimumGap: TimeInterval = 10 * 60
 
     static var isEnabled: Bool {
         PlanReminderSettings.load().autoSync && KeychainHelper.loadHostKey() != nil
@@ -37,16 +35,18 @@ enum AutoSync {
     @discardableResult
     static func run(force: Bool = false) async -> Bool {
         guard isEnabled, !running else { return false }
-        guard force || Date().timeIntervalSince(lastSync) > minimumGap else { return false }
+        guard force || !Calendar.current.isDateInToday(lastSync) else { return false }
         running = true
         defer { running = false }
         @Dependency(\.syncClient) var syncClient
         do {
             let summary = try await syncClient.sync()
             UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: SyncPreferences.Keys.lastCollectionSyncedAtForCurrentUser())
-            await writeWidgetSnapshot()
             let pulled = summary.cardsPulled + summary.notesPulled
             Log.sync.info("Auto-sync done: \(pulled) changes pulled")
+            // Nothing came down: the screens and widgets are already right.
+            guard pulled > 0 else { return false }
+            await writeWidgetSnapshot()
             return true
         } catch let error as SyncError where error == .fullSyncRequired || error == .fullUploadRequired {
             // Leave the choice to the user in the Sync screen.

@@ -58,7 +58,9 @@ package struct CalendarView: View {
         .navigationTitle("Calendar")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
-        .task(id: LoadKey(generation: store.generation, refresh: refreshID)) { await model.load() }
+        .task(id: LoadKey(generation: store.generation, refresh: refreshID)) {
+            await model.loadIfNeeded(key: "\(store.generation)|\(refreshID)")
+        }
         .sheet(item: $editing) { target in
             NavigationStack {
                 TaskComposerView(model: model, target: target, onStudyDeck: onStudyDeck)
@@ -138,7 +140,16 @@ package struct CalendarView: View {
 
             TabView(selection: weekBinding) {
                 ForEach(Self.weekRange, id: \.self) { offset in
-                    weekRow(offset).tag(offset)
+                    // Only the weeks next to the visible one are drawn; the
+                    // rest are empty pages until swiped near.
+                    Group {
+                        if abs(offset - weekOffset(of: selected)) <= 1 {
+                            weekRow(offset)
+                        } else {
+                            Color.clear
+                        }
+                    }
+                    .tag(offset)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
@@ -185,8 +196,9 @@ package struct CalendarView: View {
         let cal = Calendar.current
         let isSelected = cal.isDate(day, inSameDayAs: selected)
         let isToday = cal.isDateInToday(day)
-        let colors = Array(Set(model.plannedTasks(on: day).compactMap { model.tag(for: $0)?.id })).sorted().prefix(3)
-        let hasTasks = !model.plannedTasks(on: day).isEmpty
+        let planned = model.plannedTasks(on: day)
+        let colors = Array(Set(planned.compactMap { model.tag(for: $0)?.id })).sorted().prefix(3)
+        let hasTasks = !planned.isEmpty
         return Button {
             withAnimation(.snappy) { selected = cal.startOfDay(for: day) }
         } label: {

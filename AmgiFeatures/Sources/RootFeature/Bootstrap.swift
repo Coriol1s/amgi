@@ -28,7 +28,7 @@ public enum AmgiRoot {
 
     @MainActor
     private static func bootstrapBody() {
-        WordSpotlightController.shared.installNotificationDelegate()
+        LegacyCleanup.removeWordSpotlight()
         // Multi-profile bootstrap: migrate legacy single-collection layout
         // into the default profile, then open the selected profile's
         // collection.

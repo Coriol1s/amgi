@@ -38,8 +38,6 @@ public struct RootView: View {
     @State private var pendingReviewDeckId: DeckID?
     @State private var showImport = false
     @State private var refreshID = UUID()
-    @State private var wordSheet: WordSpotlightSheet?
-    private let wordSpotlight = WordSpotlightController.shared
     @State private var lastLoad = Date()
 
     @Shared(.appStorage(ReaderPreferences.Keys.showTab))
@@ -57,16 +55,6 @@ public struct RootView: View {
             .id(accountStore.selectedID)
             .onChange(of: accountStore.selectedID) {
                 pendingReviewDeckId = nil
-                wordSheet = nil
-            }
-            .task(id: store.generation) {
-                guard AmgiRoot.startupError == nil else { return }
-                await wordSpotlight.refresh()
-            }
-            .onChange(of: wordSpotlight.pendingLink, initial: true) { _, link in
-                guard let link else { return }
-                wordSheet = .word(link)
-                wordSpotlight.pendingLink = nil
             }
             .onChange(of: scenePhase) { oldPhase, newPhase in
                 if newPhase == .active {
@@ -74,12 +62,11 @@ public struct RootView: View {
                         if await PlanRepository.applyPendingMarks() { refreshID = UUID() }
                     }
                     // The engine does one job at a time. Let the first screen
-                    // load before the widget refresh, the word of the day and
-                    // the daily sync queue up behind it.
+                    // load before the widget refresh and the daily sync queue
+                    // up behind it.
                     Task {
                         try? await Task.sleep(for: .seconds(3))
                         await writeWidgetSnapshot()
-                        await wordSpotlight.refreshIfNeeded()
                         if await AutoSync.run() {
                             store.invalidateAll()
                             refreshID = UUID()
@@ -104,14 +91,6 @@ public struct RootView: View {
                     }
                     return
                 }
-                if let link = WordSpotlightLink(url: url) {
-                    wordSheet = .word(link)
-                    return
-                }
-                if url.scheme == "amgi", url.host == "word-settings" {
-                    wordSheet = .settings
-                    return
-                }
                 guard url.scheme == "amgi",
                       url.host == "review",
                       let deckIdStr = URLComponents(url: url, resolvingAgainstBaseURL: false)?
@@ -120,26 +99,8 @@ public struct RootView: View {
                 else { return }
                 pendingReviewDeckId = DeckID(deckId)
             }
-            .sheet(item: $wordSheet) { spotlightSheet($0) }
             .themedRoot()
             .environment(\.appFont, AppFont(rawValue: appFontRaw) ?? .system)
-    }
-
-    private func spotlightSheet(_ destination: WordSpotlightSheet) -> some View {
-        NavigationStack {
-            Group {
-                switch destination {
-                case .settings: WordSpotlightSettingsView()
-                case .word(let link): WordSpotlightDetailView(link: link)
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { wordSheet = nil }
-                        .accessibilityIdentifier("wordSpotlight.dismiss")
-                }
-            }
-        }
     }
 
     @ViewBuilder
@@ -195,17 +156,5 @@ public struct RootView: View {
         }
         .environment(\.lookupPopup, ReaderLookupPopup())
         .environment(\.dictionarySettings, ReaderDictionarySettings())
-    }
-}
-
-private enum WordSpotlightSheet: Identifiable {
-    case settings
-    case word(WordSpotlightLink)
-
-    var id: String {
-        switch self {
-        case .settings: "settings"
-        case .word(let link): link.url?.absoluteString ?? "word"
-        }
     }
 }

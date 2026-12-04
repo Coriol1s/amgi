@@ -109,6 +109,15 @@ package struct SettingsView: View {
             SettingsSectionHeader(title: "Study")
             SettingsGroup {
                 SettingsRowLink(
+                    title: "Subject Rings Widget",
+                    systemImage: "circle.circle",
+                    tone: .danger
+                ) {
+                    RingSettingsView()
+                }
+                .accessibilityIdentifier("settings.subjectRings")
+                SettingsSeparator()
+                SettingsRowLink(
                     title: "Review Behavior",
                     systemImage: "timer",
                     tone: .review

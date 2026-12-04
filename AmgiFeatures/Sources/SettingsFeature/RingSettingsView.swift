@@ -1,0 +1,182 @@
+//
+//  RingSettingsView.swift
+//  SettingsFeature
+//
+//  Customises the Subject Rings widget: ring colours, order, which rings
+//  show, thickness, what the flashcard ring counts, and the centre label.
+//  Saved to the app group, where the widget reads it.
+//
+
+import AppCore
+import SwiftUI
+import Theme
+import UIKit
+import WidgetKit
+
+struct RingSettingsView: View {
+    @Environment(\.palette) private var palette
+    @State private var settings = PlanRingSettings.load()
+    @State private var previewSubjectID: String?
+
+    private let subjects: [PlanWidgetSubject] = {
+        let stored = (PlanWidgetSnapshotStore.read()?.subjects ?? []).filter { $0.chapters > 0 }
+        return stored.isEmpty ? (PlanWidgetSnapshot.placeholder.subjects ?? []) : stored
+    }()
+
+    private var previewSubject: PlanWidgetSubject? {
+        subjects.first { $0.id == previewSubjectID }
+            ?? subjects.first(where: \.hasCards)
+            ?? subjects.first
+    }
+
+    var body: some View {
+        SettingsPage {
+            preview
+            ringsSection
+            styleSection
+            SettingsFootnote("Pick the subject a widget shows by long-pressing it on the Home Screen and choosing Edit Widget. A subject with no flashcards shows no flashcard ring; it appears once the subject has cards.")
+            resetSection
+        }
+        .navigationTitle("Subject Rings")
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: settings) { _, new in
+            new.save()
+            WidgetCenter.shared.reloadTimelines(ofKind: "VitalsSubjectRingsWidget")
+        }
+    }
+
+    // MARK: Preview
+
+    private var preview: some View {
+        VStack(spacing: AmgiSpacing.md) {
+            if let subject = previewSubject {
+                PlanRingsView(rings: settings.rings(for: subject), thickness: settings.thickness) {
+                    VStack(spacing: 2) {
+                        Text(subject.name)
+                            .font(.system(size: 17, weight: .bold, design: .rounded))
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.5)
+                        if settings.showPercent {
+                            let rings = settings.rings(for: subject)
+                            let overall = rings.isEmpty ? 0 : rings.map { min(1, $0.fraction) }.reduce(0, +) / Double(rings.count)
+                            Text("\(Int((overall * 100).rounded()))%")
+                                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                .foregroundStyle(palette.textSecondary)
+                        }
+                    }
+                    .foregroundStyle(palette.textPrimary)
+                }
+                .frame(width: 170, height: 170)
+                .padding(AmgiSpacing.lg)
+                .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(palette.surface))
+
+                if subjects.count > 1 {
+                    Picker("Preview subject", selection: Binding(
+                        get: { previewSubject?.id ?? "" },
+                        set: { previewSubjectID = $0 }
+                    )) {
+                        ForEach(subjects) { Text($0.name).tag($0.id) }
+                    }
+                    .pickerStyle(.menu)
+                    .tint(palette.textSecondary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, AmgiSpacing.lg)
+    }
+
+    // MARK: Rings
+
+    private var ringsSection: some View {
+        Group {
+            SettingsSectionHeader(title: "Rings, outside to inside")
+            SettingsGroup {
+                ForEach(Array(settings.order.enumerated()), id: \.element) { index, ring in
+                    if index > 0 { SettingsSeparator() }
+                    ringRow(ring, index: index)
+                }
+            }
+        }
+    }
+
+    private func ringRow(_ ring: PlanRingSettings.Ring, index: Int) -> some View {
+        let shown = !settings.hidden.contains(ring)
+        return HStack(spacing: AmgiSpacing.md) {
+            Image(systemName: ring.symbol)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Color(planHex: settings.colorHex(for: ring)) ?? palette.accent)
+                .frame(width: 28)
+            Text(ring.title)
+                .amgiFont(.body)
+                .foregroundStyle(shown ? palette.textPrimary : palette.textTertiary)
+            Spacer(minLength: AmgiSpacing.sm)
+            ColorPicker("\(ring.title) colour", selection: colorBinding(ring), supportsOpacity: false)
+                .labelsHidden()
+            Button { move(ring, by: -1) } label: { Image(systemName: "chevron.up") }
+                .disabled(index == 0)
+                .accessibilityLabel("Move \(ring.title) out")
+            Button { move(ring, by: 1) } label: { Image(systemName: "chevron.down") }
+                .disabled(index == settings.order.count - 1)
+                .accessibilityLabel("Move \(ring.title) in")
+            Toggle("Show \(ring.title) ring", isOn: Binding(
+                get: { !settings.hidden.contains(ring) },
+                set: { show in
+                    if show { settings.hidden.remove(ring) } else { settings.hidden.insert(ring) }
+                }
+            ))
+            .labelsHidden()
+            .tint(palette.positive)
+        }
+        .buttonStyle(.borderless)
+        .tint(palette.textSecondary)
+        .padding(.horizontal, AmgiSpacing.lg)
+        .padding(.vertical, AmgiSpacing.sm)
+        .frame(minHeight: 44)
+    }
+
+    private func colorBinding(_ ring: PlanRingSettings.Ring) -> Binding<Color> {
+        Binding(
+            get: { Color(planHex: settings.colorHex(for: ring)) ?? .red },
+            set: { settings.setColorHex("#" + UIColor($0).amgiHexString(), for: ring) }
+        )
+    }
+
+    private func move(_ ring: PlanRingSettings.Ring, by offset: Int) {
+        guard let i = settings.order.firstIndex(of: ring) else { return }
+        let j = i + offset
+        guard settings.order.indices.contains(j) else { return }
+        settings.order.swapAt(i, j)
+    }
+
+    // MARK: Style
+
+    private var styleSection: some View {
+        Group {
+            SettingsSectionHeader(title: "Style")
+            SettingsGroup {
+                SettingsPickerRow(title: "Thickness", systemImage: "circle.circle", tone: .accent, selection: $settings.thickness) {
+                    ForEach(PlanRingSettings.Thickness.allCases) { Text($0.title).tag($0) }
+                }
+                SettingsSeparator()
+                SettingsPickerRow(title: "Flashcard ring counts", systemImage: "rectangle.stack", tone: .review, selection: $settings.cardMeasure) {
+                    ForEach(PlanRingSettings.CardMeasure.allCases) { Text($0.title).tag($0) }
+                }
+                SettingsSeparator()
+                SettingsToggleRow(title: "Show percentage in the centre", systemImage: "percent", tone: .link, isOn: $settings.showPercent)
+            }
+        }
+    }
+
+    private var resetSection: some View {
+        Group {
+            SettingsSectionHeader(title: "Reset")
+            SettingsGroup {
+                SettingsButtonRow(title: "Restore default rings", systemImage: "arrow.counterclockwise", tone: .neutral) {
+                    settings = PlanRingSettings()
+                }
+            }
+        }
+    }
+}

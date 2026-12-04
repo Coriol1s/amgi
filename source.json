@@ -19,6 +19,15 @@
       "versions": [
         {
           "version": "0.3.0",
+          "buildVersion": "29",
+          "date": "2026-12-04T12:45:50Z",
+          "localizedDescription": "Keep SettingsFeatureTests: add ring settings tests\n\nRemoving Word Spotlight emptied the folder, and Tuist refuses a source\nglob over a missing directory.",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-29/Vitals.ipa",
+          "size": 15607184,
+          "minOSVersion": "18.0"
+        },
+        {
+          "version": "0.3.0",
           "buildVersion": "24",
           "date": "2026-12-03T20:50:23Z",
           "localizedDescription": "Faster launch: Plan shows its last copy at once; daily auto-sync\n\n- Plan and Calendar draw a saved copy of the plan immediately, then\n  refresh; the tag scan and due counts run after the screen is up\n- Both tabs share one load instead of loading twice\n- Auto-sync runs once a day (first open), not on every open and close,\n  and skips the widget refresh when nothing came down\n- Widget refresh, word of the day and sync wait 3 s after launch\n- Widget forecasts only for top-level decks (was every chapter subdeck)\n- Task editor counts cards for one system, not the whole subject\n- Calendar week strip draws only the weeks next to the visible one",

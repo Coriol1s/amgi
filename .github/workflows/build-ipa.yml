@@ -164,6 +164,12 @@ jobs:
       - name: Build unsigned xcarchive
         run: |
           set -o pipefail
+          # Vitals builds get their own version (0.3.<run>): AltStore offers an
+          # update only when the version goes up, not just the build number.
+          VERSION_SETTING=()
+          if [ "${GITHUB_REF}" = "refs/heads/build/alt-runner" ]; then
+            VERSION_SETTING=(MARKETING_VERSION="0.3.${{ github.run_number }}")
+          fi
           xcodebuild archive \
             -workspace AmgiApp/AmgiApp.xcworkspace \
             -scheme AmgiApp \
@@ -172,6 +178,7 @@ jobs:
             -destination 'generic/platform=iOS' \
             ONLY_ACTIVE_ARCH=NO \
             CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            "${VERSION_SETTING[@]}" \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \

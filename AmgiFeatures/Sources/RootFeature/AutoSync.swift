@@ -15,6 +15,7 @@ import AppShared
 import Dependencies
 import Foundation
 import OSLog
+import PlanFeature
 import UIKit
 
 @MainActor
@@ -55,6 +56,39 @@ enum AutoSync {
         } catch {
             Log.sync.error("Auto-sync failed: \(error)")
             return false
+        }
+    }
+
+    /// Posted after a sync that pulled cards or notes, so the screens reload.
+    static let didPullChanges = Notification.Name("vitals.autoSync.didPullChanges")
+
+    private static var quickTask: Task<Void, Never>?
+    private static var lastQuick: Date = .distantPast
+
+    /// A sync soon, for changes the other device should see: the study
+    /// timer, tasks and progress. Requests inside `delay` of each other
+    /// collapse into one; `minimumInterval` skips it when the last quick sync
+    /// was that recent. Afterwards the timer and plan are re-read, since
+    /// what sync brings down for them is config, which the pull counts miss.
+    static func requestQuick(after delay: Duration = .seconds(2), minimumInterval: Duration = .zero) {
+        guard isEnabled else { return }
+        let seconds = Double(minimumInterval.components.seconds)
+        if seconds > 0, Date().timeIntervalSince(lastQuick) < seconds { return }
+        quickTask?.cancel()
+        quickTask = Task { @MainActor in
+            try? await Task.sleep(for: delay)
+            // Wait out a sync already running rather than dropping this one.
+            var waited = 0
+            while running, waited < 60, !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                waited += 1
+            }
+            guard !Task.isCancelled else { return }
+            lastQuick = Date()
+            let pulled = await run(force: true)
+            await FocusModel.shared.load()
+            await FocusModel.shared.reloadPlanAfterSync()
+            if pulled { NotificationCenter.default.post(name: didPullChanges, object: nil) }
         }
     }
 

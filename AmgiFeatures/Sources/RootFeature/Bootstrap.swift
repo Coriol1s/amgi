@@ -60,5 +60,6 @@ public enum AmgiRoot {
         } catch {
             startupError = error.localizedDescription
         }
+        if startupError == nil { FocusSetup.install() }
     }
 }

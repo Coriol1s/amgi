@@ -8,10 +8,12 @@
 public import SwiftUI
 import AppCore
 import AppShared
+import Combine
 import Theme
 import AnkiKit
 import Dependencies
 import Foundation
+import PlanFeature
 import ReaderFeature
 import ReviewFeature
 import Sharing
@@ -60,17 +62,18 @@ public struct RootView: View {
                 if newPhase == .active {
                     Task {
                         if await PlanRepository.applyPendingMarks() { refreshID = UUID() }
+                        // The timer may have changed on the Live Activity or
+                        // the other device.
+                        await FocusModel.shared.load()
                     }
                     // The engine does one job at a time. Let the first screen
-                    // load before the widget refresh and the daily sync queue
-                    // up behind it.
+                    // load before the widget refresh and the sync queue up
+                    // behind it. Syncing on every return (at most every 30 s)
+                    // is what brings a timer or task from the other device.
                     Task {
                         try? await Task.sleep(for: .seconds(3))
                         await writeWidgetSnapshot()
-                        if await AutoSync.run() {
-                            store.invalidateAll()
-                            refreshID = UUID()
-                        }
+                        AutoSync.requestQuick(after: .zero, minimumInterval: .seconds(30))
                     }
                 }
                 // A suspended app can resume past the scheduler's day
@@ -80,7 +83,22 @@ public struct RootView: View {
                     refreshIfDayRolledOver()
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: AutoSync.didPullChanges)) { _ in
+                store.invalidateAll()
+                refreshID = UUID()
+            }
             .onOpenURL { url in
+                if let action = FocusLink.parse(url) {
+                    selectedTab = .calendar
+                    Task {
+                        switch action {
+                        case .open: FocusModel.shared.showSheet = true
+                        case .finish: await FocusModel.shared.finish()
+                        case .marrowClosed: await FocusModel.shared.marrowClosedInApp()
+                        }
+                    }
+                    return
+                }
                 if url.scheme == PlanLink.scheme, url.host == PlanLink.host {
                     selectedTab = url.path == "/calendar" ? .calendar : .plan
                     if let mark = PlanLink.parseMark(url) {
@@ -133,6 +151,7 @@ public struct RootView: View {
             onSelectStudyDeck: { pendingReviewDeckId = $0 },
             selection: $selectedTab
         )
+        .focusFlows(onStudyDeck: { pendingReviewDeckId = $0 })
         .alert(
             "Couldn't switch profile",
             isPresented: $accountStore.hasSwitchFailure

@@ -234,7 +234,7 @@ public struct PlanRingsView<Center: View>: View {
     }
 
     private func ring(_ value: PlanRingValue, line: CGFloat) -> some View {
-        let color = Color(planHex: value.colorHex) ?? .accentColor
+        let color = Color(planHex: value.colorHex) ?? Color(red: 0.94, green: 0.33, blue: 0.31)
         let fraction = max(0, min(1, value.fraction))
         return ZStack {
             Circle()
@@ -251,7 +251,12 @@ public struct PlanRingsView<Center: View>: View {
                     style: StrokeStyle(lineWidth: line, lineCap: .round)
                 )
                 .rotationEffect(.degrees(-90))
-                .shadow(color: fraction >= 1 ? color.opacity(0.6) : .clear, radius: line * 0.35)
+                // A closed ring glows, as Fitness does.
+                .background {
+                    Circle()
+                        .stroke(color.opacity(fraction >= 1 ? 0.6 : 0), lineWidth: line)
+                        .blur(radius: line * 0.35)
+                }
                 // A zero ring still shows its start cap, as Fitness does.
                 .opacity(fraction > 0 ? 1 : 0)
             if fraction == 0 {

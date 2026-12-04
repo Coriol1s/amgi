@@ -193,7 +193,7 @@ struct AddQuestionsView: View {
                     .resizable()
                     .scaledToFill()
                     .frame(width: 52, height: 52)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .clipShape(RoundedRectangle(cornerRadius: AmgiRadius.small))
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(q.stem.isEmpty ? "Image question" : q.stem)

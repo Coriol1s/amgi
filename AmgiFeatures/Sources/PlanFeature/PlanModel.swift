@@ -153,6 +153,20 @@ final class PlanModel {
         PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks, tags: subjectTags)
         let state = self.state, tasks = self.tasks, due = cards.total
         Task { await PlanNotifications.reschedule(state: state, tasks: tasks, cardsDue: due) }
+        // Send the change to the other device soon, batching quick edits.
+        PlanSyncHook.request(after: .seconds(5))
+    }
+
+    /// Re-reads progress, tasks and tag colours after a sync, without the
+    /// slower card counts and tag scan of `load()`.
+    func reloadAfterSync() async {
+        guard loaded else { return }
+        await PlanRepository.applyPendingMarks()
+        if let loadedState = try? await PlanRepository.load(), loadedState != state { state = loadedState }
+        if let loadedTasks = try? await PlanTaskRepository.load(), loadedTasks != tasks { tasks = loadedTasks }
+        let loadedTags = await PlanRepository.loadSubjectTags()
+        if loadedTags != subjectTags { subjectTags = loadedTags }
+        saveCache()
     }
 
     private func loadCards() async {

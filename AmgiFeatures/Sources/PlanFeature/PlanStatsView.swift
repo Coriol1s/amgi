@@ -179,7 +179,7 @@ package struct PlanStatsView: View {
                     ForEach(0..<7, id: \.self) { day in
                         let i = week * 7 + day
                         let v = combined[i]
-                        RoundedRectangle(cornerRadius: 3)
+                        Capsule()
                             .fill(v == 0 ? palette.border : palette.positive.opacity(0.25 + 0.75 * v / maxValue))
                             .aspectRatio(1, contentMode: .fit)
                     }

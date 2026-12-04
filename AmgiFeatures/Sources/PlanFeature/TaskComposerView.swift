@@ -182,7 +182,7 @@ struct TaskComposerView: View {
                     Text(location.system.name)
                         .foregroundStyle(palette.textSecondary)
                     Image(systemName: "chevron.right")
-                        .font(.caption2)
+                        .amgiFont(.micro)
                         .foregroundStyle(palette.textTertiary)
                     Text(location.chapter.name)
                         .foregroundStyle(palette.textPrimary)

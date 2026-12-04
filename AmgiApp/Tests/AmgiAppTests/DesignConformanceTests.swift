@@ -80,6 +80,18 @@ struct DesignConformanceTests {
             "Radius literals with no AmgiRadius equivalent; changing them would be a layout change (R29 is no-layout).",
         "TemplatesFeature/TemplateEditorView.swift":
             "Radius literals with no AmgiRadius equivalent; changing them would be a layout change (R29 is no-layout).",
+        "PlanFeature/CalendarView.swift":
+            "The selected day's number is Color.white on palette.danger. Palette has no on-accent " +
+            "text role; drop this entry once one exists.",
+        "PlanFeature/TaskComposerView.swift":
+            "The chosen duration chip's label is Color.white on palette.danger. Palette has no " +
+            "on-accent text role; drop this entry once one exists.",
+        "SettingsFeature/RingSettingsView.swift":
+            "Previews the Subject Rings widget, so its text uses the widget's fixed rounded sizes.",
+        "WidgetFeature/PlanWidgets.swift": widgetCanvasReason,
+        "WidgetFeature/PlanTaskWidgets.swift": widgetCanvasReason,
+        "WidgetFeature/PlanRingWidgets.swift": widgetCanvasReason,
+        "WidgetFeature/FocusLiveActivityWidget.swift": widgetCanvasReason,
         "Watch/WatchApp.swift": watchExemptReason,
         "WatchFeature/WatchContentView.swift": watchExemptReason,
         "WatchFeature/WatchDeckDetailView.swift": watchExemptReason,
@@ -92,6 +104,12 @@ struct DesignConformanceTests {
     /// watchOS target (PR #14): the palette/ThemeManager pipeline is iOS-scoped;
     /// the watch app ships its own compact HIG styling inline.
     /// Palette adoption on watchOS is a design decision, not a conformance sweep.
+    /// Vitals widgets and the study timer's Live Activity: the system fixes
+    /// the canvas size, so text uses fixed point sizes that fit it rather than
+    /// Dynamic Type, and the Live Activity keeps its own dark colours.
+    private static let widgetCanvasReason =
+        "Widget / Live Activity canvas — fixed system-sized layout; fixed text sizes and own colours."
+
     private static let watchExemptReason =
         "watchOS target — palette/ThemeManager is iOS-scoped; watch styles inline."
     private static let bannedPatterns: [(name: String, regex: String)] = [

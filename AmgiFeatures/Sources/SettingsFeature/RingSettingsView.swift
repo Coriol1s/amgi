@@ -69,7 +69,7 @@ struct RingSettingsView: View {
                 }
                 .frame(width: 170, height: 170)
                 .padding(AmgiSpacing.lg)
-                .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(palette.surface))
+                .background(RoundedRectangle(cornerRadius: AmgiRadius.card, style: .continuous).fill(palette.surface))
 
                 if subjects.count > 1 {
                     Picker("Preview subject", selection: Binding(

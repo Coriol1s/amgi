@@ -110,3 +110,23 @@ public struct ExamCountdownIntent: AppIntent {
         return .result(value: days, dialog: "\(days) days until \(state.settings.examName).")
     }
 }
+
+/// "Marrow Closed" — for a "When Marrow is closed" automation. If a video
+/// or QBank timer is running on this device, it posts the "Closed Marrow?"
+/// notification (Mark Watched / Log Score / Keep Running); otherwise it does
+/// nothing, so leaving Marrow without a timer running stays quiet.
+public struct MarrowClosedIntent: AppIntent {
+    public init() {}
+
+    public static let title: LocalizedStringResource = "Marrow Closed"
+    public static let description = IntentDescription(
+        "Use in an automation that runs when you close Marrow. If a Vitals video or QBank timer is running, Vitals asks whether you finished, so the timer never keeps running by mistake.",
+        categoryName: "Plan"
+    )
+    public static let openAppWhenRun = false
+
+    public func perform() async throws -> some IntentResult {
+        FocusMarrowCheck.run()
+        return .result()
+    }
+}

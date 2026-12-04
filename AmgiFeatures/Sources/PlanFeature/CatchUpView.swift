@@ -37,8 +37,10 @@ struct CatchUpView: View {
                 Text("Screenshot Marrow's list of chapters you've finished, then choose the screenshots here. Vitals finds the chapter names on them and lets you tick them all at once.")
                     .amgiFont(.caption)
                     .foregroundStyle(palette.textSecondary)
+                // The label closure is @Sendable: read the state outside it.
+                let pickerTitle = scanned ? "Choose Different Screenshots…" : "Choose Screenshots…"
                 PhotosPicker(selection: $picked, maxSelectionCount: 30, matching: .screenshots) {
-                    Label(scanned ? "Choose Different Screenshots…" : "Choose Screenshots…", systemImage: "photo.on.rectangle")
+                    Label(pickerTitle, systemImage: "photo.on.rectangle")
                         .frame(minHeight: 44)
                 }
                 if reading { ProgressView("Reading…") }

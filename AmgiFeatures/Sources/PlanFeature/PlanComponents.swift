@@ -26,7 +26,7 @@ struct PlanRing: View {
                 .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
-        .animation(.snappy, value: value)
+        .animation(AmgiMotion.quick, value: value)
     }
 }
 
@@ -80,7 +80,7 @@ struct PlanBar: View {
             }
         }
         .frame(height: height)
-        .animation(.snappy, value: value)
+        .animation(AmgiMotion.quick, value: value)
         .accessibilityHidden(true)
     }
 }

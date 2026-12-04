@@ -171,14 +171,15 @@ package struct PlanView: View {
                 Spacer()
             }
             .padding(AmgiSpacing.lg)
-            .background(RoundedRectangle(cornerRadius: AmgiRadius.hero, style: .continuous).fill(palette.surfaceElevated).shadow(radius: 12, y: 4))
+            .background(RoundedRectangle(cornerRadius: AmgiRadius.hero, style: .continuous).fill(palette.surfaceElevated))
+            .amgiChromeShadow(RoundedRectangle(cornerRadius: AmgiRadius.hero, style: .continuous))
             .padding(.horizontal, AmgiSpacing.lg)
             .padding(.top, AmgiSpacing.sm)
             .transition(.move(edge: .top).combined(with: .opacity))
             .onTapGesture { model.celebration = nil }
             .task(id: c.id) {
                 try? await Task.sleep(for: .seconds(c.level == .chapter ? 2.5 : 4))
-                withAnimation { model.celebration = nil }
+                withAnimation(AmgiMotion.standard) { model.celebration = nil }
             }
             .accessibilityElement(children: .combine)
         }
@@ -191,12 +192,13 @@ package struct PlanView: View {
                 .amgiFont(.caption)
                 .padding(.horizontal, AmgiSpacing.lg)
                 .padding(.vertical, AmgiSpacing.sm)
-                .background(Capsule().fill(palette.surfaceElevated).shadow(radius: 8, y: 2))
+                .background(Capsule().fill(palette.surfaceElevated))
+                .amgiChromeShadow(Capsule())
                 .padding(.bottom, AmgiSpacing.lg)
                 .transition(.opacity)
                 .task(id: toast) {
                     try? await Task.sleep(for: .seconds(3))
-                    withAnimation { model.toast = nil }
+                    withAnimation(AmgiMotion.standard) { model.toast = nil }
                 }
         }
     }
@@ -307,7 +309,9 @@ package struct PlanView: View {
                                 isOverdue: model.isOverdue(task),
                                 tagColor: model.color(for: task),
                                 tagName: model.tag(for: task)?.name,
-                                onToggle: { Task { await model.toggleTask(task) } }
+                                onToggle: { Task { await model.toggleTask(task) } },
+                                onPlay: { Task { await FocusModel.shared.start(task) } },
+                                isTiming: FocusModel.shared.isActive(task)
                             )
                             .contentShape(Rectangle())
                             .onTapGesture { sheet = .editTask(task) }
@@ -492,7 +496,7 @@ package struct PlanView: View {
                                         .amgiFont(.captionBold, .monospacedDigits)
                                         .foregroundStyle(palette.textSecondary)
                                     Image(systemName: "chevron.right")
-                                        .font(.caption.weight(.semibold))
+                                        .amgiFont(.captionBold)
                                         .foregroundStyle(palette.textTertiary)
                                 }
                                 .frame(minHeight: 44)
@@ -626,7 +630,7 @@ package struct PlanView: View {
                     SubjectView(model: model, subjectID: subject.id)
                 } label: {
                     ZStack(alignment: .bottom) {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.surface)
+                        RoundedRectangle(cornerRadius: AmgiRadius.hero, style: .continuous).fill(palette.surface)
                         GeometryReader { geo in
                             VStack {
                                 Spacer(minLength: 0)
@@ -635,7 +639,7 @@ package struct PlanView: View {
                                     .frame(height: geo.size.height * tally.fraction)
                             }
                         }
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: AmgiRadius.hero, style: .continuous))
                         VStack(spacing: 4) {
                             Text(subject.name)
                                 .amgiFont(.captionBold)
@@ -651,7 +655,7 @@ package struct PlanView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                     .frame(height: 84)
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.separator))
+                    .overlay(RoundedRectangle(cornerRadius: AmgiRadius.hero, style: .continuous).strokeBorder(palette.separator))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(subject.name), \(tally.fraction.percentText) done")
@@ -671,7 +675,7 @@ package struct PlanView: View {
                     .amgiFont(.caption, .monospacedDigits)
                     .foregroundStyle(palette.textSecondary)
                 Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
+                    .amgiFont(.captionBold)
                     .foregroundStyle(palette.textTertiary)
             }
             PlanBar(value: tally.fraction, color: tally.complete == tally.chapters && tally.chapters > 0 ? palette.positive : palette.accent)

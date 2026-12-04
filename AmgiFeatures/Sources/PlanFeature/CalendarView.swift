@@ -29,6 +29,7 @@ package struct CalendarView: View {
     @Dependency(\.collectionStore) private var store
     @Environment(\.palette) private var palette
     @State private var model = PlanModel.shared
+    @State private var focus = FocusModel.shared
     @State private var selected = Calendar.current.startOfDay(for: Date())
     @State private var editing: TaskEditTarget?
     @State private var showMonth = false
@@ -61,6 +62,7 @@ package struct CalendarView: View {
         .task(id: LoadKey(generation: store.generation, refresh: refreshID)) {
             await model.loadIfNeeded(key: "\(store.generation)|\(refreshID)")
         }
+        .task(id: selected) { await focus.loadSessions(on: selected) }
         .sheet(item: $editing) { target in
             NavigationStack {
                 TaskComposerView(model: model, target: target, onStudyDeck: onStudyDeck)
@@ -123,7 +125,7 @@ package struct CalendarView: View {
                         Text(selected.formatted(.dateTime.month(.abbreviated).year()))
                             .amgiFont(.cardTitle)
                         Image(systemName: "chevron.right")
-                            .font(.subheadline.weight(.semibold))
+                            .amgiFont(.captionBold)
                     }
                     .foregroundStyle(palette.textPrimary)
                     .frame(minHeight: 44)
@@ -200,7 +202,7 @@ package struct CalendarView: View {
         let colors = Array(Set(planned.compactMap { model.tag(for: $0)?.id })).sorted().prefix(3)
         let hasTasks = !planned.isEmpty
         return Button {
-            withAnimation(.snappy) { selected = cal.startOfDay(for: day) }
+            withAnimation(AmgiMotion.quick) { selected = cal.startOfDay(for: day) }
         } label: {
             VStack(spacing: 4) {
                 Text(day.formatted(.dateTime.weekday(.narrow)))
@@ -210,7 +212,7 @@ package struct CalendarView: View {
                     .amgiFont(.bodyEmphasis, .monospacedDigits)
                     .foregroundStyle(isSelected ? Color.white : (isToday ? palette.danger : palette.textPrimary))
                     .frame(width: 38, height: 36)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(isSelected ? palette.danger : Color.clear))
+                    .background(RoundedRectangle(cornerRadius: AmgiRadius.control, style: .continuous).fill(isSelected ? palette.danger : Color.clear))
                 HStack(spacing: 3) {
                     if colors.isEmpty, hasTasks {
                         Circle().fill(palette.textTertiary).frame(width: 5, height: 5)
@@ -232,7 +234,7 @@ package struct CalendarView: View {
     }
 
     private func select(_ day: Date) {
-        withAnimation(.snappy) { selected = Calendar.current.startOfDay(for: day) }
+        withAnimation(AmgiMotion.quick) { selected = Calendar.current.startOfDay(for: day) }
     }
 
     private var monthPicker: some View {
@@ -273,7 +275,9 @@ package struct CalendarView: View {
             isOverdue: model.isOverdue(task),
             tagColor: model.color(for: task),
             tagName: model.tag(for: task)?.name,
-            onToggle: { Task { await model.toggleTask(task) } }
+            onToggle: { Task { await model.toggleTask(task) } },
+            onPlay: model.isDone(task) ? nil : { Task { await focus.start(task) } },
+            isTiming: focus.isActive(task)
         )
         .contentShape(Rectangle())
         .onTapGesture { editing = .edit(task) }
@@ -321,7 +325,7 @@ package struct CalendarView: View {
                     .foregroundStyle(palette.danger)
                     .frame(minHeight: 44)
                     Button {
-                        withAnimation(.snappy) { overdueOpen.toggle() }
+                        withAnimation(AmgiMotion.quick) { overdueOpen.toggle() }
                     } label: {
                         Image(systemName: "chevron.down")
                             .rotationEffect(.degrees(overdueOpen ? 0 : -90))
@@ -391,7 +395,7 @@ package struct CalendarView: View {
         let now = Calendar.current.component(.hour, from: Date())
         let hour = max(0, min(isToday ? min(now, first ?? now) - 1 : (first ?? 7), 20))
         if animated {
-            withAnimation { proxy.scrollTo("hour-\(hour)", anchor: .top) }
+            withAnimation(AmgiMotion.standard) { proxy.scrollTo("hour-\(hour)", anchor: .top) }
         } else {
             proxy.scrollTo("hour-\(hour)", anchor: .top)
         }
@@ -422,33 +426,82 @@ package struct CalendarView: View {
                     .accessibilityAddTraits(.isButton)
                 }
             }
-            GeometryReader { geo in
-                let width = geo.size.width - Self.gutter - AmgiSpacing.sm
-                let byID = Dictionary(timed.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-                ForEach(PlanSchedule.timeline(timed), id: \.taskID) { slot in
-                    if let task = byID[slot.taskID] {
-                        let columnWidth = width / CGFloat(slot.columns)
-                        let top = CGFloat(slot.start) / 60 * h
-                        let height = max(24, CGFloat(min(slot.end, 24 * 60) - slot.start) / 60 * h - 3)
-                        TimelineBlock(
-                            task: task,
-                            color: model.color(for: task) ?? palette.accent,
-                            isDone: model.isDone(task),
-                            height: height
-                        )
-                        .frame(width: max(20, columnWidth - 2), height: height)
-                        .offset(x: Self.gutter + CGFloat(slot.column) * columnWidth, y: top)
-                        .onTapGesture { editing = .edit(task) }
-                        .contextMenu { taskMenu(task) }
+            // Redrawn every 30 s so a running timer's block grows.
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                GeometryReader { geo in
+                    let width = geo.size.width - Self.gutter - AmgiSpacing.sm
+                    let byID = Dictionary(timed.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                    ForEach(PlanSchedule.timeline(timed), id: \.taskID) { slot in
+                        if let task = byID[slot.taskID] {
+                            slotView(task, slot: slot, width: width, now: context.date)
+                        }
                     }
-                }
-                if isToday {
-                    nowLine(width: geo.size.width)
+                    if isToday {
+                        nowLine(width: geo.size.width)
+                    }
                 }
             }
         }
         .frame(height: 24 * h)
         .padding(.trailing, AmgiSpacing.sm)
+    }
+
+    /// One planned task on the timeline: its block (a dashed ghost once
+    /// there's studying to show) and the blocks for what was studied.
+    @ViewBuilder
+    private func slotView(_ task: PlanTask, slot: TimelineSlot, width: CGFloat, now: Date) -> some View {
+        let h = Self.hourHeight
+        let columnWidth = width / CGFloat(slot.columns)
+        let x = Self.gutter + CGFloat(slot.column) * columnWidth
+        let blockWidth = max(20, columnWidth - 2)
+        let top = CGFloat(slot.start) / 60 * h
+        let height = max(24, CGFloat(min(slot.end, 24 * 60) - slot.start) / 60 * h - 3)
+        let color = model.color(for: task) ?? palette.accent
+        let studied = focus.blocks(for: task, on: selected, now: now)
+        let done = model.isDone(task)
+        TimelineBlock(
+            task: task,
+            color: color,
+            isDone: done,
+            height: height,
+            ghost: !studied.isEmpty,
+            onPlay: done || focus.isActive(task) ? nil : { Task { await focus.start(task) } }
+        )
+        .frame(width: blockWidth, height: height)
+        .offset(x: x, y: top)
+        .onTapGesture { editing = .edit(task) }
+        .contextMenu { taskMenu(task) }
+        ForEach(studied) { block in
+            studiedView(task, block: block, color: color, x: x + 6, width: max(20, blockWidth - 12), now: now)
+        }
+    }
+
+    private func studiedView(_ task: PlanTask, block: FocusBlock, color: Color, x: CGFloat, width: CGFloat, now: Date) -> some View {
+        let h = Self.hourHeight
+        let startMinute = minuteOfDay(block.start)
+        let endMinute = max(startMinute + 1, minuteOfDay(block.end))
+        let height = max(52, (endMinute - startMinute) / 60 * h - 3)
+        let y = min(startMinute / 60 * h, 24 * h - height)
+        let stopped = focus.active?.isStopped(at: now) ?? true
+        return FocusStudiedBlock(
+            title: task.title,
+            subject: model.tag(for: task)?.name,
+            color: color,
+            block: block,
+            isStopped: stopped,
+            onToggle: { Task { await focus.togglePause() } }
+        )
+        .frame(width: width, height: height)
+        .offset(x: x, y: y)
+        .onTapGesture {
+            if block.isActive { focus.showSheet = true } else { editing = .edit(task) }
+        }
+    }
+
+    /// Minutes from the start of the selected day, 0…1440.
+    private func minuteOfDay(_ date: Date) -> CGFloat {
+        let start = Calendar.current.startOfDay(for: selected)
+        return CGFloat(min(24 * 60, max(0, date.timeIntervalSince(start) / 60)))
     }
 
     private func nowLine(width: CGFloat) -> some View {
@@ -531,7 +584,7 @@ package struct CalendarView: View {
                 .foregroundStyle(.white)
                 .frame(width: 60, height: 60)
                 .background(Circle().fill(palette.danger))
-                .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
+                .amgiChromeShadow(Circle())
         }
         .padding(.trailing, AmgiSpacing.lg)
         .padding(.bottom, AmgiSpacing.lg)
@@ -546,6 +599,11 @@ struct TimelineBlock: View {
     let color: Color
     let isDone: Bool
     let height: CGFloat
+    /// Drawn as a dashed, hatched outline of the planned time, once the
+    /// task has studying of its own to show.
+    var ghost: Bool = false
+    /// Starts the timer; nil hides the play button.
+    var onPlay: (() -> Void)? = nil
 
     @Environment(\.palette) private var palette
     @Environment(\.colorScheme) private var scheme
@@ -556,13 +614,46 @@ struct TimelineBlock: View {
         scheme == .dark ? color : color.mix(with: .black, by: 0.35)
     }
 
-    private var titleFont: Font {
-        height >= 56 ? .body.weight(.semibold) : .caption.weight(.semibold)
+    private var titleFont: AmgiFont {
+        height >= 56 ? .bodyEmphasis : .captionBold
+    }
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: AmgiRadius.small, style: .continuous)
     }
 
     var body: some View {
+        Group {
+            if ghost {
+                ghostBody
+            } else {
+                plannedBody
+            }
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+    }
+
+    private var ghostBody: some View {
+        ZStack {
+            shape.fill(color.opacity(scheme == .dark ? 0.16 : 0.12))
+            HatchPattern(color: color.opacity(scheme == .dark ? 0.32 : 0.28))
+                .clipShape(shape)
+            shape.strokeBorder(color.opacity(0.9), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+        }
+        // Another session on a task that isn't done yet.
+        .overlay(alignment: .topTrailing) {
+            if let onPlay, height >= 40 {
+                PlayCircle(color: color, size: 30, action: onPlay)
+            }
+        }
+        .accessibilityLabel("\(task.title), planned")
+    }
+
+    private var plannedBody: some View {
         HStack(alignment: .top, spacing: 0) {
-            RoundedRectangle(cornerRadius: 2)
+            Capsule()
                 .fill(color)
                 .frame(width: 4)
                 .padding(.vertical, 4)
@@ -578,11 +669,10 @@ struct TimelineBlock: View {
                         .strikethrough(isDone)
                         .lineLimit(height >= 90 ? 3 : (height >= 56 ? 2 : 1))
                 }
-                .font(titleFont)
+                .amgiFont(titleFont)
                 if height >= 48, let start = task.startMinutes, let end = task.endMinutes {
                     Label("\(time(start)) – \(time(end))", systemImage: "clock")
-                        .font(.caption)
-                        .monospacedDigit()
+                        .amgiFont(.micro, .monospacedDigits)
                         .lineLimit(1)
                         .opacity(0.85)
                 }
@@ -591,18 +681,127 @@ struct TimelineBlock: View {
             .padding(.horizontal, 6)
             .padding(.vertical, height >= 40 ? 6 : 2)
             Spacer(minLength: 0)
+            if let onPlay {
+                PlayCircle(color: color, size: height >= 44 ? 36 : max(18, height - 8), action: onPlay)
+                    .padding(.trailing, 6)
+                    .frame(maxHeight: .infinity)
+            }
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .background(color.opacity(isDone ? 0.10 : (scheme == .dark ? 0.28 : 0.18)))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .clipShape(shape)
         .opacity(isDone ? 0.55 : 1)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
     }
 
     private func time(_ minutes: Int) -> String {
         let date = Calendar.current.date(bySettingHour: (minutes / 60) % 24, minute: minutes % 60, second: 0, of: Date()) ?? Date()
         return date.formatted(date: .omitted, time: .shortened)
+    }
+}
+
+// MARK: - Timer pieces on the timeline
+
+/// The subject-coloured ▶ that starts a task's timer.
+struct PlayCircle: View {
+    let color: Color
+    var size: CGFloat = 36
+    let action: () -> Void
+
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "play.fill")
+                .font(.system(size: size * 0.4, weight: .bold))
+                .foregroundStyle(palette.background)
+                .offset(x: size * 0.03)
+                .frame(width: size, height: size)
+                .background(Circle().fill(color))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Start timer")
+    }
+}
+
+/// Diagonal stripes for a ghost block.
+struct HatchPattern: View {
+    let color: Color
+    var spacing: CGFloat = 9
+
+    var body: some View {
+        Canvas { context, size in
+            var path = Path()
+            var x = -size.height
+            while x < size.width {
+                path.move(to: CGPoint(x: x, y: size.height))
+                path.addLine(to: CGPoint(x: x + size.height, y: 0))
+                x += spacing
+            }
+            context.stroke(path, with: .color(color), lineWidth: 1.5)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// A stretch actually studied: solid, in the subject's colour, with the time
+/// logged and, while it's running, a pause button.
+struct FocusStudiedBlock: View {
+    let title: String
+    let subject: String?
+    let color: Color
+    let block: FocusBlock
+    let isStopped: Bool
+    let onToggle: () -> Void
+
+    @Environment(\.palette) private var palette
+    @Environment(\.colorScheme) private var scheme
+
+    private var subtitle: String {
+        [subject, "\(FocusFormat.duration(block.seconds)) logged"].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    var body: some View {
+        HStack(spacing: AmgiSpacing.sm) {
+            Capsule()
+                .fill(color)
+                .frame(width: 4)
+                .padding(.vertical, 6)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .amgiFont(.bodyEmphasis)
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .amgiFont(.caption)
+                    .foregroundStyle(scheme == .dark ? color : color.mix(with: .black, by: 0.35))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if block.isActive {
+                Button(action: onToggle) {
+                    Image(systemName: isStopped ? "play.fill" : "pause.fill")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(width: 40, height: 40)
+                        .background(Circle().fill(palette.background.opacity(0.55)))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isStopped ? "Resume timer" : "Pause timer")
+            }
+        }
+        .padding(.leading, 4)
+        .padding(.trailing, 4)
+        .frame(maxHeight: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: AmgiRadius.small, style: .continuous)
+                .fill(color.mix(with: palette.background, by: scheme == .dark ? 0.5 : 0.35))
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title), \(subtitle)")
     }
 }

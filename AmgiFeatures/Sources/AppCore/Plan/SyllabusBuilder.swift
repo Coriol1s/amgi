@@ -5,7 +5,7 @@
 //  Builds syllabus subjects from Anki tags, or from a pasted chapter list.
 //
 
-public import Foundation
+import Foundation
 
 public enum SyllabusBuilder {
     /// Tag prefixes recognised as `<prefix>::<Subject>::<System>::<NN_Chapter>`,

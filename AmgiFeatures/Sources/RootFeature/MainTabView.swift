@@ -47,6 +47,7 @@ struct MainTabView: View {
                         onImport: onImport
                     )
                 }
+                .focusMiniBar()
             }
             // 2. Plan: exam countdown, syllabus progress and cards due. It
             //    replaces the Study tab, whose due-cards summary it carries.
@@ -58,12 +59,14 @@ struct MainTabView: View {
                         onOpenCalendar: { selection = .calendar }
                     )
                 }
+                .focusMiniBar()
             }
             // 3. Calendar: the day's tasks on a timeline, and where they're added.
             Tab("Calendar", systemImage: "calendar.day.timeline.left", value: MainTab.calendar) {
                 NavigationStack {
                     CalendarView(refreshID: refreshID, onStudyDeck: onSelectStudyDeck)
                 }
+                .focusMiniBar()
             }
             // 3. Reader (off by default; Settings › Reader brings it back).
             if showReaderTab {
@@ -71,6 +74,7 @@ struct MainTabView: View {
                     NavigationStack {
                         ReaderLibraryView(refreshID: refreshID)
                     }
+                    .focusMiniBar()
                 }
             }
             // 4. Stats
@@ -78,12 +82,14 @@ struct MainTabView: View {
                 NavigationStack {
                     StatsHubView(refreshID: refreshID, onStudyDeck: onSelectStudyDeck)
                 }
+                .focusMiniBar()
             }
             // 5. Settings
             Tab("Settings", systemImage: "gearshape", value: MainTab.settings) {
                 NavigationStack {
                     SettingsView(onSwitchProfile: { await switchProfile(to: $0) })
                 }
+                .focusMiniBar()
             }
         }
         .background {

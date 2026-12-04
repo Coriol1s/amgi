@@ -212,7 +212,9 @@ struct PlannerView: View {
             isOverdue: model.isOverdue(task),
             tagColor: model.color(for: task),
             tagName: model.tag(for: task)?.name,
-            onToggle: { Task { await model.toggleTask(task) } }
+            onToggle: { Task { await model.toggleTask(task) } },
+            onPlay: { Task { await FocusModel.shared.start(task) } },
+            isTiming: FocusModel.shared.isActive(task)
         )
         .contentShape(Rectangle())
         .onTapGesture { editing = .edit(task) }
@@ -282,6 +284,10 @@ struct TaskRow: View {
     var tagColor: Color? = nil
     var tagName: String? = nil
     let onToggle: () -> Void
+    /// Starts the task's timer; nil hides the play button.
+    var onPlay: (() -> Void)? = nil
+    /// The task's timer is the one running.
+    var isTiming: Bool = false
 
     @Environment(\.palette) private var palette
 
@@ -338,6 +344,14 @@ struct TaskRow: View {
                 .lineLimit(1)
             }
             Spacer(minLength: 0)
+            if isTiming {
+                Image(systemName: "waveform.path.ecg")
+                    .foregroundStyle(tint)
+                    .frame(width: 44, height: 44)
+                    .accessibilityLabel("Timer running")
+            } else if let onPlay, !isDone {
+                PlayCircle(color: tint, size: 30, action: onPlay)
+            }
         }
         .frame(minHeight: 44)
     }

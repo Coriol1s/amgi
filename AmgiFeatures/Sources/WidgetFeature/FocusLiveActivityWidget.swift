@@ -1,0 +1,226 @@
+//
+//  FocusLiveActivityWidget.swift
+//  WidgetFeature
+//
+//  The study timer on the Lock Screen and in the Dynamic Island: the ECG
+//  mark and a self-updating clock when compact; subject, title, clock,
+//  progress against the plan, and Pause / Finish & Log when expanded.
+//  The clock and the bar run on their own from the start date, so nothing
+//  has to update them every second.
+//
+
+import ActivityKit
+import AppCore
+import AppIntents
+public import SwiftUI
+import Theme
+import UIKit
+public import WidgetKit
+
+public struct FocusLiveActivityWidget: Widget {
+    public init() {}
+
+    public var body: some WidgetConfiguration {
+        ActivityConfiguration(for: FocusActivityAttributes.self) { context in
+            FocusLockScreenView(attributes: context.attributes, state: context.state)
+                .activityBackgroundTint(FocusLiveStyle.background)
+                .activitySystemActionForegroundColor(FocusLiveStyle.text)
+                .widgetURL(FocusLink.open)
+        } dynamicIsland: { context in
+            let color = FocusLiveStyle.color(context.attributes.colorHex)
+            return DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    FocusLiveGlyph(color: color, size: 44)
+                        .padding(.leading, 4)
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    // Balances the glyph so the title stays centred.
+                    Color.clear.frame(width: 44, height: 44)
+                }
+                DynamicIslandExpandedRegion(.center) {
+                    VStack(spacing: 4) {
+                        if let badge = FocusLiveStyle.badge(context.attributes) {
+                            Text(badge)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(color)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(color.opacity(0.22)))
+                        }
+                        Text(context.attributes.title)
+                            .font(.system(size: 19, weight: .bold))
+                            .foregroundStyle(FocusLiveStyle.text)
+                            .lineLimit(1)
+                    }
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    VStack(spacing: 10) {
+                        FocusLiveClock(state: context.state)
+                            .font(.system(size: 44, weight: .semibold))
+                            .foregroundStyle(FocusLiveStyle.text)
+                            .frame(maxWidth: .infinity)
+                        FocusLiveProgress(state: context.state, color: color)
+                        FocusLiveButtons(state: context.state)
+                    }
+                    .padding(.horizontal, 4)
+                }
+            } compactLeading: {
+                FocusLiveGlyph(color: color, size: 24)
+            } compactTrailing: {
+                FocusLiveClock(state: context.state)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(FocusLiveStyle.text)
+                    .frame(maxWidth: 64)
+            } minimal: {
+                Image(systemName: FocusLiveStyle.symbol)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(color)
+            }
+            .widgetURL(FocusLink.open)
+            .keylineTint(color)
+        }
+    }
+}
+
+// MARK: - Lock Screen
+
+struct FocusLockScreenView: View {
+    let attributes: FocusActivityAttributes
+    let state: FocusActivityAttributes.ContentState
+
+    var body: some View {
+        let color = FocusLiveStyle.color(attributes.colorHex)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text(attributes.title)
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(FocusLiveStyle.text)
+                    .lineLimit(1)
+                if let subject = attributes.subjectName {
+                    Text("• \(subject)")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(FocusLiveStyle.secondaryText)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: FocusLiveStyle.symbol)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(color)
+            }
+            FocusLiveClock(state: state)
+                .font(.system(size: 40, weight: .semibold))
+                .foregroundStyle(FocusLiveStyle.text)
+            FocusLiveProgress(state: state, color: color)
+            FocusLiveButtons(state: state)
+        }
+        .padding(16)
+    }
+}
+
+// MARK: - Pieces
+
+/// Counts up on its own while running; shows the paused time otherwise.
+struct FocusLiveClock: View {
+    let state: FocusActivityAttributes.ContentState
+
+    var body: some View {
+        Group {
+            if !state.isPaused, let start = state.countStart, let cap = state.capDate, cap > start {
+                Text(timerInterval: start...cap, pauseTime: nil, countsDown: false, showsHours: true)
+            } else {
+                Text(FocusFormat.clock(state.pausedElapsed))
+            }
+        }
+        .monospacedDigit()
+        .multilineTextAlignment(.center)
+        .lineLimit(1)
+        .minimumScaleFactor(0.6)
+    }
+}
+
+/// Elapsed against planned; fills on its own while running.
+struct FocusLiveProgress: View {
+    let state: FocusActivityAttributes.ContentState
+    let color: Color
+
+    var body: some View {
+        Group {
+            if !state.isPaused, let start = state.countStart, state.plannedSeconds > 0 {
+                ProgressView(
+                    timerInterval: start...start.addingTimeInterval(state.plannedSeconds),
+                    countsDown: false,
+                    label: { EmptyView() },
+                    currentValueLabel: { EmptyView() }
+                )
+            } else {
+                ProgressView(value: state.fraction())
+            }
+        }
+        .progressViewStyle(.linear)
+        .tint(color)
+        .background(Capsule().fill(color.opacity(0.22)))
+    }
+}
+
+struct FocusLiveButtons: View {
+    let state: FocusActivityAttributes.ContentState
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button(intent: FocusPauseResumeIntent()) {
+                Label(state.isPaused ? "Resume" : "Pause", systemImage: state.isPaused ? "play.fill" : "pause.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(FocusLiveStyle.text)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(Capsule().fill(FocusLiveStyle.buttonFill))
+            }
+            .buttonStyle(.plain)
+            if let url = FocusLink.finish {
+                Link(destination: url) {
+                    Label("Finish & Log", systemImage: "checkmark.circle")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(FocusLiveStyle.onBlue)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(Capsule().fill(FocusLiveStyle.blue))
+                }
+            }
+        }
+    }
+}
+
+struct FocusLiveGlyph: View {
+    let color: Color
+    let size: CGFloat
+
+    var body: some View {
+        Image(systemName: FocusLiveStyle.symbol)
+            .font(.system(size: size * 0.48, weight: .bold))
+            .foregroundStyle(color)
+            .frame(width: size, height: size)
+            .background(Circle().fill(color.opacity(0.24)))
+    }
+}
+
+enum FocusLiveStyle {
+    static let symbol = "waveform.path.ecg"
+    static let background = hex("#0E0F12") ?? Color(red: 0.05, green: 0.06, blue: 0.07)
+    static let text = hex("#FFFFFF") ?? Color(red: 1, green: 1, blue: 1)
+    static let secondaryText = hex("#9EA3AE") ?? Color(red: 0.62, green: 0.64, blue: 0.68)
+    static let buttonFill = hex("#2C2D33") ?? Color(red: 0.17, green: 0.18, blue: 0.2)
+    static let blue = hex("#8AB4F8") ?? Color(red: 0.54, green: 0.71, blue: 0.97)
+    static let onBlue = hex("#0B1F3A") ?? Color(red: 0.04, green: 0.12, blue: 0.23)
+    static let red = hex("#FF453A") ?? Color(red: 1, green: 0.27, blue: 0.23)
+
+    static func hex(_ value: String) -> Color? {
+        UIColor(amgiHex: value).map { Color(uiColor: $0) }
+    }
+
+    static func color(_ hex: String?) -> Color {
+        hex.flatMap { self.hex($0) } ?? red
+    }
+
+    static func badge(_ attributes: FocusActivityAttributes) -> String? {
+        let parts = [attributes.subjectName, attributes.kindTitle].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " • ")
+    }
+}

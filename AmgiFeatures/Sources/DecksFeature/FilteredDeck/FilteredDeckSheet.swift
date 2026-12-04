@@ -15,6 +15,7 @@ import AnkiClients
 import Dependencies
 
 struct FilteredDeckSheet: View {
+    @Environment(\.palette) private var palette
     /// Deck to edit; nil creates a new filtered deck.
     let editing: DeckID?
     /// Search to start a new deck with (e.g. the deck it was opened from).
@@ -191,8 +192,8 @@ struct FilteredDeckSheet: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(example.title)
                             Text(example.search)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
+                                .amgiFont(.caption, .monospaced)
+                                .foregroundStyle(palette.textSecondary)
                         }
                     }
                 }
@@ -215,7 +216,7 @@ struct FilteredDeckSheet: View {
             }
             TextField("Search — or use Choose tags or decks", text: term.search, axis: .vertical)
                 .lineLimit(1...4)
-                .font(.body.monospaced())
+                .amgiFont(.body, .monospaced)
                 .autocorrectionDisabled()
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
@@ -229,7 +230,7 @@ struct FilteredDeckSheet: View {
                     #if os(iOS)
                     .keyboardType(.numberPad)
                     #endif
-                Text("cards").foregroundStyle(.secondary)
+                Text("cards").foregroundStyle(palette.textSecondary)
             }
             Picker("Order", selection: term.order) {
                 ForEach(FilteredDeckOrder.allCases) { order in

@@ -219,7 +219,7 @@ struct PlanSettingsView: View {
                             Spacer()
                             Text(subject.source == .tags ? "From tags" : "Pasted")
                                 .amgiFont(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(palette.textSecondary)
                         }
                         .swipeActions {
                             if subject.source == .manual {
@@ -349,7 +349,7 @@ struct AddSubjectView: View {
             Section {
                 TextEditor(text: $text)
                     .frame(minHeight: 200)
-                    .font(.body)
+                    .amgiFont(.body)
                     .autocorrectionDisabled()
             } header: {
                 Text("Chapters")
@@ -364,8 +364,8 @@ struct AddSubjectView: View {
                             Text(system.name).bold()
                             ForEach(Array(system.chapters.enumerated()), id: \.offset) { index, chapter in
                                 Text("\(String(format: "%02d", index + 1))  \(chapter.name)")
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
+                                    .amgiFont(.caption)
+                                    .foregroundStyle(palette.textSecondary)
                             }
                         }
                         .padding(.vertical, 2)
@@ -399,25 +399,31 @@ struct AddSubjectView: View {
 
 struct MarrowPromptHelpView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.palette) private var palette
 
     var body: some View {
         List {
             Section {
-                Text("Get asked \"Finished this video?\" every time you close Marrow. Vitals already knows which chapter comes next, so one tap marks it.")
+                Text("Start a timer on a video or QBank task and Vitals offers to open Marrow. When you close Marrow, it asks whether you finished, so a timer is never left running by mistake.")
             }
-            Section("Set it up once") {
-                step(1, "Open the Shortcuts app and tap Automation, then New Automation.")
+            Section("1. Let Vitals open Marrow") {
+                step(1, "In the Shortcuts app, tap + to make a new shortcut.")
+                step(2, "Add the action \"Open App\" and choose Marrow.")
+                step(3, "Name the shortcut exactly \"\(FocusMarrow.shortcutName)\".")
+            }
+            Section("2. Ask when Marrow closes") {
+                step(1, "In Shortcuts, tap Automation, then New Automation.")
                 step(2, "Choose App, pick Marrow, select \"Is Closed\" and \"Run Immediately\".")
-                step(3, "Tap New Blank Automation, add the action \"Mark Video Watched\" from Vitals.")
-                step(4, "Leave \"Ask First\" switched on, then tap Done.")
+                step(3, "Tap New Blank Automation and add \"Marrow Closed\" from Vitals, then tap Done.")
             }
-            Section("Other quick ways") {
+            Section("Without a timer") {
+                Text("To mark the next video whenever you close Marrow, use \"Mark Video Watched\" in step 2 instead, with \"Ask First\" on.")
                 Label("Say \"Mark video watched in Vitals\" to Siri.", systemImage: "mic")
                 Label("Settings › Accessibility › Touch › Back Tap › Double Tap › Mark Video Watched.", systemImage: "hand.tap")
                 Label("Add the Up Next widget and tap Watched.", systemImage: "square.grid.2x2")
             }
         }
-        .navigationTitle("Mark Videos from Marrow")
+        .navigationTitle("Marrow & the Timer")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
@@ -429,9 +435,9 @@ struct MarrowPromptHelpView: View {
     private func step(_ n: Int, _ text: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Text("\(n)")
-                .font(.headline)
+                .amgiFont(.bodyEmphasis)
                 .frame(width: 28, height: 28)
-                .background(Circle().fill(Color.accentColor.opacity(0.15)))
+                .background(Circle().fill(palette.accent.opacity(0.15)))
             Text(text)
         }
         .padding(.vertical, 4)

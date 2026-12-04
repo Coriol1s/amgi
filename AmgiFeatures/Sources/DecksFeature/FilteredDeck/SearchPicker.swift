@@ -8,6 +8,7 @@
 //
 
 import SwiftUI
+import Theme
 import AnkiKit
 import AnkiClients
 import Dependencies
@@ -173,6 +174,7 @@ enum SearchPicker {
 // MARK: - Sheet
 
 struct SearchPickerSheet: View {
+    @Environment(\.palette) private var palette
     /// Receives the search clause and an optional suggested deck name.
     let onDone: (_ clause: String, _ suggestedName: String?) -> Void
 
@@ -281,22 +283,22 @@ struct SearchPickerSheet: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(node.title)
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(palette.textPrimary)
                     if showPath {
                         Text(node.path.replacingOccurrences(of: "::", with: " › ").replacingOccurrences(of: "_", with: " "))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .amgiFont(.caption)
+                            .foregroundStyle(palette.textSecondary)
                             .lineLimit(2)
                     }
                 }
                 Spacer(minLength: 8)
                 switch mode {
                 case .include:
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.positive)
                 case .exclude:
-                    Image(systemName: "minus.circle.fill").foregroundStyle(.red)
+                    Image(systemName: "minus.circle.fill").foregroundStyle(palette.danger)
                 case nil:
-                    Image(systemName: "circle").foregroundStyle(.tertiary)
+                    Image(systemName: "circle").foregroundStyle(palette.textTertiary)
                 }
             }
             .contentShape(Rectangle())
@@ -309,13 +311,13 @@ struct SearchPickerSheet: View {
     private var preview: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("Adds to search").font(.caption).foregroundStyle(.secondary)
+                Text("Adds to search").amgiFont(.caption).foregroundStyle(palette.textSecondary)
                 Spacer()
                 Button("Clear") { selection.removeAll() }
-                    .font(.caption)
+                    .amgiFont(.caption)
             }
             Text(SearchPicker.query(selection))
-                .font(.caption.monospaced())
+                .amgiFont(.caption, .monospaced)
                 .lineLimit(3)
                 .textSelection(.enabled)
         }

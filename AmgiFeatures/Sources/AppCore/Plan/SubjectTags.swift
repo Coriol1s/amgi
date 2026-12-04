@@ -7,7 +7,7 @@
 //  recognises. Stored in the collection config so colours follow sync.
 //
 
-public import Foundation
+import Foundation
 
 public extension PlanKeys {
     static let subjectTags = "vitals.plan.subjectTags"

@@ -45,6 +45,7 @@ public enum FocusNotifications {
     public static func registerCategories() {
         let finish = UNNotificationAction(identifier: Action.finish, title: "Finish & Log", options: [.foreground])
         let keep = UNNotificationAction(identifier: Action.keepRunning, title: "Keep Running", options: [])
+        let notNow = UNNotificationAction(identifier: Action.keepRunning, title: "Not Now", options: [])
         // Both answer from the notification. `.authenticationRequired` keeps
         // them working when the phone is locked: the collection can't be
         // read until it's unlocked.
@@ -62,8 +63,8 @@ public enum FocusNotifications {
         center.setNotificationCategories([
             UNNotificationCategory(identifier: Category.timesUp, actions: [finish, keep], intentIdentifiers: []),
             UNNotificationCategory(identifier: Category.capped, actions: [finish], intentIdentifiers: []),
-            UNNotificationCategory(identifier: Category.marrowVideo, actions: [markWatched, keep], intentIdentifiers: []),
-            UNNotificationCategory(identifier: Category.marrowQBank, actions: [logScore, keep], intentIdentifiers: []),
+            UNNotificationCategory(identifier: Category.marrowVideo, actions: [markWatched, notNow], intentIdentifiers: []),
+            UNNotificationCategory(identifier: Category.marrowQBank, actions: [logScore, notNow], intentIdentifiers: []),
         ])
     }
 
@@ -132,14 +133,17 @@ public enum FocusNotifications {
 }
 
 /// What the "Marrow Closed" Shortcuts action does: asks about the timer
-/// running on this device, if it's a video or QBank one.
+/// running on this device, if it's a video or QBank one. The Live Activity
+/// asks, with its buttons showing; only where there's none (an iPad, or
+/// Live Activities off) does a notification ask instead.
 public enum FocusMarrowCheck {
     /// Returns the timer it asked about, or nil when there was nothing to ask.
     @discardableResult
-    public static func run(now: Date = Date()) -> ActiveFocus? {
+    public static func run() async -> ActiveFocus? {
         guard let active = FocusLocalStore.loadRecord()?.active,
               active.kind == .video || active.kind == .qbank
         else { return nil }
+        if await FocusLiveActivities.ask(active) { return active }
         FocusNotifications.postMarrowClosed(active)
         return active
     }

@@ -315,6 +315,38 @@ public enum FocusLocalStore {
         AppGroup.defaults.set(data, forKey: journalKey)
     }
 
+    private static let askKey = "vitals.focus.local.marrowAsk"
+
+    /// The session whose "Closed Marrow? Did you finish?" is waiting for an
+    /// answer. The Live Activity shows the question while it's set, and the
+    /// app asks it on opening.
+    public static var pendingAsk: String? {
+        get { AppGroup.defaults.string(forKey: askKey) }
+        set {
+            if let newValue { AppGroup.defaults.set(newValue, forKey: askKey) } else { AppGroup.defaults.removeObject(forKey: askKey) }
+        }
+    }
+
+    /// Finishes this device's timer without the engine: journals the
+    /// session (the app adds it to the synced day on its next read), clears
+    /// the timer, and, when `markDone`, queues the chapter mark or task tick
+    /// for the app to save. What the Live Activity's buttons do.
+    @discardableResult
+    public static func finishLocally(markDone: Bool, now: Date = Date()) -> ActiveFocus? {
+        guard let active = loadRecord()?.active else { return nil }
+        addToJournal(active.session(endingAt: now))
+        saveRecord(ActiveFocusRecord(active: nil, updatedAt: now))
+        pendingAsk = nil
+        if markDone {
+            if let chapterID = active.chapterID, let kind = active.kind {
+                PlanPendingMarks.append(PlanPendingMark(chapterID: chapterID, kind: kind, date: now))
+            } else {
+                PlanPendingTasks.append(PlanPendingTaskDone(taskID: active.taskID, date: now))
+            }
+        }
+        return active
+    }
+
     /// Journal sessions that started on `day`.
     public static func journal(on day: Date, calendar: Calendar = .current) -> [FocusSession] {
         journal().filter { calendar.isDate($0.startedAt, inSameDayAs: day) }
@@ -351,8 +383,10 @@ public enum FocusLink {
     public static var finish: URL? { URL(string: "\(scheme)://\(host)/finish") }
     public static var marrowClosed: URL? { URL(string: "\(scheme)://\(host)/marrow-closed") }
 
+    public static var logScore: URL? { URL(string: "\(scheme)://\(host)/log-score") }
+
     public enum Action: Sendable, Equatable {
-        case open, finish, marrowClosed
+        case open, finish, marrowClosed, logScore
     }
 
     public static func parse(_ url: URL) -> Action? {
@@ -360,6 +394,7 @@ public enum FocusLink {
         switch url.path {
         case "/finish": return .finish
         case "/marrow-closed": return .marrowClosed
+        case "/log-score": return .logScore
         default: return .open
         }
     }

@@ -24,13 +24,16 @@ public struct FocusActivityAttributes: ActivityAttributes {
         public var pausedElapsed: TimeInterval
         public var plannedSeconds: TimeInterval
         public var isPaused: Bool
+        /// Showing "Closed Marrow? Did you finish?" in place of the timer.
+        public var askFinished: Bool
 
-        public init(countStart: Date?, capDate: Date?, pausedElapsed: TimeInterval, plannedSeconds: TimeInterval, isPaused: Bool) {
+        public init(countStart: Date?, capDate: Date?, pausedElapsed: TimeInterval, plannedSeconds: TimeInterval, isPaused: Bool, askFinished: Bool = false) {
             self.countStart = countStart
             self.capDate = capDate
             self.pausedElapsed = pausedElapsed
             self.plannedSeconds = plannedSeconds
             self.isPaused = isPaused
+            self.askFinished = askFinished
         }
 
         /// Elapsed against planned at `now`, 0…1.
@@ -48,14 +51,19 @@ public struct FocusActivityAttributes: ActivityAttributes {
     public var subjectName: String?
     public var kindTitle: String?
     public var colorHex: String?
+    /// `PlanItemKind` raw value: decides Mark Watched or Log Score.
+    public var kindRaw: String?
 
-    public init(sessionID: String, title: String, subjectName: String?, kindTitle: String?, colorHex: String?) {
+    public init(sessionID: String, title: String, subjectName: String?, kindTitle: String?, colorHex: String?, kindRaw: String? = nil) {
         self.sessionID = sessionID
         self.title = title
         self.subjectName = subjectName
         self.kindTitle = kindTitle
         self.colorHex = colorHex
+        self.kindRaw = kindRaw
     }
+
+    public var isQBank: Bool { kindRaw == PlanItemKind.qbank.rawValue }
 }
 
 public extension ActiveFocus {
@@ -65,7 +73,8 @@ public extension ActiveFocus {
             title: title,
             subjectName: subjectName,
             kindTitle: kind?.title,
-            colorHex: colorHex
+            colorHex: colorHex,
+            kindRaw: kind?.rawValue
         )
     }
 
@@ -76,7 +85,8 @@ public extension ActiveFocus {
             capDate: s.capDate,
             pausedElapsed: s.elapsed(at: now),
             plannedSeconds: s.plannedSeconds,
-            isPaused: s.isPaused
+            isPaused: s.isPaused,
+            askFinished: FocusLocalStore.pendingAsk == id
         )
     }
 }
@@ -108,6 +118,58 @@ public enum FocusLiveActivities {
         } catch {
             Log.plan.error("Live Activity not started: \(error)")
         }
+    }
+}
+
+public extension FocusLiveActivities {
+    /// "Closed Marrow?": turns this session's Live Activity into the
+    /// question, with an alert that wakes the screen and opens the Dynamic
+    /// Island. Returns false when there's no Live Activity to show it in
+    /// (an iPad, or Live Activities switched off).
+    static func ask(_ active: ActiveFocus) async -> Bool {
+        FocusLocalStore.pendingAsk = active.id
+        guard let activity = Activity<FocusActivityAttributes>.activities.first(where: { $0.attributes.sessionID == active.id }) else {
+            return false
+        }
+        let content = ActivityContent(state: active.activityState(), staleDate: nil)
+        let alert = AlertConfiguration(
+            title: "Closed Marrow?",
+            body: "Did you finish \(active.title)?",
+            sound: .default
+        )
+        await activity.update(content, alertConfiguration: alert)
+        return true
+    }
+}
+
+/// "Mark Watched" on the Live Activity: logs the session, marks the video
+/// watched and stops the timer, without opening the app.
+public struct FocusMarkWatchedIntent: LiveActivityIntent {
+    public static let title: LocalizedStringResource = "Mark Watched"
+    public static let isDiscoverable = false
+
+    public init() {}
+
+    public func perform() async throws -> some IntentResult {
+        FocusLocalStore.finishLocally(markDone: true)
+        await FocusLiveActivities.sync(nil)
+        await FocusHooks.runLocalChange()
+        return .result()
+    }
+}
+
+/// "Not Now" on the Live Activity: back to the running timer.
+public struct FocusNotNowIntent: LiveActivityIntent {
+    public static let title: LocalizedStringResource = "Not Now"
+    public static let isDiscoverable = false
+
+    public init() {}
+
+    public func perform() async throws -> some IntentResult {
+        FocusLocalStore.pendingAsk = nil
+        await FocusLiveActivities.sync(FocusLocalStore.loadRecord()?.active)
+        await FocusHooks.runLocalChange()
+        return .result()
     }
 }
 

@@ -126,7 +126,7 @@ public struct MarrowClosedIntent: AppIntent {
     public static let openAppWhenRun = false
 
     public func perform() async throws -> some IntentResult {
-        FocusMarrowCheck.run()
+        await FocusMarrowCheck.run()
         return .result()
     }
 }

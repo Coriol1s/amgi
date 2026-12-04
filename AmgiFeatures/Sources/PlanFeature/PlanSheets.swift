@@ -406,7 +406,7 @@ struct MarrowPromptHelpView: View {
     var body: some View {
         List {
             Section {
-                Text("Start a timer on a video or QBank task and Vitals offers to open Marrow. When you close Marrow, a notification asks whether you finished: hold it to mark the video watched or type your QBank score, without opening Vitals.")
+                Text("Start a timer on a video or QBank task and Vitals offers to open Marrow. When you close Marrow, the timer's Live Activity asks "Closed Marrow?" with Mark Watched (or Log Score) and Not Now buttons. On iPad, where there's no Live Activity, a notification asks instead: hold it for the buttons.")
             }
             Section("1. Only if Open Marrow doesn't open it") {
                 step(1, "In the Shortcuts app, tap + to make a new shortcut.")

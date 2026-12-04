@@ -95,6 +95,7 @@ public struct RootView: View {
                         case .open: FocusModel.shared.showSheet = true
                         case .finish: await FocusModel.shared.finish()
                         case .marrowClosed: await FocusModel.shared.marrowClosedInApp()
+                        case .logScore: await FocusModel.shared.logScoreFromLink()
                         }
                     }
                     return

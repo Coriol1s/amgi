@@ -410,7 +410,7 @@ private struct FocusFlows: ViewModifier {
                 Button(asked.kind == .qbank ? "Log Score" : "Mark Watched") {
                     Task { await focus.answerMarrowQuestion(finished: true) }
                 }
-                Button("Keep Running", role: .cancel) {
+                Button("Not Now", role: .cancel) {
                     Task { await focus.answerMarrowQuestion(finished: false) }
                 }
             } message: { _ in

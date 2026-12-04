@@ -118,6 +118,9 @@ package final class FocusModel {
             await FocusLiveActivities.sync(active)
         }
         await loadSessions(on: Date())
+        if let active, FocusLocalStore.pendingAsk == active.id {
+            marrowQuestion = active
+        }
     }
 
     /// After a sync: the plan's tasks and progress may have changed too.
@@ -143,6 +146,7 @@ package final class FocusModel {
     private func save(_ new: ActiveFocus?, sync: Bool) async {
         let now = Date()
         let record = ActiveFocusRecord(active: new, updatedAt: now)
+        if new?.id != FocusLocalStore.pendingAsk { FocusLocalStore.pendingAsk = nil }
         active = new
         activeUpdatedAt = now
         FocusLocalStore.saveRecord(record)
@@ -160,12 +164,37 @@ package final class FocusModel {
     /// The Live Activity's Pause button changed the local copy: save it to
     /// the synced copy and refresh the screen.
     package func localCopyChanged() async {
-        guard let local = FocusLocalStore.loadRecord(), local.updatedAt > activeUpdatedAt else { return }
-        active = local.active
-        activeUpdatedAt = local.updatedAt
-        FocusNotifications.schedule(for: local.active)
-        try? await FocusRepository.saveActive(local)
+        if let local = FocusLocalStore.loadRecord(), local.updatedAt > activeUpdatedAt {
+            let previous = active
+            active = local.active
+            activeUpdatedAt = local.updatedAt
+            FocusNotifications.schedule(for: local.active)
+            if local.active == nil { FocusNotifications.clearDelivered() }
+            try? await FocusRepository.saveActive(local)
+            // Finished there: add the journalled session to its day.
+            if let previous, local.active == nil { await loadSessions(on: previous.startedAt) }
+        }
+        if let active, FocusLocalStore.pendingAsk != active.id, marrowQuestion?.id == active.id {
+            marrowQuestion = nil
+        }
+        // Mark Watched queued the chapter mark.
+        if await PlanRepository.applyPendingMarks(), plan.loaded {
+            await plan.reloadAfterSync()
+            plan.afterChange()
+        }
         PlanSyncHook.request(after: .seconds(1))
+    }
+
+    /// Log Score on the Live Activity: finish, then the score sheet.
+    package func logScoreFromLink() async {
+        await ensureLoaded()
+        guard let active else { return }
+        await logAndClear(active)
+        if let chapterID = active.chapterID {
+            qbankTarget = FocusQBankTarget(chapterID: chapterID)
+        } else {
+            await markDone(active)
+        }
     }
 
     // MARK: - Start, pause, finish
@@ -317,6 +346,10 @@ package final class FocusModel {
     package func answerMarrowQuestion(finished: Bool) async {
         guard let asked = marrowQuestion else { return }
         marrowQuestion = nil
+        if FocusLocalStore.pendingAsk == asked.id {
+            FocusLocalStore.pendingAsk = nil
+            await FocusLiveActivities.sync(active)
+        }
         guard finished, let active, active.id == asked.id else { return }
         await logAndClear(active)
         if active.kind == .qbank, let chapterID = active.chapterID {
@@ -355,7 +388,12 @@ package final class FocusModel {
         guard let active else { return }
         switch action {
         case FocusNotifications.Action.keepRunning:
-            return
+            // "Not Now": back to the timer.
+            if FocusLocalStore.pendingAsk == active.id {
+                FocusLocalStore.pendingAsk = nil
+                marrowQuestion = nil
+                await FocusLiveActivities.sync(active)
+            }
         case FocusNotifications.Action.markWatched:
             await logAndClear(active)
             await markDone(active)

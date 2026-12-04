@@ -54,15 +54,26 @@ public struct FocusLiveActivityWidget: Widget {
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(spacing: 10) {
-                        FocusLiveClock(state: context.state)
-                            .font(.system(size: 44, weight: .semibold))
-                            .foregroundStyle(FocusLiveStyle.text)
-                            .frame(maxWidth: .infinity)
-                        FocusLiveProgress(state: context.state, color: color)
-                        FocusLiveButtons(state: context.state)
+                    if context.state.askFinished {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Closed Marrow? Did you finish it?")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(FocusLiveStyle.secondaryText)
+                                .frame(maxWidth: .infinity)
+                            FocusAskButtons(attributes: context.attributes)
+                        }
+                        .padding(.horizontal, 4)
+                    } else {
+                        VStack(spacing: 10) {
+                            FocusLiveClock(state: context.state)
+                                .font(.system(size: 44, weight: .semibold))
+                                .foregroundStyle(FocusLiveStyle.text)
+                                .frame(maxWidth: .infinity)
+                            FocusLiveProgress(state: context.state, color: color)
+                            FocusLiveButtons(state: context.state)
+                        }
+                        .padding(.horizontal, 4)
                     }
-                    .padding(.horizontal, 4)
                 }
             } compactLeading: {
                 FocusLiveGlyph(color: color, size: 24)
@@ -89,8 +100,17 @@ struct FocusLockScreenView: View {
     let state: FocusActivityAttributes.ContentState
 
     var body: some View {
+        if state.askFinished {
+            FocusAskView(attributes: attributes)
+                .padding(16)
+        } else {
+            timer
+        }
+    }
+
+    private var timer: some View {
         let color = FocusLiveStyle.color(attributes.colorHex)
-        VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Text(attributes.title)
                     .font(.system(size: 18, weight: .bold))
@@ -114,6 +134,75 @@ struct FocusLockScreenView: View {
             FocusLiveButtons(state: state)
         }
         .padding(16)
+    }
+}
+
+// MARK: - Closed Marrow?
+
+/// "Closed Marrow? Did you finish …?" with its two buttons, shown in place
+/// of the timer after Marrow closes.
+struct FocusAskView: View {
+    let attributes: FocusActivityAttributes
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: FocusLiveStyle.symbol)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(FocusLiveStyle.red)
+                    .frame(width: 26, height: 26)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(FocusLiveStyle.buttonFill))
+                Text("Vitals")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(FocusLiveStyle.secondaryText)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Closed Marrow?")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundStyle(FocusLiveStyle.text)
+                Text("Did you finish \(attributes.title)?")
+                    .font(.system(size: 17))
+                    .foregroundStyle(FocusLiveStyle.secondaryText)
+                    .lineLimit(2)
+            }
+            FocusAskButtons(attributes: attributes)
+        }
+    }
+}
+
+/// Mark Watched (or Log Score for a QBank) and Not Now.
+struct FocusAskButtons: View {
+    let attributes: FocusActivityAttributes
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if attributes.isQBank {
+                if let url = FocusLink.logScore {
+                    Link(destination: url) { pill("Log Score", symbol: nil) }
+                }
+            } else {
+                Button(intent: FocusMarkWatchedIntent()) { pill("Mark Watched", symbol: nil) }
+                    .buttonStyle(.plain)
+            }
+            Button(intent: FocusNotNowIntent()) { pill("Not Now", symbol: nil) }
+                .buttonStyle(.plain)
+        }
+    }
+
+    private func pill(_ title: String, symbol: String?) -> some View {
+        Group {
+            if let symbol {
+                Label(title, systemImage: symbol)
+            } else {
+                Text(title)
+            }
+        }
+        .font(.system(size: 16, weight: .semibold))
+        .foregroundStyle(FocusLiveStyle.text)
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        .frame(maxWidth: .infinity, minHeight: 46)
+        .background(Capsule().fill(FocusLiveStyle.buttonFill))
     }
 }
 

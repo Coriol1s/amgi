@@ -25,7 +25,8 @@ public enum FocusNotifications {
         public static let finish = "vitals.focus.finish"
         /// Finish and mark the video watched, without opening the app.
         public static let markWatched = "vitals.focus.markWatched"
-        /// Finish and open the QBank score sheet.
+        /// Finish and log the QBank with the score typed into the
+        /// notification, without opening the app.
         public static let logScore = "vitals.focus.logScore"
         /// Leave the timer running.
         public static let keepRunning = "vitals.focus.keepRunning"
@@ -44,8 +45,19 @@ public enum FocusNotifications {
     public static func registerCategories() {
         let finish = UNNotificationAction(identifier: Action.finish, title: "Finish & Log", options: [.foreground])
         let keep = UNNotificationAction(identifier: Action.keepRunning, title: "Keep Running", options: [])
-        let markWatched = UNNotificationAction(identifier: Action.markWatched, title: "Mark Watched", options: [])
-        let logScore = UNNotificationAction(identifier: Action.logScore, title: "Log Score", options: [.foreground])
+        // Both answer from the notification. `.authenticationRequired` keeps
+        // them working when the phone is locked: the collection can't be
+        // read until it's unlocked.
+        let markWatched = UNNotificationAction(
+            identifier: Action.markWatched, title: "Mark Watched",
+            options: [.authenticationRequired], icon: UNNotificationActionIcon(systemImageName: "checkmark.circle")
+        )
+        let logScore = UNTextInputNotificationAction(
+            identifier: Action.logScore, title: "Log Score",
+            options: [.authenticationRequired], icon: UNNotificationActionIcon(systemImageName: "list.bullet.clipboard"),
+            textInputButtonTitle: "Log",
+            textInputPlaceholder: "Correct/total, e.g. 42/60 (blank: no score)"
+        )
         let center = UNUserNotificationCenter.current()
         center.setNotificationCategories([
             UNNotificationCategory(identifier: Category.timesUp, actions: [finish, keep], intentIdentifiers: []),
@@ -89,14 +101,23 @@ public enum FocusNotifications {
         content.sound = .default
         content.interruptionLevel = .timeSensitive
         if active.kind == .qbank {
-            content.body = "Did you finish the \(active.title) QBank? Log your score."
+            content.body = "Did you finish \(active.title)? Hold to log your score."
             content.categoryIdentifier = Category.marrowQBank
         } else {
-            content.body = "Did you finish \(active.title)?"
+            content.body = "Did you finish \(active.title)? Hold to mark it watched."
             content.categoryIdentifier = Category.marrowVideo
         }
         let request = UNNotificationRequest(identifier: marrowID, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+    }
+
+    /// Reads a typed score: "42/60", "42 of 60", "42 60". Nil when there's
+    /// no valid pair of numbers, which logs the QBank without a score.
+    public static func parseScore(_ text: String?) -> QBankResult? {
+        guard let text else { return nil }
+        let numbers = text.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+        guard numbers.count >= 2, numbers[1] > 0, numbers[0] <= numbers[1] else { return nil }
+        return QBankResult(correct: numbers[0], total: numbers[1])
     }
 
     /// Removes the "Closed Marrow?" prompt once it's been answered elsewhere.

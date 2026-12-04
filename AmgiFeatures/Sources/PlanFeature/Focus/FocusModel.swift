@@ -82,6 +82,9 @@ package final class FocusModel {
     package var qbankTarget: FocusQBankTarget?
     /// A task waiting to start once the running timer is finished.
     package var switchTarget: PlanTask?
+    /// "Did you finish?" after leaving Marrow, asked in the app. The timer
+    /// keeps running until it's answered.
+    package var marrowQuestion: ActiveFocus?
     package var message: String?
 
     private var loaded = false
@@ -306,27 +309,64 @@ package final class FocusModel {
     package func marrowClosedInApp() async {
         await ensureLoaded()
         guard let active, active.kind == .video || active.kind == .qbank else { return }
-        await finish()
+        marrowQuestion = active
     }
 
-    /// A button on one of the timer's notifications.
-    package func handleNotification(action: String, category: String) async {
+    /// Answers "Did you finish?": logs the session and marks the task, or
+    /// for a QBank opens the score sheet.
+    package func answerMarrowQuestion(finished: Bool) async {
+        guard let asked = marrowQuestion else { return }
+        marrowQuestion = nil
+        guard finished, let active, active.id == asked.id else { return }
+        await logAndClear(active)
+        if active.kind == .qbank, let chapterID = active.chapterID {
+            qbankTarget = FocusQBankTarget(chapterID: chapterID)
+        } else {
+            await markDone(active)
+        }
+    }
+
+    /// Marks a QBank done with an optional score, and its video watched if
+    /// it wasn't, as the score sheet does.
+    private func markQBank(_ focus: ActiveFocus, result: QBankResult?) async {
+        guard let chapterID = focus.chapterID else {
+            await markDone(focus)
+            return
+        }
+        if plan.loaded {
+            if plan.progress(chapterID).video == nil {
+                await plan.set(.video, chapterID: chapterID, done: true, result: nil)
+            }
+            await plan.set(.qbank, chapterID: chapterID, done: true, result: result)
+        } else {
+            let watched = (try? await PlanRepository.load())?.progress[chapterID].video != nil
+            if !watched { _ = try? await PlanRepository.setDone(.video, chapterID: chapterID, done: true) }
+            _ = try? await PlanRepository.setDone(.qbank, chapterID: chapterID, done: true, result: result)
+        }
+        PlanSyncHook.request(after: .seconds(1))
+    }
+
+    /// A button on one of the timer's notifications. Mark Watched and Log
+    /// Score are answered right there, without opening the app; tapping
+    /// the notification itself opens the app and asks, leaving the timer
+    /// running until you answer.
+    package func handleNotification(action: String, category: String, text: String?) async {
         await ensureLoaded()
-        guard active != nil else { return }
+        guard let active else { return }
         switch action {
         case FocusNotifications.Action.keepRunning:
             return
         case FocusNotifications.Action.markWatched:
-            // Answered from the notification: no prompt.
-            guard let active else { return }
             await logAndClear(active)
             await markDone(active)
-        case FocusNotifications.Action.logScore, FocusNotifications.Action.finish:
+        case FocusNotifications.Action.logScore:
+            await logAndClear(active)
+            await markQBank(active, result: FocusNotifications.parseScore(text))
+        case FocusNotifications.Action.finish:
             await finish()
         default:
-            // Tapped the notification itself.
             if category == FocusNotifications.Category.marrowVideo || category == FocusNotifications.Category.marrowQBank {
-                await finish()
+                marrowQuestion = active
             } else {
                 showSheet = true
             }

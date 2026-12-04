@@ -47,6 +47,7 @@ final class FocusNotificationDelegate: NSObject, UNUserNotificationCenterDelegat
         let category = response.notification.request.content.categoryIdentifier
         guard FocusNotifications.isFocus(category) else { return }
         let action = response.actionIdentifier
-        await FocusModel.shared.handleNotification(action: action, category: category)
+        let text = (response as? UNTextInputNotificationResponse)?.userText
+        await FocusModel.shared.handleNotification(action: action, category: category, text: text)
     }
 }

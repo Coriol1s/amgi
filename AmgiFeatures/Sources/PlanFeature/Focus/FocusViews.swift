@@ -67,7 +67,6 @@ package struct FocusSheetView: View {
 
     @State private var focus = FocusModel.shared
     @Environment(\.palette) private var palette
-    @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
 
     package var body: some View {
@@ -216,8 +215,8 @@ package struct FocusSheetView: View {
                     onStudyDeck(deck)
                 }
             }
-        } else if let url = FocusMarrow.openURL {
-            openURL(url)
+        } else {
+            FocusMarrow.open()
         }
     }
 }
@@ -232,17 +231,38 @@ private struct TrailingIconLabelStyle: LabelStyle {
     }
 }
 
-/// How Vitals opens Marrow: through a one-step "Open Marrow" shortcut, since
-/// Marrow publishes no link of its own.
+/// How Vitals opens Marrow. Marrow's app claims links to marrow.com, so
+/// opening one as a universal link only goes straight into the app, with no
+/// browser or Shortcuts step. If that fails (Marrow not installed, or the
+/// link stops being claimed), a one-step "Open Marrow" shortcut is the
+/// fallback.
 package enum FocusMarrow {
     package static let shortcutName = "Open Marrow"
 
-    package static var openURL: URL? {
+    /// A marrow.com path Marrow's app handles; the site's root is the one
+    /// path it leaves to the browser.
+    static let appLink = URL(string: "https://www.marrow.com/app")
+
+    package static var shortcutURL: URL? {
         var c = URLComponents()
         c.scheme = "shortcuts"
         c.host = "run-shortcut"
         c.queryItems = [URLQueryItem(name: "name", value: shortcutName)]
         return c.url
+    }
+
+    @MainActor
+    package static func open() {
+        guard let appLink else { openShortcut(); return }
+        UIApplication.shared.open(appLink, options: [.universalLinksOnly: true]) { opened in
+            if !opened { Task { @MainActor in openShortcut() } }
+        }
+    }
+
+    @MainActor
+    private static func openShortcut() {
+        guard let url = shortcutURL else { return }
+        UIApplication.shared.open(url)
     }
 }
 
@@ -324,7 +344,6 @@ private struct FocusFlows: ViewModifier {
     let onStudyDeck: (DeckID) -> Void
 
     @State private var focus = FocusModel.shared
-    @Environment(\.openURL) private var openURL
 
     func body(content: Content) -> some View {
         content
@@ -343,9 +362,7 @@ private struct FocusFlows: ViewModifier {
             ) { prompt in
                 switch prompt {
                 case .marrow:
-                    Button("Open Marrow") {
-                        if let url = FocusMarrow.openURL { openURL(url) }
-                    }
+                    Button("Open Marrow") { FocusMarrow.open() }
                 case .flashcards:
                     Button("Open Flashcards") {
                         Task {
@@ -383,6 +400,21 @@ private struct FocusFlows: ViewModifier {
                 Button("Cancel", role: .cancel) { focus.switchTarget = nil }
             } message: {
                 Text("One timer runs at a time. Log the running one and start \(focus.switchTarget?.title ?? "this task")?")
+            }
+            .confirmationDialog(
+                "Did you finish \(focus.marrowQuestion?.title ?? "it")?",
+                isPresented: Binding(get: { focus.marrowQuestion != nil }, set: { if !$0 { focus.marrowQuestion = nil } }),
+                titleVisibility: .visible,
+                presenting: focus.marrowQuestion
+            ) { asked in
+                Button(asked.kind == .qbank ? "Log Score" : "Mark Watched") {
+                    Task { await focus.answerMarrowQuestion(finished: true) }
+                }
+                Button("Keep Running", role: .cancel) {
+                    Task { await focus.answerMarrowQuestion(finished: false) }
+                }
+            } message: { _ in
+                Text("The timer keeps running until you finish it.")
             }
             .alert(
                 focus.message ?? "",

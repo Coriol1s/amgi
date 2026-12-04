@@ -106,6 +106,7 @@ struct LogQBankView: View {
 // MARK: - Settings
 
 struct PlanSettingsView: View {
+    @Environment(\.palette) private var palette
     let model: PlanModel
     let isFirstRun: Bool
 
@@ -320,6 +321,7 @@ struct PlanSettingsView: View {
 // MARK: - Add subject
 
 struct AddSubjectView: View {
+    @Environment(\.palette) private var palette
     let model: PlanModel
 
     @Environment(\.dismiss) private var dismiss

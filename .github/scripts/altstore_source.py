@@ -13,6 +13,7 @@ Env: GH_TOKEN, REPO (owner/name), SHA, RUN_NUMBER.
 """
 
 import json
+import time
 import os
 import re
 import subprocess
@@ -53,6 +54,17 @@ def main():
 
     # 2. Keep the newest few builds.
     releases = json.loads(gh("api", f"repos/{repo}/releases?per_page=100"))
+    # The list can lag behind a release created a moment ago, which left the
+    # source without the new build (build 29). Fetch it by tag, waiting for
+    # its asset, and put it in the list ourselves.
+    for _ in range(10):
+        new = json.loads(gh("api", f"repos/{repo}/releases/tags/{tag}"))
+        if any(a["name"] == ASSET_NAME for a in new.get("assets", [])):
+            break
+        time.sleep(3)
+    else:
+        sys.exit(f"Release {tag} has no {ASSET_NAME} asset; source.json left unchanged")
+    releases = [r for r in releases if r["tag_name"] != tag] + [new]
     builds = [r for r in releases if r["tag_name"].startswith(TAG_PREFIX)]
     builds.sort(key=lambda r: int(r["tag_name"][len(TAG_PREFIX):]), reverse=True)
     for old in builds[KEEP:]:

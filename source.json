@@ -18,12 +18,12 @@
       "category": "education",
       "versions": [
         {
-          "version": "0.3.0",
+          "version": "0.3.30",
           "buildVersion": "30",
           "date": "2026-12-04T13:32:01Z",
           "localizedDescription": "Widgets: find the app group AltStore actually signed with\n\nAltStore and SideStore re-sign the app group as group.com.amgiapp.<TEAMID>,\nso the hard-coded group.com.amgiapp had no container on sideloaded\ninstalls: the app could not write the widget snapshots and every widget\nshowed its empty state. Resolve the group at launch (base name first,\nthen AltStore's ALTAppGroups list, then base + signing team read from the\nkeychain), and copy settings saved under the base name across once.",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-30/Vitals.ipa",
-          "size": 15614330,
+          "downloadURL": "https://raw.githubusercontent.com/Coriol1s/amgi/altstore/builds/Vitals-0.3.30.ipa",
+          "size": 15609433,
           "minOSVersion": "18.0"
         },
         {

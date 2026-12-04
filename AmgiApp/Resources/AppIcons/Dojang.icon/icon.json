@@ -1,19 +1,19 @@
 {
-  "fill" : {
-    "solid" : "srgb:0.23922,0.04314,0.05882,1.00000"
+  "fill": {
+    "solid": "srgb:0.03529,0.03922,0.05490,1.00000"
   },
-  "groups" : [
+  "groups": [
     {
-      "layers" : [
+      "layers": [
         {
-          "glass" : true,
-          "image-name" : "mark.svg",
-          "name" : "mark"
+          "glass": false,
+          "image-name": "artwork.png",
+          "name": "artwork"
         }
       ]
     }
   ],
-  "supported-platforms" : {
-    "squares" : "shared"
+  "supported-platforms": {
+    "squares": "shared"
   }
 }

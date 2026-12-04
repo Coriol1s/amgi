@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.34",
+          "buildVersion": "34",
+          "date": "2026-12-04T22:14:18Z",
+          "localizedDescription": "Fix: plan settings and add-subject sheets read the palette they now use\n\nThe design-token sweep swapped .secondary for palette.textSecondary in two\nsheets that had no palette environment value.",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-34/Vitals.ipa",
+          "size": 16802052,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.32",
           "buildVersion": "32",
           "date": "2026-12-04T14:07:02Z",

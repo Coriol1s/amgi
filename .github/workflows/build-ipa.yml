@@ -208,6 +208,28 @@ jobs:
             exit 1
           fi
 
+          # Ad-hoc sign with the app-group entitlement. An unsigned build has
+          # no entitlements in its binaries, so AltStore signed the app and
+          # widget with no app group and they could not share any data (every
+          # widget stayed empty). AltStore reads these and re-signs the group
+          # as group.com.amgiapp.<TEAMID>, which AppGroup resolves at launch.
+          # Only the app group: the hardened-process keys in
+          # AmgiApp.entitlements can't be granted to a free Apple ID.
+          ENT="$RUNNER_TEMP/appgroup.entitlements"
+          /usr/libexec/PlistBuddy -c "Add :com.apple.security.application-groups array" -c "Add :com.apple.security.application-groups:0 string group.com.amgiapp" "$ENT"
+          find "$APP_PATH" -depth \( -name "*.framework" -o -name "*.dylib" \) -print0 | while IFS= read -r -d '' code; do
+            codesign --force --sign - --timestamp=none "$code"
+          done
+          for appex in "$APP_PATH"/PlugIns/*.appex; do
+            [ -d "$appex" ] && codesign --force --sign - --timestamp=none --entitlements "$ENT" "$appex"
+          done
+          codesign --force --sign - --timestamp=none --entitlements "$ENT" "$APP_PATH"
+          echo "=== Entitlements now in the build ==="
+          codesign -d --entitlements - --xml "$APP_PATH" 2>/dev/null | plutil -p - || true
+          for appex in "$APP_PATH"/PlugIns/*.appex; do
+            codesign -d --entitlements - --xml "$appex" 2>/dev/null | plutil -p - || true
+          done
+
           # What AltStore's source needs to match this IPA exactly.
           INFO="$APP_PATH/Info.plist"
           plutil -convert json -o /tmp/info.json "$INFO"

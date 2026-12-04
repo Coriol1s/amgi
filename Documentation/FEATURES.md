@@ -68,6 +68,7 @@ The Stats tab has four sections: **Overview** (days left, syllabus %, streak, pr
 ## Beyond the phone
 
 - **Home-screen widgets** — small, medium, and large families driven by a precomputed forecast timeline, configurable per deck through AppIntents, with no background refresh required.
+- **Vitals widgets** — Today's Tasks (tick tasks off from the Home Screen), Today Timeline (the calendar's day in subject colours), Subject Rings (Fitness-style video, QBank and flashcard rings for a chosen subject, styled in Settings › Subject Rings Widget), Plan Progress, Today's Goals, Up Next and Exam Countdown — each in small, medium and large.
 - **Apple Watch app** — deck list, card review with audio playback, stats, and sync, with the Anki engine running on-device.
 - **Shortcuts and Siri** — study a deck, sync the collection, or ask how many cards are due, from Shortcuts, Spotlight, or by voice.
 

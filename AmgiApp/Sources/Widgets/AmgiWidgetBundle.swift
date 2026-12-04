@@ -13,8 +13,12 @@ import WidgetFeature
 struct AmgiWidgetBundle: WidgetBundle {
     var body: some Widget {
         AmgiWidget()
-        PlanCountdownWidget()
-        PlanUpNextWidget()
+        PlanTasksWidget()
+        PlanTimelineWidget()
+        PlanSubjectRingsWidget()
+        PlanProgressWidget()
         PlanTodayWidget()
+        PlanUpNextWidget()
+        PlanCountdownWidget()
     }
 }

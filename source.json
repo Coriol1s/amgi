@@ -18,12 +18,21 @@
       "category": "education",
       "versions": [
         {
-          "version": "0.3.30",
+          "version": "0.3.32",
+          "buildVersion": "32",
+          "date": "2026-12-04T14:07:02Z",
+          "localizedDescription": "CI: ad-hoc sign the app and widget with the app-group entitlement\n\nBuilt with CODE_SIGNING_ALLOWED=NO, the binaries carried no entitlements,\nso AltStore signed the app and widget without an app group and the\nwidgets could never read what the app wrote. Sign ad hoc with only the\napp group (the hardened-process keys can't go to a free Apple ID).",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-32/Vitals.ipa",
+          "size": 15845918,
+          "minOSVersion": "18.0"
+        },
+        {
+          "version": "0.3.0",
           "buildVersion": "30",
           "date": "2026-12-04T13:32:01Z",
           "localizedDescription": "Widgets: find the app group AltStore actually signed with\n\nAltStore and SideStore re-sign the app group as group.com.amgiapp.<TEAMID>,\nso the hard-coded group.com.amgiapp had no container on sideloaded\ninstalls: the app could not write the widget snapshots and every widget\nshowed its empty state. Resolve the group at launch (base name first,\nthen AltStore's ALTAppGroups list, then base + signing team read from the\nkeychain), and copy settings saved under the base name across once.",
-          "downloadURL": "https://raw.githubusercontent.com/Coriol1s/amgi/altstore/builds/Vitals-0.3.30.ipa",
-          "size": 15609433,
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-30/Vitals.ipa",
+          "size": 15614330,
           "minOSVersion": "18.0"
         },
         {

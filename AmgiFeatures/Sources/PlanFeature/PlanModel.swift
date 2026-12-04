@@ -143,14 +143,14 @@ final class PlanModel {
             state.syllabus = syllabus
         }
         saveCache()
-        PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks)
+        PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks, tags: subjectTags)
         await PlanNotifications.reschedule(state: state, tasks: tasks, cardsDue: cards.total)
     }
 
     /// Re-run after any change: widgets and notifications follow the plan.
     func afterChange() {
         saveCache()
-        PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks)
+        PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks, tags: subjectTags)
         let state = self.state, tasks = self.tasks, due = cards.total
         Task { await PlanNotifications.reschedule(state: state, tasks: tasks, cardsDue: due) }
     }
@@ -312,7 +312,7 @@ final class PlanModel {
         } catch {
             errorMessage = "Couldn't save the syllabus."
         }
-        PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total)
+        PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks, tags: subjectTags)
     }
 
     // MARK: Planner
@@ -453,6 +453,7 @@ extension PlanModel {
             Log.plan.error("Saving subject tags failed: \(error)")
             errorMessage = "Couldn't save the tag colours."
         }
+        afterChange()
     }
 
     /// Whether a chapter has flashcards: nil until its counts are loaded.

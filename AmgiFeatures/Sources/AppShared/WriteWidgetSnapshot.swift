@@ -145,6 +145,9 @@ public func writeWidgetSnapshot() async {
     } catch {
         Log.widget.error("Failed: \(error)")
     }
+
+    // The Vitals widgets: tasks, timeline, subject rings, plan progress.
+    await PlanRepository.refreshWidgets()
 }
 
 /// Due counts for the write day plus the next `horizon` Anki-days, assuming

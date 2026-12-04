@@ -157,8 +157,20 @@ public enum PlanRepository {
     // MARK: - Widgets
 
     /// Writes the Plan widget snapshot and reloads widget timelines.
-    public static func writeWidgetSnapshot(_ state: PlanState, cardsDue: Int? = nil, tasks: PlanTaskList? = nil) {
+    ///
+    /// Callers that don't have the task list, subject tags or card counts to
+    /// hand leave them nil; the previous snapshot's values carry over, with
+    /// done states and chapter counts brought up to date from `state`.
+    public static func writeWidgetSnapshot(
+        _ state: PlanState,
+        cardsDue: Int? = nil,
+        tasks: PlanTaskList? = nil,
+        tags: SubjectTagList? = nil,
+        cards: [String: PlanWidgetCards]? = nil
+    ) {
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return }
+        let now = Date()
+        let previous = PlanWidgetSnapshotStore.read()
         let tally = PlanMath.tally(state.syllabus.allChapters, progress: state.progress)
         let today = PlanMath.today(state.progress)
         let due = cardsDue ?? WidgetSnapshotStore.read(deckId: 0)?.totalDue ?? 0
@@ -172,7 +184,29 @@ public enum PlanRepository {
                 }
             }
         }
-        let todayTasks = tasks.map { PlanSchedule.tasks(on: Date(), in: $0, progress: state.progress) }
+
+        // Tasks: rebuild from the list when given, else refresh the old ones.
+        let widgetTasks: [PlanWidgetTask]?
+        if let tasks {
+            widgetTasks = PlanWidgetBuilder.tasks(tasks, state: state, tags: tags ?? SubjectTagList(), now: now)
+        } else {
+            widgetTasks = previous?.tasks?.map { task in
+                var t = task
+                if let chapterID = t.chapterID, let kind = t.kind {
+                    t.done = state.progress[chapterID].isDone(kind)
+                }
+                return t
+            }
+        }
+        let todayTasks = widgetTasks?.forDay(now)
+
+        // Subjects: chapter counts from `state`; colours and card counts from
+        // the arguments, else from the last snapshot.
+        let previousSubjects = previous?.subjects ?? []
+        let previousColors = Dictionary(previousSubjects.compactMap { s in s.colorHex.map { (s.id, $0) } }, uniquingKeysWith: { a, _ in a })
+        let previousCards = Dictionary(previousSubjects.compactMap { s in s.cards.map { (s.id, $0) } }, uniquingKeysWith: { a, _ in a })
+        let subjects = PlanWidgetBuilder.subjects(state, tags: tags, cards: cards ?? previousCards, previousColors: previousColors)
+
         let snapshot = PlanWidgetSnapshot(
             examName: state.settings.examName,
             examDate: state.settings.examDate,
@@ -185,8 +219,11 @@ public enum PlanRepository {
             qbankGoal: state.settings.dailyQBankGoal,
             cardsDue: due,
             upcoming: upcoming,
-            tasksDone: todayTasks?.filter { $0.isDone(in: state.progress) }.count,
-            tasksTotal: todayTasks?.count
+            tasksDone: todayTasks?.filter(\.done).count,
+            tasksTotal: todayTasks?.count,
+            tasks: widgetTasks,
+            subjects: subjects,
+            pace: PlanWidgetBuilder.pace(state, now: now)
         )
         do {
             try PlanWidgetSnapshotStore.write(snapshot)
@@ -194,6 +231,39 @@ public enum PlanRepository {
         } catch {
             log.error("Plan widget snapshot not written: \(error)")
         }
+    }
+
+    /// Flashcard counts for every tag-backed subject. Subjects without cards
+    /// are left out, so the widget draws no flashcard ring for them.
+    public static func widgetCardCounts(_ syllabus: PlanSyllabus) async -> [String: PlanWidgetCards] {
+        @Dependency(\.planDataClient) var client
+        var result: [String: PlanWidgetCards] = [:]
+        for subject in syllabus.subjects {
+            guard let query = subject.cardQuery else { continue }
+            do {
+                let total = try await client.countCards(query)
+                guard total > 0 else { continue }
+                let seen = try await client.countCards("\(query) -is:new")
+                let review = try await client.countCards("\(query) is:review")
+                result[subject.id] = PlanWidgetCards(total: total, seen: seen, review: review)
+            } catch {
+                log.error("Widget card counts failed for \(subject.name): \(error)")
+            }
+        }
+        return result
+    }
+
+    /// Reloads everything the Vitals widgets show — plan, tasks, subject
+    /// colours and flashcard counts — and writes the snapshot. Called when
+    /// the app comes forward and after reviews and syncs.
+    public static func refreshWidgets() async {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return }
+        await applyPendingMarks()
+        guard let state = try? await load() else { return }
+        let tasks = try? await PlanTaskRepository.load()
+        let tags = await loadSubjectTags()
+        let cards = await widgetCardCounts(state.syllabus)
+        writeWidgetSnapshot(state, tasks: tasks, tags: tags, cards: cards)
     }
 
     /// Days with card reviews in the last week, from the deck widget snapshot.
@@ -224,8 +294,9 @@ public enum PlanRepository {
     /// Returns true when there were any.
     @discardableResult
     public static func applyPendingMarks() async -> Bool {
+        let taskTicks = await applyPendingTaskTicks()
         let marks = PlanPendingMarks.load()
-        guard !marks.isEmpty else { return false }
+        guard !marks.isEmpty else { return taskTicks }
         PlanPendingMarks.clear()
         do {
             try await updateProgress { progress in
@@ -241,6 +312,21 @@ public enum PlanRepository {
             log.error("Pending widget marks not saved: \(error)")
             return false
         }
+    }
+
+    /// Saves custom tasks ticked from the Tasks widget.
+    private static func applyPendingTaskTicks() async -> Bool {
+        let ticks = PlanPendingTasks.load()
+        guard !ticks.isEmpty else { return false }
+        PlanPendingTasks.clear()
+        for tick in ticks {
+            do {
+                _ = try await PlanTaskRepository.setCustomDone(id: tick.taskID, done: true)
+            } catch {
+                log.error("Widget task tick not saved: \(error)")
+            }
+        }
+        return true
     }
 
     /// Marks a specific chapter item, from a widget or notification link.

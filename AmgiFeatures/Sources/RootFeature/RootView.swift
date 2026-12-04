@@ -82,7 +82,7 @@ public struct RootView: View {
             }
             .onOpenURL { url in
                 if url.scheme == PlanLink.scheme, url.host == PlanLink.host {
-                    selectedTab = .plan
+                    selectedTab = url.path == "/calendar" ? .calendar : .plan
                     if let mark = PlanLink.parseMark(url) {
                         Task {
                             try? await PlanRepository.mark(chapterID: mark.chapterID, kind: mark.kind)

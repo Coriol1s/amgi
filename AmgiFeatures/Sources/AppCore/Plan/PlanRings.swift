@@ -1,0 +1,273 @@
+//
+//  PlanRings.swift
+//  AppCore
+//
+//  Fitness-style concentric rings for a subject's video, QBank and
+//  flashcard progress, and the settings that style them. Shared by the
+//  Subject Rings widget and the ring settings screen's preview.
+//
+
+import Foundation
+public import SwiftUI
+
+public struct PlanRingSettings: Codable, Sendable, Equatable {
+    public enum Ring: String, Codable, Sendable, CaseIterable, Identifiable {
+        case video, qbank, flashcards
+
+        public var id: String { rawValue }
+
+        public var title: String {
+            switch self {
+            case .video: "Video"
+            case .qbank: "QBank"
+            case .flashcards: "Flashcards"
+            }
+        }
+
+        public var symbol: String {
+            switch self {
+            case .video: "play.rectangle"
+            case .qbank: "list.bullet.clipboard"
+            case .flashcards: "rectangle.stack"
+            }
+        }
+    }
+
+    public enum CardMeasure: String, Codable, Sendable, CaseIterable, Identifiable {
+        /// Cards studied at least once.
+        case seen
+        /// Cards graduated to review.
+        case review
+
+        public var id: String { rawValue }
+
+        public var title: String {
+            switch self {
+            case .seen: "Cards seen"
+            case .review: "Cards in review"
+            }
+        }
+    }
+
+    public enum Thickness: String, Codable, Sendable, CaseIterable, Identifiable {
+        case thin, regular, thick
+
+        public var id: String { rawValue }
+        public var title: String { rawValue.capitalized }
+
+        /// Each ring's line width, as a fraction of the rings' diameter.
+        public var ratio: Double {
+            switch self {
+            case .thin: 0.075
+            case .regular: 0.1
+            case .thick: 0.125
+            }
+        }
+    }
+
+    /// Outside to inside.
+    public var order: [Ring]
+    public var hidden: Set<Ring>
+    public var videoColor: String
+    public var qbankColor: String
+    public var flashcardColor: String
+    public var thickness: Thickness
+    public var cardMeasure: CardMeasure
+    /// Overall percentage under the subject name in the middle.
+    public var showPercent: Bool
+
+    public static let defaultVideoColor = "#FA114F"
+    public static let defaultQBankColor = "#A6FF00"
+    public static let defaultFlashcardColor = "#00E5FF"
+
+    public init(
+        order: [Ring] = Ring.allCases,
+        hidden: Set<Ring> = [],
+        videoColor: String = PlanRingSettings.defaultVideoColor,
+        qbankColor: String = PlanRingSettings.defaultQBankColor,
+        flashcardColor: String = PlanRingSettings.defaultFlashcardColor,
+        thickness: Thickness = .regular,
+        cardMeasure: CardMeasure = .seen,
+        showPercent: Bool = false
+    ) {
+        self.order = order
+        self.hidden = hidden
+        self.videoColor = videoColor
+        self.qbankColor = qbankColor
+        self.flashcardColor = flashcardColor
+        self.thickness = thickness
+        self.cardMeasure = cardMeasure
+        self.showPercent = showPercent
+    }
+
+    // Tolerates settings saved by older versions.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = PlanRingSettings()
+        let order = try c.decodeIfPresent([Ring].self, forKey: .order) ?? d.order
+        // Keep every ring exactly once, whatever was stored.
+        var seen = Set<Ring>()
+        self.order = (order + Ring.allCases).filter { seen.insert($0).inserted }
+        hidden = try c.decodeIfPresent(Set<Ring>.self, forKey: .hidden) ?? d.hidden
+        videoColor = try c.decodeIfPresent(String.self, forKey: .videoColor) ?? d.videoColor
+        qbankColor = try c.decodeIfPresent(String.self, forKey: .qbankColor) ?? d.qbankColor
+        flashcardColor = try c.decodeIfPresent(String.self, forKey: .flashcardColor) ?? d.flashcardColor
+        thickness = try c.decodeIfPresent(Thickness.self, forKey: .thickness) ?? d.thickness
+        cardMeasure = try c.decodeIfPresent(CardMeasure.self, forKey: .cardMeasure) ?? d.cardMeasure
+        showPercent = try c.decodeIfPresent(Bool.self, forKey: .showPercent) ?? d.showPercent
+    }
+
+    public func colorHex(for ring: Ring) -> String {
+        switch ring {
+        case .video: videoColor
+        case .qbank: qbankColor
+        case .flashcards: flashcardColor
+        }
+    }
+
+    public mutating func setColorHex(_ hex: String, for ring: Ring) {
+        switch ring {
+        case .video: videoColor = hex
+        case .qbank: qbankColor = hex
+        case .flashcards: flashcardColor = hex
+        }
+    }
+
+    /// Rings to draw for `subject`, outside to inside. No flashcard ring for
+    /// a subject without cards; it appears once the subject has some.
+    public func rings(for subject: PlanWidgetSubject) -> [PlanRingValue] {
+        order.compactMap { ring in
+            guard !hidden.contains(ring) else { return nil }
+            let fraction: Double
+            switch ring {
+            case .video: fraction = subject.videoFraction
+            case .qbank: fraction = subject.qbankFraction
+            case .flashcards:
+                guard subject.hasCards else { return nil }
+                fraction = subject.cardFraction(cardMeasure)
+            }
+            return PlanRingValue(ring: ring, fraction: fraction, colorHex: colorHex(for: ring))
+        }
+    }
+
+    // MARK: Storage (device-local, shared with the widget)
+
+    private static let key = "vitals.widget.rings"
+
+    public static func load() -> PlanRingSettings {
+        guard let data = AppGroup.defaults.data(forKey: key),
+              let value = try? JSONDecoder().decode(PlanRingSettings.self, from: data)
+        else { return PlanRingSettings() }
+        return value
+    }
+
+    public func save() {
+        if let data = try? JSONEncoder().encode(self) {
+            AppGroup.defaults.set(data, forKey: Self.key)
+        }
+    }
+}
+
+public struct PlanRingValue: Sendable, Equatable, Identifiable {
+    public var ring: PlanRingSettings.Ring
+    public var fraction: Double
+    public var colorHex: String
+
+    public var id: PlanRingSettings.Ring { ring }
+
+    public init(ring: PlanRingSettings.Ring, fraction: Double, colorHex: String) {
+        self.ring = ring
+        self.fraction = fraction
+        self.colorHex = colorHex
+    }
+}
+
+// MARK: - Drawing
+
+public extension Color {
+    /// `#RRGGBB`; nil for anything else.
+    init?(planHex hex: String) {
+        var s = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("#") { s.removeFirst() }
+        guard s.count == 6, let value = UInt32(s, radix: 16) else { return nil }
+        self.init(
+            red: Double((value >> 16) & 0xFF) / 255,
+            green: Double((value >> 8) & 0xFF) / 255,
+            blue: Double(value & 0xFF) / 255
+        )
+    }
+}
+
+/// Concentric rings in the style of Apple Fitness: a dim track under each
+/// ring, round caps, outermost ring first. Fills to the square it is given.
+public struct PlanRingsView<Center: View>: View {
+    var rings: [PlanRingValue]
+    var thickness: PlanRingSettings.Thickness
+    var center: Center
+
+    public init(rings: [PlanRingValue], thickness: PlanRingSettings.Thickness, @ViewBuilder center: () -> Center) {
+        self.rings = rings
+        self.thickness = thickness
+        self.center = center()
+    }
+
+    public var body: some View {
+        GeometryReader { geo in
+            let size = min(geo.size.width, geo.size.height)
+            let line = size * thickness.ratio
+            let gap = line * 0.12
+            ZStack {
+                ForEach(Array(rings.enumerated()), id: \.element.id) { index, value in
+                    let inset = CGFloat(index) * (line + gap)
+                    ring(value, line: line)
+                        .padding(inset + line / 2)
+                }
+                let innerInset = CGFloat(rings.count) * (line + gap)
+                center
+                    .frame(width: max(0, size - innerInset * 2) * 0.82)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .frame(width: size, height: size)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .aspectRatio(1, contentMode: .fit)
+    }
+
+    private func ring(_ value: PlanRingValue, line: CGFloat) -> some View {
+        let color = Color(planHex: value.colorHex) ?? .accentColor
+        let fraction = max(0, min(1, value.fraction))
+        return ZStack {
+            Circle()
+                .stroke(color.opacity(0.22), lineWidth: line)
+            Circle()
+                .trim(from: 0, to: fraction)
+                .stroke(
+                    AngularGradient(
+                        colors: [color.opacity(0.75), color],
+                        center: .center,
+                        startAngle: .degrees(0),
+                        endAngle: .degrees(360 * max(fraction, 0.01))
+                    ),
+                    style: StrokeStyle(lineWidth: line, lineCap: .round)
+                )
+                .rotationEffect(.degrees(-90))
+                .shadow(color: fraction >= 1 ? color.opacity(0.6) : .clear, radius: line * 0.35)
+                // A zero ring still shows its start cap, as Fitness does.
+                .opacity(fraction > 0 ? 1 : 0)
+            if fraction == 0 {
+                Circle()
+                    .trim(from: 0, to: 0.0001)
+                    .stroke(color, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel("\(value.ring.title) \(Int((fraction * 100).rounded())) percent")
+    }
+}
+
+public extension PlanRingsView where Center == EmptyView {
+    init(rings: [PlanRingValue], thickness: PlanRingSettings.Thickness) {
+        self.init(rings: rings, thickness: thickness) { EmptyView() }
+    }
+}

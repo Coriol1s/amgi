@@ -25,6 +25,12 @@ public struct PlanWidgetSnapshot: Codable, Sendable, Equatable {
     /// Planner tasks for today: done and total.
     public var tasksDone: Int?
     public var tasksTotal: Int?
+    /// Today's tasks (overdue ones included) and tomorrow's, for the Tasks
+    /// and Timeline widgets. Filter with `forDay(_:)`.
+    public var tasks: [PlanWidgetTask]?
+    /// Per-subject progress, for the Subject Rings and Plan Progress widgets.
+    public var subjects: [PlanWidgetSubject]?
+    public var pace: PlanWidgetPace?
 
     public init(
         examName: String,
@@ -40,7 +46,10 @@ public struct PlanWidgetSnapshot: Codable, Sendable, Equatable {
         snapshotDate: Date = Date(),
         upcoming: [PlanNextItem]? = nil,
         tasksDone: Int? = nil,
-        tasksTotal: Int? = nil
+        tasksTotal: Int? = nil,
+        tasks: [PlanWidgetTask]? = nil,
+        subjects: [PlanWidgetSubject]? = nil,
+        pace: PlanWidgetPace? = nil
     ) {
         self.examName = examName
         self.examDate = examDate
@@ -56,6 +65,9 @@ public struct PlanWidgetSnapshot: Codable, Sendable, Equatable {
         self.upcoming = upcoming
         self.tasksDone = tasksDone
         self.tasksTotal = tasksTotal
+        self.tasks = tasks
+        self.subjects = subjects
+        self.pace = pace
     }
 
     /// Today's goals met, as a fraction (videos + QBanks).
@@ -81,7 +93,19 @@ public struct PlanWidgetSnapshot: Codable, Sendable, Equatable {
         qbanksToday: 0,
         videoGoal: 2,
         qbankGoal: 1,
-        cardsDue: 143
+        cardsDue: 143,
+        tasks: [
+            PlanWidgetTask(id: "p1", title: "Heart failure — Video", day: Calendar.current.startOfDay(for: Date()), startMinutes: 9 * 60, endMinutes: 10 * 60 + 30, colorHex: "#EF5350", subjectName: "Medicine", done: true, chapterID: nil, kind: .video, priority: 4),
+            PlanWidgetTask(id: "p2", title: "Fractures — QBank", day: Calendar.current.startOfDay(for: Date()), startMinutes: 11 * 60, endMinutes: 12 * 60, colorHex: "#A1887F", subjectName: "Orthopaedics", done: false, chapterID: nil, kind: .qbank, priority: 4),
+            PlanWidgetTask(id: "p3", title: "Revise Anki", day: Calendar.current.startOfDay(for: Date()), startMinutes: 16 * 60, endMinutes: 17 * 60, colorHex: "#64B5F6", subjectName: "Microbiology", done: false, chapterID: nil, kind: .flashcards, priority: 4),
+            PlanWidgetTask(id: "p4", title: "Clinic notes", day: Calendar.current.startOfDay(for: Date()), startMinutes: nil, endMinutes: nil, colorHex: nil, subjectName: nil, done: false, chapterID: nil, kind: nil, priority: 4),
+        ],
+        subjects: [
+            PlanWidgetSubject(id: "Medicine", name: "Medicine", colorHex: "#EF5350", chapters: 60, videosDone: 38, qbanksDone: 25, cards: PlanWidgetCards(total: 2400, seen: 1300, review: 900)),
+            PlanWidgetSubject(id: "Surgery", name: "Surgery", colorHex: "#FF8A65", chapters: 45, videosDone: 12, qbanksDone: 6, cards: nil),
+            PlanWidgetSubject(id: "Orthopaedics", name: "Orthopaedics", colorHex: "#A1887F", chapters: 20, videosDone: 15, qbanksDone: 12, cards: PlanWidgetCards(total: 600, seen: 480, review: 300)),
+        ],
+        pace: PlanWidgetPace(status: .onTrack, targetDate: nil, neededPerDay: 2.1, recentPerDay: 2.4)
     )
 }
 
@@ -125,6 +149,9 @@ public enum PlanLink {
     }
 
     public static var open: URL? { URL(string: "\(scheme)://\(host)") }
+
+    /// Opens the Calendar tab.
+    public static var calendar: URL? { URL(string: "\(scheme)://\(host)/calendar") }
 
     /// Parses a mark link; nil for anything else.
     public static func parseMark(_ url: URL) -> (chapterID: String, kind: PlanItemKind)? {

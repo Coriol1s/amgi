@@ -332,4 +332,31 @@ import Testing
         let stepWithCards = PlanMath.nextStepAfterFinishing(chapterID: "c1", in: stateAfterZeroCard) { $0.id == "c1" }
         #expect(stepWithCards?.remainingKinds == [.qbank, .flashcards])
     }
+
+    @Test func nextPerSystem_supportsWholeSubjectRowsAlongsideSystems() {
+        let medGI = PlanSystem(id: "sys-gi", name: "GI", chapters: [
+            PlanChapter(id: "c1", name: "01 Diarrhea", tag: nil),
+        ])
+        let medCardio = PlanSystem(id: "sys-cardio", name: "Cardiology", chapters: [
+            PlanChapter(id: "c2", name: "01 Valve", tag: nil),
+        ])
+        let medPulmo = PlanSystem(id: "sys-pulmo", name: "Pulmonology", chapters: [
+            PlanChapter(id: "c3", name: "01 Asthma", tag: nil),
+        ])
+        let med = PlanSubject(id: "sub-med", name: "Medicine", source: .manual, systems: [medGI, medCardio, medPulmo])
+        let syllabus = PlanSyllabus(subjects: [med])
+
+        var progress = PlanProgress()
+        progress["c1"].set(.video, done: true, at: now)
+        progress["c1"].set(.qbank, done: true, at: now) // GI c1 complete -> subject should pick Cardio c2
+
+        let settings = PlanSettings(
+            trackedSubjectIDs: ["sub-med"],
+            trackedSystemIDs: ["sys-pulmo"]
+        )
+        let items = PlanMath.nextPerSystem(in: PlanState(settings: settings, syllabus: syllabus, progress: progress)) { _ in false }
+        #expect(items.count == 2)
+        #expect(items.contains { $0.isSubjectLevel && $0.subjectID == "sub-med" && $0.chapterID == "c2" && $0.id == "subject::sub-med" })
+        #expect(items.contains { !$0.isSubjectLevel && $0.systemID == "sys-pulmo" && $0.chapterID == "c3" && $0.id == "sys-pulmo" })
+    }
 }

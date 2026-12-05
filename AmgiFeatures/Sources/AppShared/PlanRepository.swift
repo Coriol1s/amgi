@@ -53,7 +53,8 @@ public enum PlanRepository {
         let settings = try await read(PlanSettings.self, key: PlanKeys.settings) ?? PlanSettings()
         let syllabus = try await read(PlanSyllabus.self, key: PlanKeys.syllabus) ?? PlanSyllabus()
         let progress = try await read(PlanProgress.self, key: PlanKeys.progress(round: settings.currentRound)) ?? PlanProgress()
-        return PlanState(settings: settings, syllabus: syllabus, progress: progress)
+        let videoDurations = try await read([String: Int].self, key: PlanKeys.videoDurations) ?? [:]
+        return PlanState(settings: settings, syllabus: syllabus, progress: progress, videoDurations: videoDurations)
     }
 
     public static func currentRound() async throws -> Int {
@@ -69,6 +70,10 @@ public enum PlanRepository {
 
     public static func saveSettings(_ settings: PlanSettings) async throws {
         try await write(settings, key: PlanKeys.settings)
+    }
+
+    public static func saveVideoDurations(_ durations: [String: Int]) async throws {
+        try await write(durations, key: PlanKeys.videoDurations)
     }
 
     /// Loads synced reminder settings, mirroring them into local defaults so

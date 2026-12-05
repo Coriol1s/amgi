@@ -623,11 +623,13 @@ package final class FocusModel {
     }
 
     /// Starts a chapter task directly from the Plan tab's Up Next card.
-    package func startImmediateChapter(chapterID: String, kind: PlanItemKind, durationMinutes: Int = PlanTask.defaultDuration) async {
+    package func startImmediateChapter(chapterID: String, kind: PlanItemKind, durationMinutes: Int? = nil) async {
+        await plan.ensureStateLoaded()
+        let resolvedDuration = durationMinutes ?? plan.defaultDurationMinutes(for: chapterID, kind: kind)
         await startChapterItem(
             chapterID: chapterID,
             kind: kind,
-            durationMinutes: durationMinutes,
+            durationMinutes: resolvedDuration,
             showStartPrompt: true,
             openSheet: false
         )

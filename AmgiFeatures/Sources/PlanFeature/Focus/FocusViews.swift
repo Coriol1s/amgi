@@ -1090,6 +1090,7 @@ package enum FocusMarrow {
 /// The running timer above the tab bar, on every tab.
 struct FocusMiniBar: View {
     @State private var focus = FocusModel.shared
+    @State private var audio = FocusAudioPlayer.shared
     @Environment(\.palette) private var palette
 
     var body: some View {
@@ -1164,6 +1165,41 @@ struct FocusMiniBar: View {
             .padding(.horizontal, AmgiSpacing.md)
             .padding(.bottom, AmgiSpacing.sm)
             .transition(AmgiMotion.slide(from: .bottom))
+        } else if audio.isPlaying {
+            HStack(spacing: AmgiSpacing.md) {
+                Image(systemName: "waveform")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(FocusStyle.breakTeal)
+                    .frame(width: 44, height: 44)
+                    .background(Circle().fill(FocusStyle.breakTeal.opacity(0.22)))
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Brown Noise")
+                        .amgiFont(.captionBold)
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                    Text(audio.tone.title)
+                        .amgiFont(.micro)
+                        .foregroundStyle(palette.textSecondary)
+                }
+
+                Spacer(minLength: 0)
+
+                FocusSoundButton(tint: FocusStyle.breakTeal, darkSurface: false)
+
+                roundButton("stop.fill", label: "Stop brown noise") {
+                    audio.stop()
+                }
+            }
+            .padding(.vertical, AmgiSpacing.sm)
+            .padding(.horizontal, AmgiSpacing.sm)
+            .amgiMaterial(.regular, in: Capsule(), interactive: true)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Brown noise playing: \(audio.tone.title)")
+            .padding(.horizontal, AmgiSpacing.md)
+            .padding(.bottom, AmgiSpacing.sm)
+            .transition(AmgiMotion.slide(from: .bottom))
         }
     }
 
@@ -1195,9 +1231,42 @@ package extension View {
 // MARK: - Prompts
 
 private struct FocusFlows: ViewModifier {
+    private enum AlertKind {
+        case start(FocusStartPrompt)
+        case switchTask(PlanTask)
+        case message(String)
+    }
+
     let onStudyDeck: (DeckID) -> Void
 
     @State private var focus = FocusModel.shared
+
+    private var activeAlert: AlertKind? {
+        if let message = focus.message { return .message(message) }
+        if let switchTarget = focus.switchTarget { return .switchTask(switchTarget) }
+        if let startPrompt = focus.startPrompt { return .start(startPrompt) }
+        return nil
+    }
+
+    private func alertTitle(for kind: AlertKind?) -> String {
+        switch kind {
+        case .start(.flashcards): "Open flashcards?"
+        case .start(.marrow): "Open Marrow?"
+        case .switchTask: "Finish \(focus.active?.title ?? "the running timer")?"
+        case .message(let text): text
+        case .none: ""
+        }
+    }
+
+    private func clearAlert() {
+        if focus.message != nil {
+            focus.message = nil
+        } else if focus.switchTarget != nil {
+            focus.switchTarget = nil
+        } else if focus.startPrompt != nil {
+            focus.startPrompt = nil
+        }
+    }
 
     func body(content: Content) -> some View {
         content
@@ -1209,56 +1278,63 @@ private struct FocusFlows: ViewModifier {
             .sheet(isPresented: $focus.showSheet, onDismiss: { focus.sheetDidDismiss() }) {
                 FocusSheetView(onStudyDeck: onStudyDeck)
             }
-            .sheet(item: $focus.qbankTarget) { target in
-                NavigationStack {
-                    LogQBankView(model: PlanModel.shared, chapterID: target.chapterID) {
-                        Task { await focus.qbankSheetDidSave(chapterID: target.chapterID) }
-                    }
-                }
-            }
-            .alert(
-                startTitle,
-                isPresented: Binding(get: { focus.startPrompt != nil }, set: { if !$0 { focus.startPrompt = nil } }),
-                presenting: focus.startPrompt
-            ) { prompt in
-                switch prompt {
-                case .marrow:
-                    Button("Open Marrow") {
-                        if focus.active?.kind == .video {
-                            FocusAudioPlayer.shared.pauseForVideo()
-                        }
-                        FocusMarrow.open()
-                    }
-                case .flashcards:
-                    Button("Open Flashcards") {
-                        Task {
-                            if let deck = await focus.flashcardDeck() { onStudyDeck(deck) }
+            .background {
+                Color.clear
+                    .sheet(item: $focus.qbankTarget) { target in
+                        NavigationStack {
+                            LogQBankView(model: PlanModel.shared, chapterID: target.chapterID) {
+                                Task { await focus.qbankSheetDidSave(chapterID: target.chapterID) }
+                            }
                         }
                     }
-                }
-                Button("Not Now", role: .cancel) {}
-            } message: { prompt in
-                switch prompt {
-                case .marrow(let title):
-                    Text("The timer for \(title) is running. Open Marrow to watch or practise?")
-                case .flashcards(let title):
-                    Text("The timer for \(title) is running. Open its flashcards?")
-                }
             }
-            .alert(
-                "Finish \(focus.active?.title ?? "the running timer")?",
-                isPresented: Binding(get: { focus.switchTarget != nil }, set: { if !$0 { focus.switchTarget = nil } })
-            ) {
-                Button("Finish & Start") { Task { await focus.confirmSwitch() } }
-                Button("Cancel", role: .cancel) { focus.switchTarget = nil }
-            } message: {
-                Text("One timer runs at a time. Log the running one and start \(focus.switchTarget?.title ?? "this task")?")
-            }
-            .alert(
-                focus.message ?? "",
-                isPresented: Binding(get: { focus.message != nil }, set: { if !$0 { focus.message = nil } })
-            ) {
-                Button("OK", role: .cancel) { focus.message = nil }
+            .background {
+                Color.clear
+                    .alert(
+                        alertTitle(for: activeAlert),
+                        isPresented: Binding(get: { activeAlert != nil }, set: { if !$0 { clearAlert() } }),
+                        presenting: activeAlert
+                    ) { alert in
+                        switch alert {
+                        case .start(.marrow):
+                            Button("Open Marrow") {
+                                if focus.active?.kind == .video {
+                                    FocusAudioPlayer.shared.pauseForVideo()
+                                }
+                                focus.startPrompt = nil
+                                FocusMarrow.open()
+                            }
+                            Button("Not Now", role: .cancel) {
+                                focus.startPrompt = nil
+                            }
+                        case .start(.flashcards):
+                            Button("Open Flashcards") {
+                                focus.startPrompt = nil
+                                Task {
+                                    if let deck = await focus.flashcardDeck() { onStudyDeck(deck) }
+                                }
+                            }
+                            Button("Not Now", role: .cancel) {
+                                focus.startPrompt = nil
+                            }
+                        case .switchTask:
+                            Button("Finish & Start") { Task { await focus.confirmSwitch() } }
+                            Button("Cancel", role: .cancel) { focus.switchTarget = nil }
+                        case .message:
+                            Button("OK", role: .cancel) { focus.message = nil }
+                        }
+                    } message: { alert in
+                        switch alert {
+                        case .start(.marrow(let title)):
+                            Text("The timer for \(title) is running. Open Marrow to watch or practise?")
+                        case .start(.flashcards(let title)):
+                            Text("The timer for \(title) is running. Open its flashcards?")
+                        case .switchTask(let nextTask):
+                            Text("One timer runs at a time. Log the running one and start \(nextTask.title)?")
+                        case .message:
+                            EmptyView()
+                        }
+                    }
             }
             .modifier(FocusCompletionDialogs(focus: focus))
     }
@@ -1316,22 +1392,16 @@ private struct FocusCompletionDialogs: ViewModifier {
                     Text("Marks flashcards completed in your Plan.")
                 }
             }
-            .sheet(item: $focus.nextUpPrompt) { prompt in
-                NavigationStack {
-                    FocusNextUpSheet(prompt: prompt)
-                }
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+            .background {
+                Color.clear
+                    .sheet(item: $focus.nextUpPrompt) { prompt in
+                        NavigationStack {
+                            FocusNextUpSheet(prompt: prompt)
+                        }
+                        .presentationDetents([.medium, .large])
+                        .presentationDragIndicator(.visible)
+                    }
             }
-    }
-}
-
-private extension FocusFlows {
-    var startTitle: String {
-        switch focus.startPrompt {
-        case .flashcards: "Open flashcards?"
-        default: "Open Marrow?"
-        }
     }
 }
 
@@ -1381,13 +1451,24 @@ private struct FocusNextUpSheet: View {
         self.prompt = prompt
         if let first = prompt.remainingKinds.first {
             _choice = State(initialValue: .item(chapterID: prompt.chapterID, kind: first))
-            _minutes = State(initialValue: first == .flashcards ? 20 : 30)
+            _minutes = State(initialValue: Self.suggestedMinutes(forChapterID: prompt.chapterID, kind: first))
         } else if let nextID = prompt.nextChapterID {
             _choice = State(initialValue: .item(chapterID: nextID, kind: .video))
-            _minutes = State(initialValue: 30)
+            _minutes = State(initialValue: Self.suggestedMinutes(forChapterID: nextID, kind: .video))
         } else {
             _choice = State(initialValue: .breakTimer)
             _minutes = State(initialValue: 10)
+        }
+    }
+
+    private static func suggestedMinutes(forChapterID chapterID: String, kind: PlanItemKind) -> Int {
+        switch kind {
+        case .video:
+            PlanModel.shared.suggestedVideoMinutes(for: chapterID) ?? 30
+        case .qbank:
+            30
+        case .flashcards, .notes:
+            20
         }
     }
 
@@ -1441,26 +1522,28 @@ private struct FocusNextUpSheet: View {
                 .foregroundStyle(palette.textSecondary)
 
             ForEach(prompt.remainingKinds) { kind in
+                let rawHint = kind == .video ? PlanModel.shared.rawVideoMinutes(for: prompt.chapterID).map { " · \($0)m lecture" } ?? "" : ""
                 choiceRow(
                     title: "Start \(kind.title)",
-                    subtitle: "Continue this chapter",
+                    subtitle: "Continue this chapter\(rawHint)",
                     symbol: kind.symbol,
                     tint: tint(for: kind),
                     target: .item(chapterID: prompt.chapterID, kind: kind),
-                    defaultMinutes: kind == .flashcards ? 20 : 30
+                    defaultMinutes: Self.suggestedMinutes(forChapterID: prompt.chapterID, kind: kind)
                 )
             }
 
             if prompt.remainingKinds.isEmpty,
                let nextID = prompt.nextChapterID,
                let nextName = prompt.nextChapterName {
+                let rawHint = PlanModel.shared.rawVideoMinutes(for: nextID).map { " · \($0)m" } ?? ""
                 choiceRow(
                     title: "Start Next Chapter",
-                    subtitle: "Video · \(nextName)",
+                    subtitle: "Video · \(nextName)\(rawHint)",
                     symbol: "play.rectangle.fill",
                     tint: palette.accent,
                     target: .item(chapterID: nextID, kind: .video),
-                    defaultMinutes: 30
+                    defaultMinutes: Self.suggestedMinutes(forChapterID: nextID, kind: .video)
                 )
             }
 

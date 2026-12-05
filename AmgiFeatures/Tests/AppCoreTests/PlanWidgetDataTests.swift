@@ -187,8 +187,12 @@ struct PlanWidgetDataTests {
         #expect(decoded.dailyStudyMinutes == 360)
         #expect(decoded.studyStartMinutes == 8 * 60)
         #expect(decoded.studyEndMinutes == 24 * 60)
+        #expect(decoded.trackedSubjectIDs.isEmpty)
         #expect(decoded.trackedSystemIDs.isEmpty)
         #expect(decoded.hiddenSystemIDs.isEmpty)
+        #expect(decoded.videoPlaybackSpeed == 1.5)
+        #expect(decoded.videoNotesBufferPercent == 25)
+        #expect(decoded.videoRoundMinutes == 5)
 
         #expect(!PlanSettings.formatStudyMinute(1440).contains("next day"))
         #expect(PlanSettings.formatStudyMinute(1560).contains("next day"))

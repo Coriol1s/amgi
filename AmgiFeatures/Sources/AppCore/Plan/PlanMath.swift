@@ -102,7 +102,8 @@ public enum PlanMath {
         }
     }
 
-    /// The next step (Video, QBank, or Flashcards) inside a single system.
+    /// The next step (Video, QBank, or Flashcards) for either a single system
+    /// or a whole tracked subject (`isSubjectLevel == true`).
     public struct SystemNextItem: Sendable, Equatable, Identifiable {
         public var systemID: String
         public var subjectID: String
@@ -116,8 +117,9 @@ public enum PlanMath {
         public var flashcardsDone: Bool
         public var hasCards: Bool
         public var lastActivity: Date?
+        public var isSubjectLevel: Bool
 
-        public var id: String { systemID }
+        public var id: String { isSubjectLevel ? "subject::\(subjectID)" : systemID }
 
         public init(
             systemID: String,
@@ -131,7 +133,8 @@ public enum PlanMath {
             qbankDone: Bool,
             flashcardsDone: Bool,
             hasCards: Bool,
-            lastActivity: Date?
+            lastActivity: Date?,
+            isSubjectLevel: Bool = false
         ) {
             self.systemID = systemID
             self.subjectID = subjectID
@@ -145,6 +148,7 @@ public enum PlanMath {
             self.flashcardsDone = flashcardsDone
             self.hasCards = hasCards
             self.lastActivity = lastActivity
+            self.isSubjectLevel = isSubjectLevel
         }
     }
 
@@ -187,12 +191,16 @@ public enum PlanMath {
         return steps
     }
 
-    /// One upcoming task (Video, QBank, or Flashcards) per active or pinned
-    /// system, so multiple subjects/systems can be tracked independently.
+    /// One upcoming task (Video, QBank, or Flashcards) per active/pinned system
+    /// plus a dedicated row per whole-tracked subject in `trackedSubjectIDs`.
     public static func nextPerSystem(
         in state: PlanState,
         chapterHasCards: (PlanChapter) -> Bool = { $0.tag != nil }
     ) -> [SystemNextItem] {
+        let trackedSubjectOrder = Dictionary(
+            state.settings.trackedSubjectIDs.enumerated().map { ($1, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         let trackedOrder = Dictionary(
             state.settings.trackedSystemIDs.enumerated().map { ($1, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -209,6 +217,64 @@ public enum PlanMath {
         var syllabusOrder = 0
 
         for subject in state.syllabus.subjects {
+            if let subjectTrackedIdx = trackedSubjectOrder[subject.id] {
+                let subjectOrder = syllabusOrder
+                var subjectLastActivity: Date?
+                var bestInProgress: (system: PlanSystem, chapter: PlanChapter, progress: ChapterProgress, nextKind: PlanItemKind, hasCards: Bool, date: Date?)?
+                var firstUndone: (system: PlanSystem, chapter: PlanChapter, progress: ChapterProgress, nextKind: PlanItemKind, hasCards: Bool)?
+
+                for system in subject.systems {
+                    for chapter in system.chapters {
+                        let p = state.progress[chapter.id]
+                        let dates = [p.video, p.qbank, p.flashcards].compactMap { $0 }
+                        if let latest = dates.max(), subjectLastActivity.map({ latest > $0 }) ?? true {
+                            subjectLastActivity = latest
+                        }
+                        let hasCards = chapterHasCards(chapter)
+                        let steps = requiredSteps(for: chapter) { _ in hasCards }
+                        guard let nextKind = steps.first(where: { !p.isDone($0) }) else { continue }
+                        let anyDone = steps.contains { p.isDone($0) }
+
+                        if anyDone {
+                            let latest = dates.max()
+                            if let existing = bestInProgress {
+                                if let l = latest, existing.date.map({ l > $0 }) ?? true {
+                                    bestInProgress = (system, chapter, p, nextKind, hasCards, latest)
+                                }
+                            } else {
+                                bestInProgress = (system, chapter, p, nextKind, hasCards, latest)
+                            }
+                        } else if firstUndone == nil {
+                            firstUndone = (system, chapter, p, nextKind, hasCards)
+                        }
+                    }
+                }
+
+                if let chosen = bestInProgress.map({ ($0.system, $0.chapter, $0.progress, $0.nextKind, $0.hasCards) }) ?? firstUndone {
+                    candidates.append(
+                        Candidate(
+                            item: SystemNextItem(
+                                systemID: chosen.0.id,
+                                subjectID: subject.id,
+                                subjectName: subject.name,
+                                systemName: chosen.0.name,
+                                chapterID: chosen.1.id,
+                                chapterName: chosen.1.name,
+                                nextKind: chosen.3,
+                                videoDone: chosen.2.isDone(.video),
+                                qbankDone: chosen.2.isDone(.qbank),
+                                flashcardsDone: chosen.2.isDone(.flashcards),
+                                hasCards: chosen.4,
+                                lastActivity: subjectLastActivity,
+                                isSubjectLevel: true
+                            ),
+                            trackedIndex: subjectTrackedIdx,
+                            syllabusOrder: subjectOrder
+                        )
+                    )
+                }
+            }
+
             for system in subject.systems {
                 defer { syllabusOrder += 1 }
                 guard !hidden.contains(system.id) else { continue }
@@ -276,7 +342,8 @@ public enum PlanMath {
                             qbankDone: chosen.progress.isDone(.qbank),
                             flashcardsDone: chosen.progress.isDone(.flashcards),
                             hasCards: chosen.hasCards,
-                            lastActivity: systemLastActivity
+                            lastActivity: systemLastActivity,
+                            isSubjectLevel: false
                         ),
                         trackedIndex: trackedOrder[system.id],
                         syllabusOrder: syllabusOrder

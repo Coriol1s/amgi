@@ -19,6 +19,7 @@ struct SubjectView: View {
     @Environment(\.palette) private var palette
     @State private var expanded: Set<String> = []
     @State private var qbankChapter: String?
+    @State private var showImportDurations = false
 
     private var subject: PlanSubject? {
         model.state.syllabus.subjects.first { $0.id == subjectID }
@@ -45,6 +46,15 @@ struct SubjectView: View {
                 }
                 .listStyle(.insetGrouped)
                 .navigationTitle(subject.name)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            showImportDurations = true
+                        } label: {
+                            Label("Video Lengths", systemImage: "film.stack")
+                        }
+                    }
+                }
                 .task(id: subject.id) { await model.loadCardCounts(for: subject) }
                 .onAppear {
                     // Open the system holding the next unwatched chapter.
@@ -63,6 +73,14 @@ struct SubjectView: View {
             set: { qbankChapter = $0?.id }
         )) { ref in
             NavigationStack { LogQBankView(model: model, chapterID: ref.id) }
+        }
+        .background {
+            Color.clear
+                .sheet(isPresented: $showImportDurations) {
+                    NavigationStack {
+                        VideoDurationImportView(model: model, initialSubjectID: subjectID)
+                    }
+                }
         }
     }
 
@@ -148,6 +166,10 @@ struct SubjectView: View {
                     .foregroundStyle(palette.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: AmgiSpacing.sm) {
+                    if let videoMins = model.rawVideoMinutes(for: chapter.id) {
+                        Label("\(videoMins)m", systemImage: "film")
+                            .foregroundStyle(palette.textSecondary)
+                    }
                     if let result = p.qbankResult {
                         Text("QBank \(result.correct)/\(result.total)")
                             .foregroundStyle(result.fraction >= 0.6 ? palette.positive : palette.danger)

@@ -16,6 +16,7 @@ public enum PlanKeys {
     public static let progress = "vitals.plan.progress"
     public static let reminders = "vitals.plan.reminders"
     public static let ringSettings = "vitals.plan.rings"
+    public static let videoDurations = "vitals.plan.videoDurations"
 
     /// Progress is kept per round: round 1 under the original key.
     public static func progress(round: Int) -> String {
@@ -38,10 +39,18 @@ public struct PlanSettings: Codable, Sendable, Equatable {
     /// Latest minute of the study day for placing rescheduled tasks (default 12:00 AM = 1440;
     /// values above 1440 extend into the next calendar morning, e.g. 1560 = 2:00 AM).
     public var studyEndMinutes: Int
+    /// Whole subjects pinned by the user to show their next task in Up Next.
+    public var trackedSubjectIDs: [String]
     /// Systems explicitly pinned by the user to show in Up Next.
     public var trackedSystemIDs: [String]
     /// Systems hidden from Up Next.
     public var hiddenSystemIDs: [String]
+    /// Usual lecture playback speed used to estimate task duration (default 1.5x).
+    public var videoPlaybackSpeed: Double
+    /// Extra time percentage added for pauses/notes (default 25%).
+    public var videoNotesBufferPercent: Int
+    /// Rounding step in minutes for suggested video task duration (default 5 min).
+    public var videoRoundMinutes: Int
     /// Unsuspend a chapter's cards when its video is marked watched.
     public var unsuspendOnWatched: Bool
     /// 1 = first pass, 2 = Revision 1, 3 = Revision 2…
@@ -58,8 +67,12 @@ public struct PlanSettings: Codable, Sendable, Equatable {
         dailyStudyMinutes: Int = 360,
         studyStartMinutes: Int = 8 * 60,
         studyEndMinutes: Int = 24 * 60,
+        trackedSubjectIDs: [String] = [],
         trackedSystemIDs: [String] = [],
         hiddenSystemIDs: [String] = [],
+        videoPlaybackSpeed: Double = 1.5,
+        videoNotesBufferPercent: Int = 25,
+        videoRoundMinutes: Int = 5,
         unsuspendOnWatched: Bool = false,
         currentRound: Int = 1,
         celebrations: Bool = true
@@ -72,8 +85,12 @@ public struct PlanSettings: Codable, Sendable, Equatable {
         self.dailyStudyMinutes = dailyStudyMinutes
         self.studyStartMinutes = studyStartMinutes
         self.studyEndMinutes = studyEndMinutes
+        self.trackedSubjectIDs = trackedSubjectIDs
         self.trackedSystemIDs = trackedSystemIDs
         self.hiddenSystemIDs = hiddenSystemIDs
+        self.videoPlaybackSpeed = videoPlaybackSpeed
+        self.videoNotesBufferPercent = videoNotesBufferPercent
+        self.videoRoundMinutes = videoRoundMinutes
         self.unsuspendOnWatched = unsuspendOnWatched
         self.currentRound = currentRound
         self.celebrations = celebrations
@@ -91,11 +108,30 @@ public struct PlanSettings: Codable, Sendable, Equatable {
         dailyStudyMinutes = try c.decodeIfPresent(Int.self, forKey: .dailyStudyMinutes) ?? d.dailyStudyMinutes
         studyStartMinutes = try c.decodeIfPresent(Int.self, forKey: .studyStartMinutes) ?? d.studyStartMinutes
         studyEndMinutes = try c.decodeIfPresent(Int.self, forKey: .studyEndMinutes) ?? d.studyEndMinutes
+        trackedSubjectIDs = try c.decodeIfPresent([String].self, forKey: .trackedSubjectIDs) ?? d.trackedSubjectIDs
         trackedSystemIDs = try c.decodeIfPresent([String].self, forKey: .trackedSystemIDs) ?? d.trackedSystemIDs
         hiddenSystemIDs = try c.decodeIfPresent([String].self, forKey: .hiddenSystemIDs) ?? d.hiddenSystemIDs
+        let speed = try c.decodeIfPresent(Double.self, forKey: .videoPlaybackSpeed) ?? d.videoPlaybackSpeed
+        videoPlaybackSpeed = max(0.5, min(3.0, speed))
+        let buffer = try c.decodeIfPresent(Int.self, forKey: .videoNotesBufferPercent) ?? d.videoNotesBufferPercent
+        videoNotesBufferPercent = max(0, min(200, buffer))
+        let roundMin = try c.decodeIfPresent(Int.self, forKey: .videoRoundMinutes) ?? d.videoRoundMinutes
+        videoRoundMinutes = max(1, min(60, roundMin))
         unsuspendOnWatched = try c.decodeIfPresent(Bool.self, forKey: .unsuspendOnWatched) ?? d.unsuspendOnWatched
         currentRound = max(1, try c.decodeIfPresent(Int.self, forKey: .currentRound) ?? 1)
         celebrations = try c.decodeIfPresent(Bool.self, forKey: .celebrations) ?? d.celebrations
+    }
+
+    /// Converts a raw lecture length (minutes) into a suggested study task duration
+    /// using the configured playback speed, notes buffer, and rounding increment.
+    public func suggestedVideoMinutes(forRawMinutes rawMinutes: Int) -> Int {
+        let raw = Double(max(1, rawMinutes))
+        let speed = max(0.5, videoPlaybackSpeed)
+        let multiplier = 1.0 + Double(max(0, videoNotesBufferPercent)) / 100.0
+        let estimated = (raw / speed) * multiplier
+        let step = max(1, videoRoundMinutes)
+        let rounded = Int((estimated / Double(step)).rounded(.up)) * step
+        return max(5, min(12 * 60, rounded))
     }
 
     /// Formats a study-window minute offset (0…1680) for display.
@@ -336,10 +372,17 @@ public struct PlanState: Sendable, Equatable {
     public var settings: PlanSettings
     public var syllabus: PlanSyllabus
     public var progress: PlanProgress
+    public var videoDurations: [String: Int]
 
-    public init(settings: PlanSettings = PlanSettings(), syllabus: PlanSyllabus = PlanSyllabus(), progress: PlanProgress = PlanProgress()) {
+    public init(
+        settings: PlanSettings = PlanSettings(),
+        syllabus: PlanSyllabus = PlanSyllabus(),
+        progress: PlanProgress = PlanProgress(),
+        videoDurations: [String: Int] = [:]
+    ) {
         self.settings = settings
         self.syllabus = syllabus
         self.progress = progress
+        self.videoDurations = videoDurations
     }
 }

@@ -194,6 +194,32 @@ struct PlanSettingsView: View {
                 Text("Default is 8:00 AM – 12:00 AM. Used when moving unfinished tasks to your closest free time.")
             }
             Section {
+                Picker("Playback speed", selection: $draft.videoPlaybackSpeed) {
+                    Text("1.0×").tag(1.0)
+                    Text("1.25×").tag(1.25)
+                    Text("1.5×").tag(1.5)
+                    Text("1.75×").tag(1.75)
+                    Text("2.0×").tag(2.0)
+                }
+                Picker("Notes & pause buffer", selection: $draft.videoNotesBufferPercent) {
+                    Text("None").tag(0)
+                    Text("+15%").tag(15)
+                    Text("+25%").tag(25)
+                    Text("+50%").tag(50)
+                    Text("+75%").tag(75)
+                    Text("+100%").tag(100)
+                }
+                Picker("Round up to", selection: $draft.videoRoundMinutes) {
+                    Text("5 min").tag(5)
+                    Text("10 min").tag(10)
+                    Text("15 min").tag(15)
+                }
+            } header: {
+                Text("Video duration estimate")
+            } footer: {
+                Text("Used to suggest task length from imported Marrow video times. Example: a 40 min video suggests \(durationText(draft.suggestedVideoMinutes(forRawMinutes: 40))), and 54 min suggests \(durationText(draft.suggestedVideoMinutes(forRawMinutes: 54))).")
+            }
+            Section {
                 Toggle("Morning plan", isOn: $reminders.morningEnabled)
                 if reminders.morningEnabled {
                     DatePicker("Time", selection: minutesBinding(\.morningMinutes), displayedComponents: .hourAndMinute)
@@ -474,7 +500,7 @@ struct MarrowPromptHelpView: View {
     }
 }
 
-// MARK: - Up Next Systems
+// MARK: - Up Next Subjects & Systems
 
 struct UpNextSystemsSheet: View {
     let model: PlanModel
@@ -488,32 +514,56 @@ struct UpNextSystemsSheet: View {
                 ContentUnavailableView(
                     "No subjects yet",
                     systemImage: "books.vertical",
-                    description: Text("Import decks or add a subject first to choose systems for Up Next.")
+                    description: Text("Import decks or add a subject first to choose subjects or systems for Up Next.")
                 )
             } else {
                 Section {
-                    Text("Systems you study automatically appear in Up Next. Turn systems on or off here to pin extra subjects or hide finished ones.")
+                    Text("Toggle a subject header to show its next task across all systems as its own row, or toggle individual systems below.")
                         .amgiFont(.caption)
                         .foregroundStyle(palette.textSecondary)
                 }
 
                 ForEach(model.state.syllabus.subjects) { subject in
                     if !subject.systems.isEmpty {
-                        Section(subject.name) {
+                        Section {
                             ForEach(subject.systems) { system in
                                 systemRow(system, subject: subject)
                             }
+                        } header: {
+                            subjectHeader(subject)
                         }
                     }
                 }
             }
         }
-        .navigationTitle("Up Next Systems")
+        .navigationTitle("Up Next")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Done") { dismiss() }
             }
+        }
+    }
+
+    private func subjectHeader(_ subject: PlanSubject) -> some View {
+        let dotColor = model.color(for: model.subjectTags.tag(forSubjectName: subject.name)) ?? palette.accent
+        let subjectBinding = Binding(
+            get: { model.isSubjectTrackedInUpNext(subject.id) },
+            set: { tracked in
+                Task { await model.setSubjectTracking(subjectID: subject.id, tracked: tracked) }
+            }
+        )
+        return HStack(spacing: AmgiSpacing.sm) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 8, height: 8)
+            Text(subject.name)
+                .textCase(nil)
+                .amgiFont(.bodyEmphasis)
+                .foregroundStyle(palette.textPrimary)
+            Spacer()
+            Toggle(subject.name, isOn: subjectBinding)
+                .labelsHidden()
         }
     }
 

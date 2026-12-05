@@ -59,6 +59,7 @@ package struct PlanView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("Add QBank Questions…", systemImage: "text.viewfinder") { sheet = .addQuestions }
+                    Button("Import Video Lengths…", systemImage: "film.stack") { sheet = .importVideoDurations }
                     Button("Add a Subject…", systemImage: "plus") { sheet = .addSubject }
                     Button("Catch Up from Screenshots…", systemImage: "checklist.checked") { sheet = .catchUp }
                     Button("Mark Videos from Marrow…", systemImage: "bolt") { sheet = .marrowHelp }
@@ -114,6 +115,8 @@ package struct PlanView: View {
             CatchUpView(model: model)
         case .upNextSystems:
             UpNextSystemsSheet(model: model)
+        case .importVideoDurations:
+            VideoDurationImportView(model: model)
         }
     }
 
@@ -404,7 +407,7 @@ package struct PlanView: View {
                         Button {
                             sheet = .upNextSystems
                         } label: {
-                            Label("Systems", systemImage: "slider.horizontal.3")
+                            Label("Subjects", systemImage: "slider.horizontal.3")
                                 .amgiFont(.captionBold)
                                 .foregroundStyle(palette.accent)
                                 .padding(.horizontal, AmgiSpacing.sm)
@@ -431,10 +434,10 @@ package struct PlanView: View {
                             }
                         } else {
                             VStack(alignment: .leading, spacing: AmgiSpacing.sm) {
-                                Text("Choose which systems you want to track across multiple subjects.")
+                                Text("Choose which subjects or systems you want to track in Up Next.")
                                     .amgiFont(.caption)
                                     .foregroundStyle(palette.textSecondary)
-                                Button("Choose Systems…") { sheet = .upNextSystems }
+                                Button("Choose Subjects & Systems…") { sheet = .upNextSystems }
                                     .amgiFont(.bodyEmphasis)
                             }
                         }
@@ -471,7 +474,7 @@ package struct PlanView: View {
                     Circle()
                         .fill(subjectColor)
                         .frame(width: 8, height: 8)
-                    Text("\(item.subjectName) › \(item.systemName)")
+                    Text(item.isSubjectLevel ? "\(item.subjectName) · \(item.systemName)" : "\(item.subjectName) › \(item.systemName)")
                         .amgiFont(.micro)
                         .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
@@ -489,6 +492,15 @@ package struct PlanView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(Capsule().fill(kindColor.opacity(0.14)))
+
+                    if item.nextKind == .video, let raw = model.rawVideoMinutes(for: item.chapterID) {
+                        Text("\(raw)m")
+                            .amgiFont(.micro, .monospacedDigits)
+                            .foregroundStyle(palette.textSecondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(palette.surfaceElevated))
+                    }
 
                     HStack(spacing: 4) {
                         stepChip("V", done: item.videoDone)
@@ -544,8 +556,14 @@ package struct PlanView: View {
                     }
                 }
                 Divider()
-                Button("Hide System from Up Next", systemImage: "eye.slash", role: .destructive) {
-                    Task { await model.setSystemVisibility(systemID: item.systemID, shown: false) }
+                if item.isSubjectLevel {
+                    Button("Remove \(item.subjectName) from Up Next", systemImage: "eye.slash", role: .destructive) {
+                        Task { await model.setSubjectTracking(subjectID: item.subjectID, tracked: false) }
+                    }
+                } else {
+                    Button("Hide System from Up Next", systemImage: "eye.slash", role: .destructive) {
+                        Task { await model.setSystemVisibility(systemID: item.systemID, shown: false) }
+                    }
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
@@ -553,7 +571,7 @@ package struct PlanView: View {
                     .foregroundStyle(palette.textSecondary)
                     .frame(width: 44, height: 44)
             }
-            .accessibilityLabel("Options for \(item.systemName)")
+            .accessibilityLabel("Options for \(item.isSubjectLevel ? item.subjectName : item.systemName)")
         }
         .padding(.vertical, 2)
     }
@@ -869,6 +887,7 @@ enum PlanSheet: Identifiable, Equatable {
     case catchUp
     case logQBank(String)
     case upNextSystems
+    case importVideoDurations
 
     var id: String {
         switch self {
@@ -881,6 +900,7 @@ enum PlanSheet: Identifiable, Equatable {
         case .catchUp: "catchUp"
         case .logQBank(let id): "qbank-\(id)"
         case .upNextSystems: "upNextSystems"
+        case .importVideoDurations: "importVideoDurations"
         }
     }
 }

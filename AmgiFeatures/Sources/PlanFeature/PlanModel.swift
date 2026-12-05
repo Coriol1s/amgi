@@ -111,7 +111,12 @@ package final class PlanModel {
     /// Shows the last saved copy at once, so a cold launch isn't blank.
     func restoreFromCache() {
         guard !loaded, let cache = PlanLaunchCache.read(profile: profileID) else { return }
-        state = PlanState(settings: cache.settings, syllabus: cache.syllabus, progress: cache.progress)
+        state = PlanState(
+            settings: cache.settings,
+            syllabus: cache.syllabus,
+            progress: cache.progress,
+            videoDurations: cache.videoDurations
+        )
         tasks = cache.tasks
         subjectTags = cache.subjectTags
         cards = cache.cards
@@ -123,6 +128,7 @@ package final class PlanModel {
             settings: state.settings,
             syllabus: state.syllabus,
             progress: state.progress,
+            videoDurations: state.videoDurations,
             tasks: tasks,
             subjectTags: subjectTags,
             cards: cards
@@ -564,10 +570,26 @@ extension PlanModel {
         }
     }
 
+    func isSubjectTrackedInUpNext(_ subjectID: String) -> Bool {
+        state.settings.trackedSubjectIDs.contains(subjectID)
+    }
+
+    func setSubjectTracking(subjectID: String, tracked: Bool) async {
+        var settings = state.settings
+        if tracked {
+            if !settings.trackedSubjectIDs.contains(subjectID) {
+                settings.trackedSubjectIDs.append(subjectID)
+            }
+        } else {
+            settings.trackedSubjectIDs.removeAll { $0 == subjectID }
+        }
+        await saveSettings(settings)
+    }
+
     func isSystemShownInUpNext(_ systemID: String) -> Bool {
         !state.settings.hiddenSystemIDs.contains(systemID)
             && (state.settings.trackedSystemIDs.contains(systemID)
-                || nextPerSystem.contains { $0.systemID == systemID })
+                || nextPerSystem.contains { !$0.isSubjectLevel && $0.systemID == systemID })
     }
 
     func setSystemVisibility(systemID: String, shown: Bool) async {
@@ -586,6 +608,44 @@ extension PlanModel {
         await saveSettings(settings)
     }
 
+    func rawVideoMinutes(for chapterID: String?) -> Int? {
+        guard let chapterID else { return nil }
+        return state.videoDurations[chapterID]
+    }
+
+    func suggestedVideoMinutes(for chapterID: String?) -> Int? {
+        guard let raw = rawVideoMinutes(for: chapterID) else { return nil }
+        return state.settings.suggestedVideoMinutes(forRawMinutes: raw)
+    }
+
+    func defaultDurationMinutes(for chapterID: String, kind: PlanItemKind) -> Int {
+        if kind == .video, let suggested = suggestedVideoMinutes(for: chapterID) {
+            return suggested
+        }
+        return PlanTask.defaultDuration
+    }
+
+    func saveVideoDurations(_ updates: [String: Int]) async {
+        guard !updates.isEmpty else { return }
+        mutationGeneration += 1
+        var merged = state.videoDurations
+        for (chapterID, minutes) in updates where (1...600).contains(minutes) {
+            merged[chapterID] = minutes
+        }
+        state.videoDurations = merged
+        if self !== PlanModel.shared {
+            PlanModel.shared.state.videoDurations = merged
+        }
+        do {
+            try await PlanRepository.saveVideoDurations(merged)
+            toast = "Saved \(updates.count) video length\(updates.count == 1 ? "" : "s")"
+        } catch {
+            Log.plan.error("Saving video durations failed: \(error)")
+            errorMessage = "Couldn't save the video lengths."
+        }
+        afterChange()
+    }
+
     func loadCardCountsForUpNext() async {
         let missing = nextPerSystem.compactMap { item -> PlanChapter? in
             guard let ch = state.syllabus.location(of: item.chapterID)?.chapter else { return nil }
@@ -596,10 +656,11 @@ extension PlanModel {
         await loadCardCounts(chapters: missing)
     }
 
-    func scheduleInNextFreeSlot(chapterID: String, kind: PlanItemKind, durationMinutes: Int = PlanTask.defaultDuration) async {
+    func scheduleInNextFreeSlot(chapterID: String, kind: PlanItemKind, durationMinutes: Int? = nil) async {
         guard let loc = state.syllabus.location(of: chapterID) else { return }
+        let resolvedDuration = durationMinutes ?? defaultDurationMinutes(for: chapterID, kind: kind)
         let slot = PlanSchedule.nextFreeSlot(
-            durationMinutes: durationMinutes,
+            durationMinutes: resolvedDuration,
             existing: tasks.tasks,
             studyStartMinutes: state.settings.studyStartMinutes,
             studyEndMinutes: state.settings.studyEndMinutes

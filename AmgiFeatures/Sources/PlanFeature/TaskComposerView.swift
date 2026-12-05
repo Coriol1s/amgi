@@ -58,6 +58,7 @@ struct TaskComposerView: View {
     @State private var priority = 4
     @State private var repeats: PlanTaskRepeat = .never
     @State private var populated = false
+    @State private var userEditedDuration = false
 
     private var isNew: Bool { if case .new = target { true } else { false } }
     private var syllabus: PlanSyllabus { model.state.syllabus }
@@ -65,6 +66,13 @@ struct TaskComposerView: View {
     private var system: PlanSystem? { subject?.systems.first { $0.id == systemID } }
     private var chapter: PlanChapter? { chapterID.flatMap { syllabus.location(of: $0)?.chapter } }
     private var tag: SubjectTag? { model.subjectTags[tagID] }
+    private var effectiveKind: PlanItemKind? { kind ?? (chapterID != nil ? .video : nil) }
+    private var chapterRawVideoMinutes: Int? {
+        effectiveKind == .video ? model.rawVideoMinutes(for: chapterID) : nil
+    }
+    private var chapterSuggestedVideoMinutes: Int? {
+        chapterRawVideoMinutes.map { model.state.settings.suggestedVideoMinutes(forRawMinutes: $0) }
+    }
 
     private static let durations = [15, 30, 45, 60, 90, 120, 180]
 
@@ -113,6 +121,9 @@ struct TaskComposerView: View {
             if !parse.isEmpty {
                 recognised
             }
+            if let raw = chapterRawVideoMinutes, let suggested = chapterSuggestedVideoMinutes {
+                videoDurationBanner(raw: raw, suggested: suggested)
+            }
             if parse.chapterIDs.count > 1 {
                 chapterChooser
             }
@@ -143,14 +154,66 @@ struct TaskComposerView: View {
                     chip(dayText(day), symbol: "calendar", color: palette.positive)
                 }
                 if let start = parse.startMinutes {
-                    let end = parse.durationMinutes.map { start + $0 }
+                    let span = parse.durationMinutes ?? (chapterSuggestedVideoMinutes != nil ? duration : nil)
+                    let end = span.map { start + $0 }
                     chip(timeRange(start, end), symbol: "clock", color: palette.warning)
                 } else if let minutes = parse.durationMinutes {
                     chip(durationText(minutes), symbol: "hourglass", color: palette.warning)
+                } else if let suggested = chapterSuggestedVideoMinutes {
+                    chip(durationText(suggested), symbol: "hourglass", color: palette.warning)
                 }
             }
             .padding(.vertical, 2)
         }
+    }
+
+    @ViewBuilder
+    private func videoDurationBanner(raw: Int, suggested: Int) -> some View {
+        VStack(alignment: .leading, spacing: AmgiSpacing.xs) {
+            HStack(spacing: AmgiSpacing.xs) {
+                Label("Lecture \(durationText(raw)) · Suggested \(durationText(suggested))", systemImage: "film")
+                    .amgiFont(.captionBold)
+                    .foregroundStyle(palette.accent)
+                if parse.durationMinutes != nil {
+                    Text("(using spoken \(durationText(duration)))")
+                        .amgiFont(.micro)
+                        .foregroundStyle(palette.textSecondary)
+                }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: AmgiSpacing.xs) {
+                    durationSuggestionChip("Suggested \(durationText(suggested))", target: suggested)
+                    if raw != suggested {
+                        durationSuggestionChip("Exact \(durationText(raw))", target: raw)
+                    }
+                    Button("+15m") {
+                        duration = min(12 * 60, duration + 15)
+                        userEditedDuration = true
+                    }
+                    .amgiFont(.captionBold)
+                    .padding(.horizontal, AmgiSpacing.sm)
+                    .frame(minHeight: 30)
+                    .background(Capsule().fill(palette.surfaceElevated))
+                    .foregroundStyle(palette.textPrimary)
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func durationSuggestionChip(_ label: String, target: Int) -> some View {
+        let active = duration == target
+        return Button(label) {
+            duration = target
+            userEditedDuration = true
+        }
+        .amgiFont(.captionBold)
+        .padding(.horizontal, AmgiSpacing.sm)
+        .frame(minHeight: 30)
+        .background(Capsule().fill(active ? palette.accent : palette.surfaceElevated))
+        .foregroundStyle(active ? Color.white : palette.textPrimary)
+        .buttonStyle(.plain)
     }
 
     private func chip(_ text: String, symbol: String, color: Color) -> some View {
@@ -192,6 +255,11 @@ struct TaskComposerView: View {
                     Text(location.chapter.name)
                         .foregroundStyle(palette.textPrimary)
                     Spacer()
+                    if let mins = model.rawVideoMinutes(for: id) {
+                        Text("\(mins)m")
+                            .amgiFont(.micro, .monospacedDigits)
+                            .foregroundStyle(palette.textSecondary)
+                    }
                     if chapterID == id {
                         Image(systemName: "checkmark").foregroundStyle(palette.accent)
                     }
@@ -270,6 +338,7 @@ struct TaskComposerView: View {
                 if isNew, !text.isEmpty, chapterID == nil {
                     apply(text)
                 }
+                applySuggestedDurationIfAppropriate()
             }
         } footer: {
             if chapter != nil, let kind {
@@ -304,6 +373,13 @@ struct TaskComposerView: View {
                 Toggle("Time", isOn: $hasTime.animation())
                 if hasTime {
                     DatePicker("Starts", selection: $start, displayedComponents: .hourAndMinute)
+                    let durationBinding = Binding(
+                        get: { duration },
+                        set: { newValue in
+                            duration = newValue
+                            userEditedDuration = true
+                        }
+                    )
                     VStack(alignment: .leading, spacing: AmgiSpacing.sm) {
                         HStack {
                             Text("Duration")
@@ -311,19 +387,27 @@ struct TaskComposerView: View {
                             Text(durationText(duration))
                                 .monospacedDigit()
                                 .foregroundStyle(palette.textSecondary)
-                            Stepper("Duration", value: $duration, in: 15...(12 * 60), step: 15)
+                            Stepper("Duration", value: durationBinding, in: 5...(12 * 60), step: 5)
                                 .labelsHidden()
+                        }
+                        if let raw = chapterRawVideoMinutes, let suggested = chapterSuggestedVideoMinutes {
+                            Text("Lecture: \(durationText(raw)) · Suggested: \(durationText(suggested))")
+                                .amgiFont(.micro)
+                                .foregroundStyle(palette.accent)
                         }
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: AmgiSpacing.xs) {
                                 ForEach(Self.durations, id: \.self) { minutes in
-                                    Button(durationText(minutes)) { duration = minutes }
-                                        .amgiFont(.captionBold)
-                                        .padding(.horizontal, AmgiSpacing.md)
-                                        .frame(minHeight: 36)
-                                        .background(Capsule().fill(duration == minutes ? palette.accent : palette.surfaceElevated))
-                                        .foregroundStyle(duration == minutes ? Color.white : palette.textPrimary)
-                                        .buttonStyle(.plain)
+                                    Button(durationText(minutes)) {
+                                        duration = minutes
+                                        userEditedDuration = true
+                                    }
+                                    .amgiFont(.captionBold)
+                                    .padding(.horizontal, AmgiSpacing.md)
+                                    .frame(minHeight: 36)
+                                    .background(Capsule().fill(duration == minutes ? palette.accent : palette.surfaceElevated))
+                                    .foregroundStyle(duration == minutes ? Color.white : palette.textPrimary)
+                                    .buttonStyle(.plain)
                                 }
                             }
                         }
@@ -420,6 +504,14 @@ struct TaskComposerView: View {
         } else {
             kind = .video
         }
+        applySuggestedDurationIfAppropriate()
+    }
+
+    private func applySuggestedDurationIfAppropriate() {
+        guard isNew, !userEditedDuration, parse.durationMinutes == nil,
+              let suggested = chapterSuggestedVideoMinutes
+        else { return }
+        duration = suggested
     }
 
     /// Fills the fields from the typed text; only what it recognised.
@@ -439,6 +531,7 @@ struct TaskComposerView: View {
             chapterID = nil
         }
         if let id = parse.systemID { systemID = id }
+        if let k = parse.kind { kind = k }
         if let id = parse.chapterID {
             pickChapter(id)
         } else if let current = chapterID, parse.chapterIDs.contains(current) {
@@ -446,7 +539,6 @@ struct TaskComposerView: View {
         } else if parse.chapterIDs.count > 1 {
             chapterID = nil
         }
-        if let k = parse.kind { kind = k }
         if let d = parse.day { day = d; hasDay = true }
         if let s = parse.startMinutes {
             hasDay = true
@@ -456,6 +548,8 @@ struct TaskComposerView: View {
         if let d = parse.durationMinutes {
             duration = d
             if parse.startMinutes == nil, !hasTime { hasTime = true }
+        } else {
+            applySuggestedDurationIfAppropriate()
         }
         title = parse.leftover
     }
@@ -482,6 +576,8 @@ struct TaskComposerView: View {
                 hasTime = true
                 start = date(atMinutes: minutes)
                 duration = task.durationMinutes ?? PlanTask.defaultDuration
+            } else if let mins = task.durationMinutes {
+                duration = mins
             }
             priority = task.priority
             repeats = task.repeats
@@ -552,13 +648,22 @@ struct TaskComposerView: View {
             savedTitle = finalTitle
         }
 
+        let fallbackSuggested = (chapterKind == .video) ? model.suggestedVideoMinutes(for: resolvedChapterID) : nil
+        let savedDuration: Int? = if isNew, !userEditedDuration, parse.durationMinutes == nil, chapterID == nil, let suggested = fallbackSuggested {
+            suggested
+        } else if startMinutes != nil || chapterSuggestedVideoMinutes != nil || fallbackSuggested != nil || userEditedDuration {
+            duration
+        } else {
+            nil
+        }
+
         switch target {
         case .new:
             let task = PlanTask(
                 title: savedTitle,
                 day: plannedDay,
                 reminderMinutes: startMinutes,
-                durationMinutes: startMinutes != nil ? duration : nil,
+                durationMinutes: savedDuration,
                 subjectTagID: resolvedTagID,
                 priority: resolvedChapterID == nil ? priority : 4,
                 repeats: resolvedChapterID == nil && hasDay ? repeats : .never,
@@ -573,7 +678,7 @@ struct TaskComposerView: View {
             task.title = savedTitle
             task.day = plannedDay
             task.startMinutes = startMinutes
-            task.durationMinutes = startMinutes != nil ? duration : nil
+            task.durationMinutes = savedDuration
             task.subjectTagID = resolvedTagID
             task.priority = resolvedChapterID == nil ? priority : 4
             task.repeats = resolvedChapterID == nil && hasDay ? repeats : .never

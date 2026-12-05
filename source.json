@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.50",
+          "buildVersion": "50",
+          "date": "2026-12-05T21:34:56Z",
+          "localizedDescription": "Fix Brown Noise mini stop bar and Open Marrow prompt; add subject Up Next toggles and Marrow video duration import & estimation",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-50/Vitals.ipa",
+          "size": 23256465,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.49",
           "buildVersion": "49",
           "date": "2026-12-05T20:04:18Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Calendar: blocks never overlap, even short ones or ones with studying\n\nOverlap is now judged on what is drawn: the minimum block height and the\nstudied blocks count, so stacked events get their own columns. Same for\nthe Tasks widget's timeline.",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-44/Vitals.ipa",
           "size": 22738505,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.43",
-          "buildVersion": "43",
-          "date": "2026-12-05T14:23:37Z",
-          "localizedDescription": "Subject Rings: shade each subject's rings from its tag colour\n\nDarkest outer ring to lightest inner ring (#858585 gives #585858,\n#707070, #A0A0A0). A subject's own colours still win; the option can be\nturned off in Settings › Subject Rings.",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-43/Vitals.ipa",
-          "size": 22734280,
           "minOSVersion": "18.0"
         }
       ],

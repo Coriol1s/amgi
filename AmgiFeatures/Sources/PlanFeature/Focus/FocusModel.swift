@@ -149,26 +149,21 @@ package final class FocusModel {
         for waiter in waiters { waiter.resume() }
     }
 
+    /// Closes the focus sheet and waits for its `onDismiss`, so the next
+    /// prompt isn't presented mid-dismissal. A fallback resumes after 1 s in
+    /// case the sheet's `onDismiss` never fires.
     private func dismissSheetAndWait() async {
         guard showSheet else { return }
         showSheet = false
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { @MainActor in
-                await withCheckedContinuation { continuation in
-                    if !self.showSheet {
-                        self.sheetDismissWaiters.append(continuation)
-                    } else {
-                        continuation.resume()
-                    }
-                }
-            }
-            group.addTask {
-                try? await Task.sleep(for: .milliseconds(650))
-            }
-            await group.next()
-            group.cancelAll()
-            self.sheetDidDismiss()
+        let fallback = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            self?.sheetDidDismiss()
         }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            sheetDismissWaiters.append(continuation)
+        }
+        fallback.cancel()
     }
 
     // MARK: - Saving

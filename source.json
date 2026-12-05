@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.48",
+          "buildVersion": "48",
+          "date": "2026-12-05T18:19:06Z",
+          "localizedDescription": "Exclude new cards from Due today (toggle) + QBank Subject/System/Chapter input\n\n- Due today: exclude unseen new cards by default across Library, Plan,\n  Reader Study, and Home Screen widgets, with a toggle in Settings ›\n  Review ('Include new cards in Due today').\n- Add QBank questions not in notes: add Subject, System, and Chapter\n  fields (pick from syllabus menus or type custom names) on the start,\n  review, and per-question edit screens.",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-48/Vitals.ipa",
+          "size": 22857489,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.46",
           "buildVersion": "46",
           "date": "2026-12-05T17:15:10Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Fix: wait for the focus sheet to close without a task group\n\nThe task group tripped the compiler's region-based isolation checker.",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-41/Vitals.ipa",
           "size": 22738691,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.39",
-          "buildVersion": "39",
-          "date": "2026-12-05T04:56:08Z",
-          "localizedDescription": "Fix: escape quotes in the Marrow help text",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-39/Vitals.ipa",
-          "size": 22687375,
           "minOSVersion": "18.0"
         }
       ],

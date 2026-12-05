@@ -311,7 +311,7 @@ private struct TimelineGrid: View {
                         .frame(width: width, height: 0.5)
                         .offset(x: labelWidth, y: y)
                 }
-                ForEach(TimelineLayout.slots(tasks)) { slot in
+                ForEach(TimelineLayout.slots(tasks, minimumMinutes: Int((13 / perMinute).rounded(.up)))) { slot in
                     let top = CGFloat(max(slot.start, window.start) - window.start) * perMinute
                     let bottom = CGFloat(min(slot.end, window.end) - window.start) * perMinute
                     if bottom > top {
@@ -381,19 +381,23 @@ enum TimelineLayout {
         var task: PlanWidgetTask
         var start: Int
         var end: Int
+        /// Where the block stops being drawn, which can be past `end`.
+        var drawEnd: Int
         var column: Int
         var columns: Int
 
         var id: String { task.id }
     }
 
-    static func slots(_ tasks: [PlanWidgetTask]) -> [Slot] {
+    /// `minimumMinutes` is how much time the shortest drawn block covers, so
+    /// a block drawn taller than its time still gets its own column.
+    static func slots(_ tasks: [PlanWidgetTask], minimumMinutes: Int = 0) -> [Slot] {
         let timed = tasks.compactMap { task -> Slot? in
             guard let start = task.startMinutes else { return nil }
             let end = max(start + 5, task.endMinutes ?? start + 30)
-            return Slot(task: task, start: start, end: end, column: 0, columns: 1)
+            return Slot(task: task, start: start, end: end, drawEnd: max(end, start + minimumMinutes), column: 0, columns: 1)
         }
-        .sorted { ($0.start, -$0.end) < ($1.start, -$1.end) }
+        .sorted { ($0.start, -$0.drawEnd) < ($1.start, -$1.drawEnd) }
 
         var result: [Slot] = []
         var cluster: [Slot] = []
@@ -409,10 +413,10 @@ enum TimelineLayout {
                 clusterEnd = Int.min
             }
             var column = 0
-            while cluster.contains(where: { $0.column == column && $0.end > slot.start }) { column += 1 }
+            while cluster.contains(where: { $0.column == column && $0.drawEnd > slot.start }) { column += 1 }
             slot.column = column
             cluster.append(slot)
-            clusterEnd = max(clusterEnd, slot.end)
+            clusterEnd = max(clusterEnd, slot.drawEnd)
         }
         if !cluster.isEmpty { close() }
         return result

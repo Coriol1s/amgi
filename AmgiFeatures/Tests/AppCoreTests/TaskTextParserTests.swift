@@ -105,6 +105,28 @@ import Testing
         #expect(slots[c.id]?.columns == 1)
     }
 
+    @Test func timeline_shortTasksAndStudiedBlocksNeverOverlap() {
+        let day = now
+        // 15 minutes, drawn at least 30 minutes tall: the next task, 15
+        // minutes later, must not sit under it.
+        let a = PlanTask(title: "a", day: day, reminderMinutes: 480, durationMinutes: 15)
+        let b = PlanTask(title: "b", day: day, reminderMinutes: 495, durationMinutes: 60)
+        let plain = Dictionary(uniqueKeysWithValues: PlanSchedule.timeline([a, b]).map { ($0.taskID, $0) })
+        #expect(plain[a.id]?.columns == 1)
+        let drawn = Dictionary(uniqueKeysWithValues: PlanSchedule.timeline([a, b], minimumMinutes: 30).map { ($0.taskID, $0) })
+        #expect(drawn[a.id]?.columns == 2)
+        #expect(drawn[a.id]?.column != drawn[b.id]?.column)
+
+        // Studying drawn for `a` at 8:20 to 9:20 also claims its column.
+        let c = PlanTask(title: "c", day: day, reminderMinutes: 540, durationMinutes: 30)
+        let studied = Dictionary(uniqueKeysWithValues: PlanSchedule.timeline([a, c], extents: [a.id: 500...560]).map { ($0.taskID, $0) })
+        #expect(studied[a.id]?.columns == 2)
+        #expect(studied[a.id]?.column != studied[c.id]?.column)
+        // The slot keeps its planned times.
+        #expect(studied[a.id]?.start == 480)
+        #expect(studied[a.id]?.end == 495)
+    }
+
     @Test func pastedContents_dropsPageNumbersAndTagsChapters() {
         let subject = SyllabusBuilder.subject(named: "Anatomy", fromText: """
         Contents

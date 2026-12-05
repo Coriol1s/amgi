@@ -246,32 +246,57 @@ public enum PlanSchedule {
     }
 
     /// Places timed tasks side by side where they overlap, as calendars do.
-    public static func timeline(_ tasks: [PlanTask]) -> [TimelineSlot] {
-        let timed = tasks.compactMap { task -> TimelineSlot? in
-            guard let start = task.startMinutes, let end = task.endMinutes else { return nil }
-            return TimelineSlot(taskID: task.id, start: start, end: end, column: 0, columns: 1)
+    ///
+    /// Overlap is judged on what is drawn, not just the planned times: a
+    /// block is drawn at least `minimumMinutes` tall, and `extents` adds
+    /// minutes a task also draws (the blocks of what was studied), so
+    /// neighbours never sit on top of each other. A slot's `start` and `end`
+    /// stay the planned times.
+    public static func timeline(
+        _ tasks: [PlanTask],
+        minimumMinutes: Int = 0,
+        extents: [String: ClosedRange<Int>] = [:]
+    ) -> [TimelineSlot] {
+        struct Item {
+            var slot: TimelineSlot
+            var drawStart: Int
+            var drawEnd: Int
         }
-        .sorted { ($0.start, -$0.end) < ($1.start, -$1.end) }
+        let timed = tasks.compactMap { task -> Item? in
+            guard let start = task.startMinutes, let end = task.endMinutes else { return nil }
+            var drawStart = start
+            var drawEnd = max(end, start + minimumMinutes)
+            if let extra = extents[task.id] {
+                drawStart = min(drawStart, extra.lowerBound)
+                drawEnd = max(drawEnd, extra.upperBound)
+            }
+            return Item(
+                slot: TimelineSlot(taskID: task.id, start: start, end: end, column: 0, columns: 1),
+                drawStart: drawStart,
+                drawEnd: drawEnd
+            )
+        }
+        .sorted { ($0.drawStart, -$0.drawEnd) < ($1.drawStart, -$1.drawEnd) }
 
         var result: [TimelineSlot] = []
-        var cluster: [TimelineSlot] = []
+        var cluster: [Item] = []
         var clusterEnd = Int.min
         func closeCluster() {
-            let columns = (cluster.map(\.column).max() ?? 0) + 1
-            result.append(contentsOf: cluster.map { var s = $0; s.columns = columns; return s })
+            let columns = (cluster.map(\.slot.column).max() ?? 0) + 1
+            result.append(contentsOf: cluster.map { var s = $0.slot; s.columns = columns; return s })
             cluster = []
         }
-        for var slot in timed {
-            if !cluster.isEmpty, slot.start >= clusterEnd {
+        for var item in timed {
+            if !cluster.isEmpty, item.drawStart >= clusterEnd {
                 closeCluster()
                 clusterEnd = Int.min
             }
-            // First column whose last task has ended.
+            // First column whose last block has ended.
             var column = 0
-            while cluster.contains(where: { $0.column == column && $0.end > slot.start }) { column += 1 }
-            slot.column = column
-            cluster.append(slot)
-            clusterEnd = max(clusterEnd, slot.end)
+            while cluster.contains(where: { $0.slot.column == column && $0.drawEnd > item.drawStart }) { column += 1 }
+            item.slot.column = column
+            cluster.append(item)
+            clusterEnd = max(clusterEnd, item.drawEnd)
         }
         if !cluster.isEmpty { closeCluster() }
         return result

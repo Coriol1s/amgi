@@ -41,6 +41,9 @@ package struct CalendarView: View {
 
     static let hourHeight: CGFloat = 64
     static let gutter: CGFloat = 56
+    /// Shortest a planned block, or a block of studying, is drawn.
+    static let plannedMinimumHeight: CGFloat = 24
+    static let studiedMinimumHeight: CGFloat = 52
     /// The week pager reaches this far either side of the current week.
     static let weekRange = -26...78
 
@@ -431,7 +434,7 @@ package struct CalendarView: View {
                 GeometryReader { geo in
                     let width = geo.size.width - Self.gutter - AmgiSpacing.sm
                     let byID = Dictionary(timed.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-                    ForEach(PlanSchedule.timeline(timed), id: \.taskID) { slot in
+                    ForEach(timelineSlots(now: context.date), id: \.taskID) { slot in
                         if let task = byID[slot.taskID] {
                             slotView(task, slot: slot, width: width, now: context.date)
                         }
@@ -446,6 +449,29 @@ package struct CalendarView: View {
         .padding(.trailing, AmgiSpacing.sm)
     }
 
+    /// Slots for the day's timed tasks. A block is drawn taller than its time
+    /// when it is short, and a task with studying also draws those blocks, so
+    /// both count when deciding what overlaps; blocks of different tasks then
+    /// land in their own columns instead of on top of each other.
+    private func timelineSlots(now: Date) -> [TimelineSlot] {
+        let h = Self.hourHeight
+        func minutes(_ points: CGFloat) -> Int { Int((points / h * 60).rounded(.up)) }
+        var extents: [String: ClosedRange<Int>] = [:]
+        for task in timed {
+            let blocks = focus.blocks(for: task, on: selected, now: now)
+            guard !blocks.isEmpty else { continue }
+            var lower = Int.max, upper = Int.min
+            for block in blocks {
+                let start = Int(minuteOfDay(block.start))
+                let end = max(start + 1, Int(minuteOfDay(block.end)))
+                lower = min(lower, start)
+                upper = max(upper, end, start + minutes(Self.studiedMinimumHeight + 3))
+            }
+            extents[task.id] = lower...upper
+        }
+        return PlanSchedule.timeline(timed, minimumMinutes: minutes(Self.plannedMinimumHeight + 3), extents: extents)
+    }
+
     /// One planned task on the timeline: its block (a dashed ghost once
     /// there's studying to show) and the blocks for what was studied.
     @ViewBuilder
@@ -455,7 +481,7 @@ package struct CalendarView: View {
         let x = Self.gutter + CGFloat(slot.column) * columnWidth
         let blockWidth = max(20, columnWidth - 2)
         let top = CGFloat(slot.start) / 60 * h
-        let height = max(24, CGFloat(min(slot.end, 24 * 60) - slot.start) / 60 * h - 3)
+        let height = max(Self.plannedMinimumHeight, CGFloat(min(slot.end, 24 * 60) - slot.start) / 60 * h - 3)
         let color = model.color(for: task) ?? palette.accent
         let studied = focus.blocks(for: task, on: selected, now: now)
         let done = model.isDone(task)
@@ -480,7 +506,7 @@ package struct CalendarView: View {
         let h = Self.hourHeight
         let startMinute = minuteOfDay(block.start)
         let endMinute = max(startMinute + 1, minuteOfDay(block.end))
-        let height = max(52, (endMinute - startMinute) / 60 * h - 3)
+        let height = max(Self.studiedMinimumHeight, (endMinute - startMinute) / 60 * h - 3)
         let y = min(startMinute / 60 * h, 24 * h - height)
         let stopped = focus.active?.isStopped(at: now) ?? true
         return FocusStudiedBlock(

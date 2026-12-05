@@ -71,6 +71,50 @@ public enum PlanRepository {
         try await write(settings, key: PlanKeys.settings)
     }
 
+    /// Loads synced reminder settings, mirroring them into local defaults so
+    /// notifications stay aligned across devices.
+    public static func loadReminderSettings() async -> PlanReminderSettings {
+        if let synced = try? await read(PlanReminderSettings.self, key: PlanKeys.reminders) {
+            if synced != PlanReminderSettings.load() {
+                synced.save()
+            }
+            return synced
+        }
+        return PlanReminderSettings.load()
+    }
+
+    public static func saveReminderSettings(_ settings: PlanReminderSettings) async {
+        settings.save()
+        do {
+            try await write(settings, key: PlanKeys.reminders)
+        } catch {
+            log.error("Couldn't save synced reminder settings: \(error)")
+        }
+    }
+
+    /// Loads synced Subject Rings settings, mirroring them into the app group
+    /// and reloading the Subject Rings widget when they changed on another device.
+    public static func loadRingSettings() async -> PlanRingSettings {
+        if let synced = try? await read(PlanRingSettings.self, key: PlanKeys.ringSettings) {
+            if synced != PlanRingSettings.load() {
+                synced.save()
+                WidgetCenter.shared.reloadTimelines(ofKind: "VitalsSubjectRingsWidget")
+            }
+            return synced
+        }
+        return PlanRingSettings.load()
+    }
+
+    public static func saveRingSettings(_ settings: PlanRingSettings) async {
+        settings.save()
+        WidgetCenter.shared.reloadTimelines(ofKind: "VitalsSubjectRingsWidget")
+        do {
+            try await write(settings, key: PlanKeys.ringSettings)
+        } catch {
+            log.error("Couldn't save synced ring settings: \(error)")
+        }
+    }
+
     public static func saveSyllabus(_ syllabus: PlanSyllabus) async throws {
         try await write(syllabus, key: PlanKeys.syllabus)
     }

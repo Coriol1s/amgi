@@ -38,17 +38,25 @@ package struct PlanStatsView: View {
     @State private var model = PlanModel()
     @State private var reviewTotals: [Int] = []
     @State private var rounds: [RoundFraction] = []
+    @State private var studyTotals: FocusStudyTotals = .zero
     @Environment(\.palette) private var palette
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Dependency(\.statsClient) private var statsClient
 
     package var body: some View {
         ScrollView {
-            LazyVGrid(columns: columns, alignment: .leading, spacing: AmgiSpacing.lg) {
+            Group {
                 switch section {
-                case .overview: overview
-                case .syllabus: syllabus
-                case .qbank: qbank
+                case .overview:
+                    overviewLayout
+                case .syllabus:
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: AmgiSpacing.lg) {
+                        syllabus
+                    }
+                case .qbank:
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: AmgiSpacing.lg) {
+                        qbank
+                    }
                 }
             }
             .padding(AmgiSpacing.lg)
@@ -79,6 +87,18 @@ package struct PlanStatsView: View {
             list.append(RoundFraction(round: round, fraction: PlanMath.tally(chapters, progress: progress).fraction))
         }
         rounds = list
+
+        var candidateDays: [Date] = [Date()]
+        for task in model.tasks.tasks {
+            if let day = task.day { candidateDays.append(day) }
+            if let completed = task.completedAt { candidateDays.append(completed) }
+        }
+        let allSessions = await FocusRepository.allSessions(includingDays: candidateDays)
+        studyTotals = FocusStudyTotals.compute(
+            sessions: allSessions,
+            tasks: model.tasks,
+            progress: model.state.progress
+        )
     }
 
     private struct RoundFraction: Identifiable {
@@ -122,10 +142,38 @@ package struct PlanStatsView: View {
 
     // MARK: - Overview
 
+    /// Two independent vertical columns on iPad so cards of different heights
+    /// pack cleanly without empty row gaps.
     @ViewBuilder
-    private var overview: some View {
+    private var overviewLayout: some View {
+        if sizeClass == .regular {
+            HStack(alignment: .top, spacing: AmgiSpacing.lg) {
+                VStack(spacing: AmgiSpacing.lg) {
+                    examCard
+                    timeStudiedCard
+                    readinessCard
+                }
+                .frame(maxWidth: .infinity)
+                VStack(spacing: AmgiSpacing.lg) {
+                    activityCard
+                    plannedCard
+                }
+                .frame(maxWidth: .infinity)
+            }
+        } else {
+            VStack(spacing: AmgiSpacing.lg) {
+                examCard
+                timeStudiedCard
+                activityCard
+                readinessCard
+                plannedCard
+            }
+        }
+    }
+
+    private var examCard: some View {
         let tally = model.tally
-        card("Exam", subtitle: model.state.settings.roundName) {
+        return card("Exam", subtitle: model.state.settings.roundName) {
             HStack(alignment: .firstTextBaseline, spacing: AmgiSpacing.xl) {
                 stat(model.daysLeft.map { "\($0)" } ?? "–", "days left")
                 stat(tally.fraction.percentText, "syllabus")
@@ -133,12 +181,31 @@ package struct PlanStatsView: View {
             }
             paceText
         }
+    }
+
+    private var timeStudiedCard: some View {
+        card("Time studied", subtitle: "Timer time from completed tasks") {
+            HStack(alignment: .firstTextBaseline, spacing: AmgiSpacing.xl) {
+                stat(FocusFormat.duration(studyTotals.totalSeconds), "total")
+                stat(FocusFormat.duration(studyTotals.weekSeconds), "this week")
+                stat(FocusFormat.duration(studyTotals.todaySeconds), "today")
+            }
+        }
+    }
+
+    private var activityCard: some View {
         card("Study activity", subtitle: "Last 12 weeks: videos, QBanks and card reviews together") {
             heatmap
         }
+    }
+
+    private var readinessCard: some View {
         card("Readiness by subject", subtitle: "Videos, QBank score and card retention, weakest first") {
             readiness
         }
+    }
+
+    private var plannedCard: some View {
         card("Planned vs done", subtitle: "Planner tasks per week") {
             plannedChart
         }

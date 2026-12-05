@@ -150,6 +150,8 @@ package final class PlanModel {
         if let syllabus = try? await PlanRepository.refreshSyllabusFromTags(state.syllabus), syllabus != state.syllabus {
             state.syllabus = syllabus
         }
+        _ = await PlanRepository.loadReminderSettings()
+        _ = await PlanRepository.loadRingSettings()
         saveCache()
         PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks, tags: subjectTags)
         await PlanNotifications.reschedule(state: state, tasks: tasks, cardsDue: cards.total)
@@ -191,7 +193,11 @@ package final class PlanModel {
         if let loadedTasks = try? await PlanTaskRepository.load(), loadedTasks != tasks { tasks = loadedTasks }
         let loadedTags = await PlanRepository.loadSubjectTags()
         if loadedTags != subjectTags { subjectTags = loadedTags }
+        _ = await PlanRepository.loadReminderSettings()
+        _ = await PlanRepository.loadRingSettings()
         saveCache()
+        PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks, tags: subjectTags)
+        await PlanNotifications.reschedule(state: state, tasks: tasks, cardsDue: cards.total)
     }
 
     /// Syncs in-memory state with the repository when returning to the

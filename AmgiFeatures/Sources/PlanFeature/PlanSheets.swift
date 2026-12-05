@@ -306,12 +306,14 @@ struct PlanSettingsView: View {
 
     private func save() {
         reminders.save()
-        let wantsNotifications = reminders.morningEnabled || reminders.eveningEnabled
+        let savedReminders = reminders
+        let wantsNotifications = savedReminders.morningEnabled || savedReminders.eveningEnabled
         var settings = draft
         if !customTarget { settings.syllabusTargetDate = nil }
         if settings.examName.trimmingCharacters(in: .whitespaces).isEmpty { settings.examName = "NEET PG" }
         Task {
             if wantsNotifications { _ = await PlanNotifications.requestAuthorization() }
+            await PlanRepository.saveReminderSettings(savedReminders)
             await model.saveSettings(settings)
         }
         dismiss()

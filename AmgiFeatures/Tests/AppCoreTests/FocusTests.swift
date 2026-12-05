@@ -207,4 +207,30 @@ struct FocusTests {
         #expect(PlanPendingTasks.load().map(\.taskID) == ["t-live"])
     }
     #endif
+
+    @Test func studyTotals_countsOnlyCompletedNonDeletedTasks() {
+        let cal = Calendar(identifier: .gregorian)
+        let today = cal.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 12))!
+        let lastMonth = cal.date(byAdding: .day, value: -20, to: today)!
+
+        let completedChapterTask = PlanTask(id: "t-done-ch", title: "01 Diarrhea — Video", day: today, chapterID: "c1", kind: .video)
+        let incompleteChapterTask = PlanTask(id: "t-open-ch", title: "02 Anemia — Video", day: today, chapterID: "c2", kind: .video)
+        let completedCustomTask = PlanTask(id: "t-done-custom", title: "Revision", day: lastMonth, completedAt: lastMonth)
+
+        var progress = PlanProgress()
+        progress["c1"].set(.video, done: true, at: today)
+
+        let tasks = PlanTaskList(tasks: [completedChapterTask, incompleteChapterTask, completedCustomTask])
+        let sessions = [
+            FocusSession(id: "s1", taskID: "t-done-ch", startedAt: today, endedAt: today.addingTimeInterval(1800), activeSeconds: 1800),
+            FocusSession(id: "s2", taskID: "t-open-ch", startedAt: today, endedAt: today.addingTimeInterval(1200), activeSeconds: 1200),
+            FocusSession(id: "s3", taskID: "t-deleted", startedAt: today, endedAt: today.addingTimeInterval(2400), activeSeconds: 2400),
+            FocusSession(id: "s4", taskID: "t-done-custom", startedAt: lastMonth, endedAt: lastMonth.addingTimeInterval(3600), activeSeconds: 3600),
+        ]
+
+        let totals = FocusStudyTotals.compute(sessions: sessions, tasks: tasks, progress: progress, now: today, calendar: cal)
+        #expect(totals.todaySeconds == 1800)
+        #expect(totals.weekSeconds == 1800)
+        #expect(totals.totalSeconds == 5400)
+    }
 }

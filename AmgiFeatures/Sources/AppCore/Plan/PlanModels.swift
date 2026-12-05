@@ -14,6 +14,8 @@ public enum PlanKeys {
     public static let settings = "vitals.plan.settings"
     public static let syllabus = "vitals.plan.syllabus"
     public static let progress = "vitals.plan.progress"
+    public static let reminders = "vitals.plan.reminders"
+    public static let ringSettings = "vitals.plan.rings"
 
     /// Progress is kept per round: round 1 under the original key.
     public static func progress(round: Int) -> String {

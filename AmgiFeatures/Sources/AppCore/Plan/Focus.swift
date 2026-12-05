@@ -14,10 +14,16 @@ public import Foundation
 public extension PlanKeys {
     /// The running timer, as an `ActiveFocusRecord`.
     static let focusActive = "vitals.focus.active"
+    /// Set of `yyyy-MM-dd` day keys that have logged focus sessions.
+    static let focusDays = "vitals.focus.days"
 
     /// Logged sessions that started on `day`, as `[FocusSession]`.
     static func focusSessions(day: Date, calendar: Calendar = .current) -> String {
         "vitals.focus.sessions.\(FocusDay.key(day, calendar: calendar))"
+    }
+
+    static func focusSessions(dayKey: String) -> String {
+        "vitals.focus.sessions.\(dayKey)"
     }
 }
 
@@ -27,6 +33,52 @@ public enum FocusDay {
         let c = calendar.dateComponents([.year, .month, .day], from: date)
         let y = c.year ?? 0, m = c.month ?? 0, d = c.day ?? 0
         return "\(y)-\(m < 10 ? "0" : "")\(m)-\(d < 10 ? "0" : "")\(d)"
+    }
+}
+
+/// Timer time studied across completed, non-deleted tasks.
+public struct FocusStudyTotals: Equatable, Sendable {
+    public var totalSeconds: TimeInterval
+    public var todaySeconds: TimeInterval
+    public var weekSeconds: TimeInterval
+
+    public static let zero = FocusStudyTotals(totalSeconds: 0, todaySeconds: 0, weekSeconds: 0)
+
+    public init(totalSeconds: TimeInterval, todaySeconds: TimeInterval, weekSeconds: TimeInterval) {
+        self.totalSeconds = totalSeconds
+        self.todaySeconds = todaySeconds
+        self.weekSeconds = weekSeconds
+    }
+
+    /// Counts only timer sessions whose task still exists in `tasks` (not
+    /// deleted) and is marked completed (`isDone(in: progress)`).
+    public static func compute(
+        sessions: [FocusSession],
+        tasks: PlanTaskList,
+        progress: PlanProgress,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> FocusStudyTotals {
+        let completedTaskIDs = Set(tasks.tasks.filter { $0.isDone(in: progress) }.map(\.id))
+        guard !completedTaskIDs.isEmpty else { return .zero }
+
+        let deduped = FocusSession.union([], sessions)
+        let weekDays = Set(PlanSchedule.week(containing: now, calendar: calendar).map { calendar.startOfDay(for: $0) })
+
+        var total: TimeInterval = 0
+        var today: TimeInterval = 0
+        var week: TimeInterval = 0
+        for session in deduped where completedTaskIDs.contains(session.taskID) {
+            let secs = max(0, session.activeSeconds)
+            total += secs
+            if calendar.isDate(session.startedAt, inSameDayAs: now) {
+                today += secs
+            }
+            if weekDays.contains(calendar.startOfDay(for: session.startedAt)) {
+                week += secs
+            }
+        }
+        return FocusStudyTotals(totalSeconds: total, todaySeconds: today, weekSeconds: week)
     }
 }
 

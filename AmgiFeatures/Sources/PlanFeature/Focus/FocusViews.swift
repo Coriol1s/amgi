@@ -545,54 +545,147 @@ private struct FlipClockTimerCard: View {
     }
 }
 
-/// One matte-black split-flap digit tile (e.g. "25" or "00").
+/// One matte-black mechanical split-flap digit tile (e.g. "25" or "00").
+/// When `text` changes, the old top half folds down 90° and the new bottom
+/// half unfolds from 90° to flat, just like a physical flip clock.
 private struct FlipDigitTile: View {
     let text: String
     let cornerRadius: CGFloat
     let countsDown: Bool
 
+    @State private var current: String
+    @State private var previous: String
+    @State private var flipProgress: Double = 1
+
+    init(text: String, cornerRadius: CGFloat, countsDown: Bool) {
+        self.text = text
+        self.cornerRadius = cornerRadius
+        self.countsDown = countsDown
+        _current = State(initialValue: text)
+        _previous = State(initialValue: text)
+    }
+
+    var body: some View {
+        MechanicalFlipCard(
+            previous: previous,
+            current: current,
+            cornerRadius: cornerRadius,
+            progress: flipProgress
+        )
+        .onChange(of: text) { oldValue, newValue in
+            guard oldValue != newValue else { return }
+            previous = oldValue
+            current = newValue
+            flipProgress = 0
+            withAnimation(.easeInOut(duration: 0.45)) {
+                flipProgress = 1
+            }
+        }
+    }
+}
+
+private struct MechanicalFlipCard: View, Animatable {
+    let previous: String
+    let current: String
+    let cornerRadius: CGFloat
+    var progress: Double
+
+    nonisolated var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
     var body: some View {
         GeometryReader { geo in
-            let h = geo.size.height
             let w = geo.size.width
+            let h = geo.size.height
+            let halfH = h / 2
             let fontSize = min(h * 0.78, w * 0.68)
             let splitHeight = max(2, h * 0.018)
+            let isFirstHalf = progress < 0.5
+            let topPhase = min(1, max(0, progress * 2))
+            let bottomPhase = min(1, max(0, (progress - 0.5) * 2))
 
             ZStack {
-                // Matte dark card with subtle top-vs-bottom split-flap lighting.
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            stops: [
-                                .init(color: Color(white: 0.13), location: 0),
-                                .init(color: Color(white: 0.105), location: 0.49),
-                                .init(color: Color(white: 0.095), location: 0.51),
-                                .init(color: Color(white: 0.115), location: 1),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
+                // Static background: new top half + old bottom half (new once settled).
+                VStack(spacing: 0) {
+                    flapHalf(text: current, isTop: true, width: w, fullHeight: h, fontSize: fontSize)
+                    flapHalf(
+                        text: progress >= 1 ? current : previous,
+                        isTop: false,
+                        width: w,
+                        fullHeight: h,
+                        fontSize: fontSize
                     )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .stroke(Color.white.opacity(0.05), lineWidth: 1)
-                    )
+                }
 
-                Text(text)
-                    .font(.system(size: fontSize, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(Color(white: 0.87))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                    .contentTransition(.numericText(countsDown: countsDown))
-                    .animation(.snappy(duration: 0.28), value: text)
+                // Animated flap: old top folding down (0...0.5), then new bottom unfolding (0.5...1).
+                if progress < 1 {
+                    if isFirstHalf {
+                        VStack(spacing: 0) {
+                            flapHalf(text: previous, isTop: true, width: w, fullHeight: h, fontSize: fontSize)
+                                .overlay(Color.black.opacity(0.45 * topPhase))
+                                .rotation3DEffect(
+                                    .degrees(-90 * topPhase),
+                                    axis: (x: 1, y: 0, z: 0),
+                                    anchor: .bottom,
+                                    perspective: 0.35
+                                )
+                            Spacer(minLength: halfH)
+                        }
+                    } else {
+                        VStack(spacing: 0) {
+                            Spacer(minLength: halfH)
+                            flapHalf(text: current, isTop: false, width: w, fullHeight: h, fontSize: fontSize)
+                                .overlay(Color.black.opacity(0.45 * (1 - bottomPhase)))
+                                .rotation3DEffect(
+                                    .degrees(90 * (1 - bottomPhase)),
+                                    axis: (x: 1, y: 0, z: 0),
+                                    anchor: .top,
+                                    perspective: 0.35
+                                )
+                        }
+                    }
+                }
 
-                // Classic center split line.
+                // Classic center split hinge line.
                 Rectangle()
-                    .fill(Color.black.opacity(0.88))
+                    .fill(Color.black.opacity(0.9))
                     .frame(height: splitHeight)
             }
         }
+    }
+
+    private func flapHalf(text: String, isTop: Bool, width: CGFloat, fullHeight: CGFloat, fontSize: CGFloat) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color(white: 0.135), location: 0),
+                            .init(color: Color(white: 0.105), location: 0.49),
+                            .init(color: Color(white: 0.092), location: 0.51),
+                            .init(color: Color(white: 0.118), location: 1),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .stroke(Color.white.opacity(0.05), lineWidth: 1)
+                )
+
+            Text(text)
+                .font(.system(size: fontSize, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(Color(white: 0.87))
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+        }
+        .frame(width: width, height: fullHeight)
+        .frame(width: width, height: fullHeight / 2, alignment: isTop ? .top : .bottom)
+        .clipped()
     }
 }
 

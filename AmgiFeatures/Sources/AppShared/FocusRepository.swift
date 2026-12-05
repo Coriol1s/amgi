@@ -75,6 +75,9 @@ public enum FocusRepository {
                 log.error("Couldn't save merged sessions for \(key): \(error)")
             }
         }
+        if !merged.isEmpty {
+            await recordDayKey(FocusDay.key(day))
+        }
         return merged
     }
 
@@ -84,6 +87,60 @@ public enum FocusRepository {
         FocusLocalStore.addToJournal(session)
         // `sessions(on:)` merges the journal in and saves the result.
         return await sessions(on: session.startedAt)
+    }
+
+    /// Loads all logged sessions across every recorded day (plus any extra
+    /// candidate days such as task dates from before day indexing existed).
+    public static func allSessions(includingDays extraDays: [Date] = []) async -> [FocusSession] {
+        @Dependency(\.planDataClient) var client
+        var dayKeys = await loadDayKeys()
+        for day in extraDays {
+            dayKeys.insert(FocusDay.key(day))
+        }
+        let localJournal = FocusLocalStore.journal()
+        for session in localJournal {
+            dayKeys.insert(FocusDay.key(session.startedAt))
+        }
+
+        var collected: [FocusSession] = localJournal
+        var discoveredKeys: Set<String> = []
+        for dayKey in dayKeys {
+            let key = PlanKeys.focusSessions(dayKey: dayKey)
+            if let data = try? await client.load(key),
+               let decoded = try? decoder().decode([FocusSession].self, from: data),
+               !decoded.isEmpty {
+                collected.append(contentsOf: decoded)
+                discoveredKeys.insert(dayKey)
+            }
+        }
+        if !discoveredKeys.isSubset(of: await loadDayKeys()) {
+            await recordDayKeys(discoveredKeys)
+        }
+        return FocusSession.union([], collected)
+    }
+
+    private static func loadDayKeys() async -> Set<String> {
+        @Dependency(\.planDataClient) var client
+        guard let data = try? await client.load(PlanKeys.focusDays),
+              let keys = try? decoder().decode([String].self, from: data)
+        else { return [] }
+        return Set(keys)
+    }
+
+    private static func recordDayKey(_ dayKey: String) async {
+        await recordDayKeys([dayKey])
+    }
+
+    private static func recordDayKeys(_ newKeys: Set<String>) async {
+        guard !newKeys.isEmpty else { return }
+        @Dependency(\.planDataClient) var client
+        var existing = await loadDayKeys()
+        let before = existing.count
+        existing.formUnion(newKeys)
+        guard existing.count != before else { return }
+        if let data = try? encoder().encode(existing.sorted()) {
+            try? await client.save(PlanKeys.focusDays, data)
+        }
     }
 }
 

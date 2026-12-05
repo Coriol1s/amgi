@@ -8,6 +8,7 @@
 //
 
 import AppCore
+import AppShared
 import SwiftUI
 import Theme
 import UIKit
@@ -17,6 +18,7 @@ struct RingSettingsView: View {
     @Environment(\.palette) private var palette
     @State private var settings = PlanRingSettings.load()
     @State private var previewSubjectID: String?
+    @State private var syncingFromRepo = false
 
     private let subjects: [PlanWidgetSubject] = {
         let stored = (PlanWidgetSnapshotStore.read()?.subjects ?? []).filter { $0.chapters > 0 }
@@ -39,9 +41,22 @@ struct RingSettingsView: View {
         }
         .navigationTitle("Subject Rings")
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            let synced = await PlanRepository.loadRingSettings()
+            if synced != settings {
+                syncingFromRepo = true
+                settings = synced
+                syncingFromRepo = false
+            }
+        }
         .onChange(of: settings) { _, new in
             new.save()
             WidgetCenter.shared.reloadTimelines(ofKind: "VitalsSubjectRingsWidget")
+            guard !syncingFromRepo else { return }
+            Task {
+                await PlanRepository.saveRingSettings(new)
+                PlanSyncHook.request(after: .seconds(2))
+            }
         }
     }
 

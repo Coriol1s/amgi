@@ -798,6 +798,30 @@ private struct FocusFlows: ViewModifier {
                     Text("The timer for \(title) is running. Open its flashcards?")
                 }
             }
+            .alert(
+                "Finish \(focus.active?.title ?? "the running timer")?",
+                isPresented: Binding(get: { focus.switchTarget != nil }, set: { if !$0 { focus.switchTarget = nil } })
+            ) {
+                Button("Finish & Start") { Task { await focus.confirmSwitch() } }
+                Button("Cancel", role: .cancel) { focus.switchTarget = nil }
+            } message: {
+                Text("One timer runs at a time. Log the running one and start \(focus.switchTarget?.title ?? "this task")?")
+            }
+            .alert(
+                focus.message ?? "",
+                isPresented: Binding(get: { focus.message != nil }, set: { if !$0 { focus.message = nil } })
+            ) {
+                Button("OK", role: .cancel) { focus.message = nil }
+            }
+            .modifier(FocusCompletionDialogs(focus: focus))
+    }
+}
+
+private struct FocusCompletionDialogs: ViewModifier {
+    @Bindable var focus: FocusModel
+
+    func body(content: Content) -> some View {
+        content
             .confirmationDialog(
                 focus.finishPrompt?.question ?? "",
                 isPresented: Binding(get: { focus.finishPrompt != nil }, set: { if !$0 { focus.finishPrompt = nil } }),
@@ -810,15 +834,6 @@ private struct FocusFlows: ViewModifier {
                 Button("Not Yet", role: .cancel) {}
             } message: { prompt in
                 Text("Logged \(FocusFormat.duration(prompt.logged)).")
-            }
-            .alert(
-                "Finish \(focus.active?.title ?? "the running timer")?",
-                isPresented: Binding(get: { focus.switchTarget != nil }, set: { if !$0 { focus.switchTarget = nil } })
-            ) {
-                Button("Finish & Start") { Task { await focus.confirmSwitch() } }
-                Button("Cancel", role: .cancel) { focus.switchTarget = nil }
-            } message: {
-                Text("One timer runs at a time. Log the running one and start \(focus.switchTarget?.title ?? "this task")?")
             }
             .confirmationDialog(
                 "Did you finish \(focus.marrowQuestion?.title ?? "it")?",
@@ -854,15 +869,11 @@ private struct FocusFlows: ViewModifier {
                     Text("Marks flashcards completed in your Plan.")
                 }
             }
-            .alert(
-                focus.message ?? "",
-                isPresented: Binding(get: { focus.message != nil }, set: { if !$0 { focus.message = nil } })
-            ) {
-                Button("OK", role: .cancel) { focus.message = nil }
-            }
     }
+}
 
-    private var startTitle: String {
+private extension FocusFlows {
+    var startTitle: String {
         switch focus.startPrompt {
         case .flashcards: "Open flashcards?"
         default: "Open Marrow?"

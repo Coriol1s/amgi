@@ -64,6 +64,8 @@ package final class PlanModel {
 
     @ObservationIgnored @Dependency(\.collectionStore) private var store
     @ObservationIgnored private var mutationGeneration = 0
+    /// Chapters opened via `chapterDeck(chapterID:)`, keyed by the built filtered deck ID.
+    @ObservationIgnored var openedChapterByDeckID: [DeckID: String] = [:]
 
     // MARK: Derived
 
@@ -539,9 +541,6 @@ extension PlanModel {
         guard chapter.tag != nil else { return false }
         return chapterCards[chapter.id].map { $0.total > 0 }
     }
-
-    /// Chapters opened via `chapterDeck(chapterID:)`, keyed by the built filtered deck ID.
-    private var openedChapterByDeckID: [DeckID: String] = [:]
 
     /// Builds a filtered deck of all of a chapter's cards to revise it.
     func chapterDeck(chapterID: String) async -> DeckID? {

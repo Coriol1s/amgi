@@ -18,6 +18,7 @@ import UI
 struct LogQBankView: View {
     let model: PlanModel
     let chapterID: String
+    var onSaved: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.palette) private var palette
@@ -95,9 +96,11 @@ struct LogQBankView: View {
         let result = self.result
         let id = chapterID
         let needsVideo = model.progress(id).video == nil
+        let onSaved = self.onSaved
         Task {
             if needsVideo { await model.set(.video, chapterID: id, done: true, result: nil) }
             await model.set(.qbank, chapterID: id, done: true, result: result)
+            onSaved?()
         }
         dismiss()
     }
@@ -161,6 +164,34 @@ struct PlanSettingsView: View {
             Section("Daily goals") {
                 Stepper("Videos: \(draft.dailyVideoGoal)", value: $draft.dailyVideoGoal, in: 0...10)
                 Stepper("QBanks: \(draft.dailyQBankGoal)", value: $draft.dailyQBankGoal, in: 0...10)
+                Stepper(
+                    "Study hours: \(draft.dailyStudyMinutes == 0 ? "Off" : FocusFormat.duration(TimeInterval(draft.dailyStudyMinutes * 60)))",
+                    value: $draft.dailyStudyMinutes,
+                    in: 0...960,
+                    step: 30
+                )
+            }
+            Section {
+                Picker("Start", selection: $draft.studyStartMinutes) {
+                    ForEach(Array(stride(from: 5 * 60, through: 23 * 60, by: 30)), id: \.self) { m in
+                        Text(PlanSettings.formatStudyMinute(m)).tag(m)
+                    }
+                }
+                let minEnd = max(draft.studyStartMinutes + 60, 6 * 60)
+                Picker("End", selection: $draft.studyEndMinutes) {
+                    ForEach(Array(stride(from: minEnd, through: 28 * 60, by: 30)), id: \.self) { m in
+                        Text(PlanSettings.formatStudyMinute(m)).tag(m)
+                    }
+                }
+                .onChange(of: draft.studyStartMinutes) { _, newStart in
+                    if draft.studyEndMinutes < newStart + 60 {
+                        draft.studyEndMinutes = min(28 * 60, newStart + 60)
+                    }
+                }
+            } header: {
+                Text("Study hours")
+            } footer: {
+                Text("Default is 8:00 AM – 12:00 AM. Used when moving unfinished tasks to your closest free time.")
             }
             Section {
                 Toggle("Morning plan", isOn: $reminders.morningEnabled)
@@ -440,5 +471,76 @@ struct MarrowPromptHelpView: View {
             Text(text)
         }
         .padding(.vertical, 4)
+    }
+}
+
+// MARK: - Up Next Systems
+
+struct UpNextSystemsSheet: View {
+    let model: PlanModel
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        List {
+            if model.state.syllabus.subjects.isEmpty {
+                ContentUnavailableView(
+                    "No subjects yet",
+                    systemImage: "books.vertical",
+                    description: Text("Import decks or add a subject first to choose systems for Up Next.")
+                )
+            } else {
+                Section {
+                    Text("Systems you study automatically appear in Up Next. Turn systems on or off here to pin extra subjects or hide finished ones.")
+                        .amgiFont(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                }
+
+                ForEach(model.state.syllabus.subjects) { subject in
+                    if !subject.systems.isEmpty {
+                        Section(subject.name) {
+                            ForEach(subject.systems) { system in
+                                systemRow(system, subject: subject)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Up Next Systems")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { dismiss() }
+            }
+        }
+    }
+
+    private func systemRow(_ system: PlanSystem, subject: PlanSubject) -> some View {
+        let tally = PlanMath.tally(system.chapters, progress: model.state.progress)
+        let remaining = max(0, tally.chapters - tally.complete)
+        let dotColor = model.color(for: model.subjectTags.tag(forSubjectName: subject.name)) ?? palette.accent
+        let binding = Binding(
+            get: { model.isSystemShownInUpNext(system.id) },
+            set: { shown in
+                Task { await model.setSystemVisibility(systemID: system.id, shown: shown) }
+            }
+        )
+        return Toggle(isOn: binding) {
+            HStack(spacing: AmgiSpacing.sm) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 8, height: 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(system.name)
+                        .amgiFont(.bodyEmphasis)
+                        .foregroundStyle(palette.textPrimary)
+                    Text(remaining == 0 ? "All \(tally.chapters) chapters complete" : "\(remaining) of \(tally.chapters) chapters left")
+                        .amgiFont(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                }
+            }
+        }
     }
 }

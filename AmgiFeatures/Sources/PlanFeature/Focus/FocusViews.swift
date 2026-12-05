@@ -27,6 +27,8 @@ enum FocusStyle {
     static let onActionBlue = hex("#0B1F3A") ?? Color(red: 0.04, green: 0.12, blue: 0.23)
     /// The timer's red when a task has no subject colour.
     static let ecgRed = hex("#FF453A") ?? Color(red: 1, green: 0.27, blue: 0.23)
+    /// Calm teal accent for break countdowns.
+    static let breakTeal = hex("#2CC8A2") ?? Color(red: 0.17, green: 0.78, blue: 0.64)
 
     static func hex(_ value: String) -> Color? {
         UIColor(amgiHex: value).map { Color(uiColor: $0) }
@@ -95,6 +97,8 @@ package struct FocusSheetView: View {
         Group {
             if let active = focus.active {
                 content(active)
+            } else if let brk = focus.activeBreak {
+                breakContent(brk)
             } else {
                 ContentUnavailableView("No timer running", systemImage: FocusStyle.symbol, description: Text("Tap ▶ on a task in the Calendar to start one."))
             }
@@ -122,9 +126,19 @@ package struct FocusSheetView: View {
         return TimelineView(.periodic(from: .now, by: 1)) { context in
             let now = context.date
             let stopped = active.isStopped(at: now)
-            VStack(spacing: AmgiSpacing.lg) {
-                // Top bar: subject badge + fullscreen button.
-                ZStack {
+            let elapsed = active.elapsed(at: now)
+            let planned = max(1, active.plannedSeconds)
+            let displayed = mode == .countdown ? max(0, planned - elapsed) : elapsed
+            let progress = mode == .countdown
+                ? min(1, max(0, (planned - elapsed) / planned))
+                : min(1, max(0, elapsed / planned))
+
+            VStack(spacing: AmgiSpacing.md) {
+                HStack(spacing: AmgiSpacing.sm) {
+                    FocusSoundButton(tint: color, darkSurface: false)
+
+                    Spacer(minLength: AmgiSpacing.xs)
+
                     let badge = FocusStyle.badge(active)
                     if !badge.isEmpty {
                         Text(badge)
@@ -133,41 +147,41 @@ package struct FocusSheetView: View {
                             .padding(.horizontal, AmgiSpacing.md)
                             .padding(.vertical, 6)
                             .background(Capsule().fill(color.opacity(0.2)))
+                            .lineLimit(1)
                     }
-                    HStack {
-                        Spacer()
-                        Button {
-                            isFullscreen = true
-                        } label: {
-                            Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(palette.textSecondary)
-                                .frame(width: 40, height: 40)
-                                .background(Circle().fill(palette.surfaceElevated))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Fullscreen timer")
+
+                    Spacer(minLength: AmgiSpacing.xs)
+
+                    Button {
+                        isFullscreen = true
+                    } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(palette.textSecondary)
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(palette.surfaceElevated))
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Fullscreen timer")
                 }
                 .padding(.horizontal, AmgiSpacing.lg)
-                .padding(.top, AmgiSpacing.lg)
+                .padding(.top, AmgiSpacing.md)
 
-                Text(active.title)
-                    .amgiFont(size: 28, weight: .bold, relativeTo: .largeTitle)
-                    .foregroundStyle(palette.textPrimary)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.7)
-                    .padding(.horizontal, AmgiSpacing.lg)
-
-                FocusClockModePicker(mode: clockMode, tint: color, darkSurface: false)
-
-                Spacer(minLength: 0)
+                VStack(spacing: AmgiSpacing.xs) {
+                    Text(active.title)
+                        .amgiFont(size: 24, weight: .bold, relativeTo: .title2)
+                        .foregroundStyle(palette.textPrimary)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.75)
+                    FocusClockModePicker(mode: clockMode, tint: color, darkSurface: false)
+                }
+                .padding(.horizontal, AmgiSpacing.lg)
 
                 FlipClockTimerCard(
-                    active: active,
-                    now: now,
-                    mode: mode,
+                    displayedSeconds: displayed,
+                    progress: progress,
+                    isCountdown: mode == .countdown,
                     color: color,
                     isFullscreen: false
                 )
@@ -175,31 +189,28 @@ package struct FocusSheetView: View {
 
                 FocusClockSubtitle(active: active, now: now, mode: mode, darkSurface: false)
 
-                if let link = FocusSheetActions.linkTitle(active) {
-                    Button {
-                        FocusSheetActions.openLink(active, focus: focus, onStudyDeck: onStudyDeck)
-                    } label: {
-                        Label(link, systemImage: "arrow.up.right")
-                            .labelStyle(TrailingIconLabelStyle())
-                            .amgiFont(.bodyEmphasis)
-                            .foregroundStyle(palette.textPrimary)
-                            .padding(.horizontal, AmgiSpacing.xl)
-                            .frame(minHeight: 50)
-                            .background(RoundedRectangle(cornerRadius: AmgiRadius.control, style: .continuous).fill(palette.surfaceElevated))
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Spacer(minLength: 0)
-
                 HStack(spacing: AmgiSpacing.md) {
+                    if let link = FocusSheetActions.linkTitle(active) {
+                        Button {
+                            FocusSheetActions.openLink(active, focus: focus, onStudyDeck: onStudyDeck)
+                        } label: {
+                            Label(link, systemImage: "arrow.up.right")
+                                .labelStyle(TrailingIconLabelStyle())
+                                .amgiFont(.bodyEmphasis)
+                                .foregroundStyle(palette.textPrimary)
+                                .padding(.horizontal, AmgiSpacing.lg)
+                                .frame(minHeight: 52)
+                                .background(Capsule().fill(palette.surfaceElevated))
+                        }
+                        .buttonStyle(.plain)
+                    }
                     Button {
                         Task { await focus.togglePause() }
                     } label: {
                         Label(stopped ? "Resume" : "Pause", systemImage: stopped ? "play.fill" : "pause.fill")
                             .amgiFont(.bodyEmphasis)
                             .foregroundStyle(palette.textPrimary)
-                            .frame(maxWidth: .infinity, minHeight: 56)
+                            .frame(maxWidth: .infinity, minHeight: 52)
                             .background(Capsule().fill(palette.surfaceElevated))
                     }
                     .buttonStyle(.plain)
@@ -209,13 +220,112 @@ package struct FocusSheetView: View {
                         Label("Finish & Log", systemImage: "checkmark.circle")
                             .amgiFont(.bodyEmphasis)
                             .foregroundStyle(FocusStyle.onActionBlue)
-                            .frame(maxWidth: .infinity, minHeight: 56)
+                            .frame(maxWidth: .infinity, minHeight: 52)
                             .background(Capsule().fill(FocusStyle.actionBlue))
                     }
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, AmgiSpacing.lg)
-                .padding(.bottom, AmgiSpacing.lg)
+                .padding(.bottom, AmgiSpacing.md)
+            }
+            .onChange(of: Int(now.timeIntervalSinceReferenceDate)) { _, _ in
+                focus.checkCountdownChime(now: now)
+            }
+        }
+    }
+
+    private func breakContent(_ brk: FocusBreak) -> some View {
+        let color = FocusStyle.breakTeal
+        return TimelineView(.periodic(from: .now, by: 1)) { context in
+            let now = context.date
+            VStack(spacing: AmgiSpacing.md) {
+                HStack(spacing: AmgiSpacing.sm) {
+                    FocusSoundButton(tint: color, darkSurface: false)
+
+                    Spacer()
+
+                    Text("Break")
+                        .amgiFont(.captionBold)
+                        .foregroundStyle(color)
+                        .padding(.horizontal, AmgiSpacing.md)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(color.opacity(0.2)))
+
+                    Spacer()
+
+                    Button {
+                        isFullscreen = true
+                    } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(palette.textSecondary)
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(palette.surfaceElevated))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Fullscreen break")
+                }
+                .padding(.horizontal, AmgiSpacing.lg)
+                .padding(.top, AmgiSpacing.md)
+
+                if let after = brk.afterTitle {
+                    Text("After \(after)")
+                        .amgiFont(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                }
+
+                FlipClockTimerCard(
+                    displayedSeconds: brk.remaining(at: now),
+                    progress: brk.fraction(at: now),
+                    isCountdown: true,
+                    color: color,
+                    isFullscreen: false
+                )
+                .padding(.horizontal, AmgiSpacing.lg)
+
+                FocusBreakSubtitle(brk: brk, darkSurface: false)
+
+                HStack(spacing: AmgiSpacing.md) {
+                    Button {
+                        focus.toggleBreakPause()
+                    } label: {
+                        Label(brk.isPaused ? "Resume" : "Pause", systemImage: brk.isPaused ? "play.fill" : "pause.fill")
+                            .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(palette.textPrimary)
+                            .frame(maxWidth: .infinity, minHeight: 52)
+                            .background(Capsule().fill(palette.surfaceElevated))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        focus.extendBreak(minutes: 5)
+                    } label: {
+                        Text("+5m")
+                            .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(palette.textPrimary)
+                            .padding(.horizontal, AmgiSpacing.lg)
+                            .frame(minHeight: 52)
+                            .background(Capsule().fill(palette.surfaceElevated))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        Task { await focus.endBreak(reopenNextUp: true) }
+                    } label: {
+                        Label("End Break", systemImage: "arrow.right.circle")
+                            .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(FocusStyle.onActionBlue)
+                            .frame(maxWidth: .infinity, minHeight: 52)
+                            .background(Capsule().fill(FocusStyle.actionBlue))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, AmgiSpacing.lg)
+                .padding(.bottom, AmgiSpacing.md)
+            }
+            .onChange(of: Int(now.timeIntervalSinceReferenceDate)) { _, _ in
+                focus.checkCountdownChime(now: now)
             }
         }
     }
@@ -240,6 +350,9 @@ private enum FocusSheetActions {
                 }
             }
         } else {
+            if active.kind == .video {
+                FocusAudioPlayer.shared.pauseForVideo()
+            }
             FocusMarrow.open()
         }
     }
@@ -258,123 +371,319 @@ private struct FocusFullscreenView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let active = focus.active {
-                let color = FocusStyle.color(active)
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    let now = context.date
-                    let stopped = active.isStopped(at: now)
-                    VStack(spacing: AmgiSpacing.lg) {
-                        // Top bar: mode switcher, Open Marrow on top, exit fullscreen.
-                        HStack(spacing: AmgiSpacing.md) {
-                            FocusClockModePicker(mode: $clockMode, tint: color, darkSurface: true)
-
-                            Spacer(minLength: AmgiSpacing.sm)
-
-                            if let link = FocusSheetActions.linkTitle(active) {
-                                Button {
-                                    FocusSheetActions.openLink(active, focus: focus, onStudyDeck: onStudyDeck)
-                                } label: {
-                                    Label(link, systemImage: "arrow.up.right")
-                                        .labelStyle(TrailingIconLabelStyle())
-                                        .amgiFont(.captionBold)
-                                        .foregroundStyle(Color.white)
-                                        .padding(.horizontal, AmgiSpacing.lg)
-                                        .frame(height: 38)
-                                        .background(Capsule().fill(color.opacity(0.26)))
-                                        .overlay(Capsule().stroke(color.opacity(0.55), lineWidth: 1))
-                                }
-                                .buttonStyle(.plain)
-                            }
-
-                            Spacer(minLength: AmgiSpacing.sm)
-
-                            Button {
-                                dismiss()
-                            } label: {
-                                Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(Color(white: 0.78))
-                                    .frame(width: 38, height: 38)
-                                    .background(Circle().fill(Color(white: 0.14)))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Exit fullscreen")
-                        }
-                        .padding(.horizontal, AmgiSpacing.lg)
-                        .padding(.top, AmgiSpacing.md)
-
-                        Spacer(minLength: 0)
-
-                        FlipClockTimerCard(
-                            active: active,
-                            now: now,
-                            mode: clockMode,
-                            color: color,
-                            isFullscreen: true
-                        )
-                        .padding(.horizontal, AmgiSpacing.xl)
-
-                        VStack(spacing: 4) {
-                            Text(active.title)
-                                .amgiFont(.bodyEmphasis)
-                                .foregroundStyle(Color(white: 0.72))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                            FocusClockSubtitle(active: active, now: now, mode: clockMode, darkSurface: true)
-                        }
-                        .padding(.horizontal, AmgiSpacing.lg)
-
-                        Spacer(minLength: 0)
-
-                        HStack(spacing: AmgiSpacing.md) {
-                            Button {
-                                Task { await focus.togglePause() }
-                            } label: {
-                                Label(stopped ? "Resume" : "Pause", systemImage: stopped ? "play.fill" : "pause.fill")
-                                    .amgiFont(.bodyEmphasis)
-                                    .foregroundStyle(Color.white)
-                                    .padding(.horizontal, AmgiSpacing.xl)
-                                    .frame(minWidth: 136, minHeight: 48)
-                                    .background(Capsule().fill(Color(white: 0.14)))
-                            }
-                            .buttonStyle(.plain)
-
-                            Button {
-                                dismiss()
-                                Task { await focus.finish() }
-                            } label: {
-                                Label("Finish & Log", systemImage: "checkmark.circle")
-                                    .amgiFont(.bodyEmphasis)
-                                    .foregroundStyle(FocusStyle.onActionBlue)
-                                    .padding(.horizontal, AmgiSpacing.xl)
-                                    .frame(minWidth: 156, minHeight: 48)
-                                    .background(Capsule().fill(FocusStyle.actionBlue))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.bottom, AmgiSpacing.lg)
-                    }
-                    .onChange(of: stopped) { _, isStopped in
-                        UIApplication.shared.isIdleTimerDisabled = !isStopped
-                    }
-                    .onAppear {
-                        UIApplication.shared.isIdleTimerDisabled = !stopped
-                    }
-                }
+                activeFullscreen(active)
+            } else if let brk = focus.activeBreak {
+                breakFullscreen(brk)
             }
         }
         .overlay(alignment: .top) { FocusToastBanner(focus: focus) }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
-        .onChange(of: focus.active == nil) { _, ended in
+        .onChange(of: focus.active == nil && focus.activeBreak == nil) { _, ended in
             if ended { dismiss() }
         }
         .onDisappear {
+            #if canImport(UIKit)
             UIApplication.shared.isIdleTimerDisabled = false
+            #endif
+        }
+    }
+
+    private func activeFullscreen(_ active: ActiveFocus) -> some View {
+        let color = FocusStyle.color(active)
+        return TimelineView(.periodic(from: .now, by: 1)) { context in
+            let now = context.date
+            let stopped = active.isStopped(at: now)
+            let elapsed = active.elapsed(at: now)
+            let planned = max(1, active.plannedSeconds)
+            let displayed = clockMode == .countdown ? max(0, planned - elapsed) : elapsed
+            let progress = clockMode == .countdown
+                ? min(1, max(0, (planned - elapsed) / planned))
+                : min(1, max(0, elapsed / planned))
+
+            VStack(spacing: AmgiSpacing.md) {
+                HStack(spacing: AmgiSpacing.sm) {
+                    FocusClockModePicker(mode: $clockMode, tint: color, darkSurface: true)
+                    FocusSoundButton(tint: color, darkSurface: true)
+
+                    Spacer(minLength: AmgiSpacing.xs)
+
+                    if let link = FocusSheetActions.linkTitle(active) {
+                        Button {
+                            FocusSheetActions.openLink(active, focus: focus, onStudyDeck: onStudyDeck)
+                        } label: {
+                            Label(link, systemImage: "arrow.up.right")
+                                .labelStyle(TrailingIconLabelStyle())
+                                .amgiFont(.captionBold)
+                                .foregroundStyle(Color.white)
+                                .padding(.horizontal, AmgiSpacing.lg)
+                                .frame(height: 38)
+                                .background(Capsule().fill(color.opacity(0.26)))
+                                .overlay(Capsule().stroke(color.opacity(0.55), lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Spacer(minLength: AmgiSpacing.xs)
+
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Color(white: 0.78))
+                            .frame(width: 38, height: 38)
+                            .background(Circle().fill(Color(white: 0.14)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Exit fullscreen")
+                }
+                .padding(.horizontal, AmgiSpacing.lg)
+                .padding(.top, AmgiSpacing.sm)
+
+                FlipClockTimerCard(
+                    displayedSeconds: displayed,
+                    progress: progress,
+                    isCountdown: clockMode == .countdown,
+                    color: color,
+                    isFullscreen: true
+                )
+                .padding(.horizontal, AmgiSpacing.lg)
+
+                HStack(spacing: AmgiSpacing.md) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(active.title)
+                            .amgiFont(.captionBold)
+                            .foregroundStyle(Color(white: 0.78))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                        FocusClockSubtitle(active: active, now: now, mode: clockMode, darkSurface: true)
+                    }
+
+                    Spacer(minLength: AmgiSpacing.sm)
+
+                    Button {
+                        Task { await focus.togglePause() }
+                    } label: {
+                        Label(stopped ? "Resume" : "Pause", systemImage: stopped ? "play.fill" : "pause.fill")
+                            .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, AmgiSpacing.lg)
+                            .frame(height: 44)
+                            .background(Capsule().fill(Color(white: 0.14)))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        dismiss()
+                        Task { await focus.finish() }
+                    } label: {
+                        Label("Finish & Log", systemImage: "checkmark.circle")
+                            .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(FocusStyle.onActionBlue)
+                            .padding(.horizontal, AmgiSpacing.lg)
+                            .frame(height: 44)
+                            .background(Capsule().fill(FocusStyle.actionBlue))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, AmgiSpacing.lg)
+                .padding(.bottom, AmgiSpacing.sm)
+            }
+            .onChange(of: stopped) { _, isStopped in
+                #if canImport(UIKit)
+                UIApplication.shared.isIdleTimerDisabled = !isStopped
+                #endif
+            }
+            .onChange(of: Int(now.timeIntervalSinceReferenceDate)) { _, _ in
+                focus.checkCountdownChime(now: now)
+            }
+            .onAppear {
+                #if canImport(UIKit)
+                UIApplication.shared.isIdleTimerDisabled = !stopped
+                #endif
+            }
+        }
+    }
+
+    private func breakFullscreen(_ brk: FocusBreak) -> some View {
+        let color = FocusStyle.breakTeal
+        return TimelineView(.periodic(from: .now, by: 1)) { context in
+            let now = context.date
+            VStack(spacing: AmgiSpacing.md) {
+                HStack(spacing: AmgiSpacing.sm) {
+                    Text("BREAK")
+                        .amgiFont(.captionBold)
+                        .foregroundStyle(color)
+                        .padding(.horizontal, AmgiSpacing.md)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(color.opacity(0.22)))
+                    FocusSoundButton(tint: color, darkSurface: true)
+
+                    Spacer()
+
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Color(white: 0.78))
+                            .frame(width: 38, height: 38)
+                            .background(Circle().fill(Color(white: 0.14)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Exit fullscreen")
+                }
+                .padding(.horizontal, AmgiSpacing.lg)
+                .padding(.top, AmgiSpacing.sm)
+
+                FlipClockTimerCard(
+                    displayedSeconds: brk.remaining(at: now),
+                    progress: brk.fraction(at: now),
+                    isCountdown: true,
+                    color: color,
+                    isFullscreen: true
+                )
+                .padding(.horizontal, AmgiSpacing.lg)
+
+                HStack(spacing: AmgiSpacing.md) {
+                    FocusBreakSubtitle(brk: brk, darkSurface: true)
+
+                    Spacer(minLength: AmgiSpacing.sm)
+
+                    Button {
+                        focus.toggleBreakPause()
+                    } label: {
+                        Label(brk.isPaused ? "Resume" : "Pause", systemImage: brk.isPaused ? "play.fill" : "pause.fill")
+                            .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, AmgiSpacing.lg)
+                            .frame(height: 44)
+                            .background(Capsule().fill(Color(white: 0.14)))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        focus.extendBreak(minutes: 5)
+                    } label: {
+                        Text("+5m")
+                            .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, AmgiSpacing.md)
+                            .frame(height: 44)
+                            .background(Capsule().fill(Color(white: 0.14)))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        dismiss()
+                        Task { await focus.endBreak(reopenNextUp: true) }
+                    } label: {
+                        Label("End Break", systemImage: "arrow.right.circle")
+                            .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(FocusStyle.onActionBlue)
+                            .padding(.horizontal, AmgiSpacing.lg)
+                            .frame(height: 44)
+                            .background(Capsule().fill(FocusStyle.actionBlue))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, AmgiSpacing.lg)
+                .padding(.bottom, AmgiSpacing.sm)
+            }
+            .onChange(of: brk.isPaused) { _, isPaused in
+                #if canImport(UIKit)
+                UIApplication.shared.isIdleTimerDisabled = !isPaused
+                #endif
+            }
+            .onChange(of: Int(now.timeIntervalSinceReferenceDate)) { _, _ in
+                focus.checkCountdownChime(now: now)
+            }
+            .onAppear {
+                #if canImport(UIKit)
+                UIApplication.shared.isIdleTimerDisabled = !brk.isPaused
+                #endif
+            }
         }
     }
 }
 
-// MARK: - FlipClock components
+// MARK: - Ambient brown noise & FlipClock components
+
+private struct FocusSoundButton: View {
+    let tint: Color
+    let darkSurface: Bool
+
+    @State private var audio = FocusAudioPlayer.shared
+    @State private var showControls = false
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Button {
+                audio.toggle()
+            } label: {
+                Image(systemName: audio.isPlaying ? "speaker.wave.2.fill" : "speaker.slash")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(audio.isPlaying ? Color.white : (darkSurface ? Color(white: 0.72) : palette.textSecondary))
+                    .frame(width: 34, height: 36)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(audio.isPlaying ? "Pause brown noise" : "Play brown noise")
+
+            Button {
+                showControls = true
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(audio.isPlaying ? Color.white.opacity(0.9) : (darkSurface ? Color(white: 0.6) : palette.textTertiary))
+                    .frame(width: 28, height: 36)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Brown noise settings")
+            .popover(isPresented: $showControls) {
+                VStack(alignment: .leading, spacing: AmgiSpacing.md) {
+                    HStack {
+                        Label("Brown Noise", systemImage: "waveform")
+                            .amgiFont(.bodyEmphasis)
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { audio.isPlaying },
+                            set: { on in if on { audio.start() } else { audio.stop() } }
+                        ))
+                        .labelsHidden()
+                    }
+                    Picker("Tone", selection: $audio.tone) {
+                        ForEach(BrownNoiseTone.allCases) { t in
+                            Text(t.title).tag(t)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Volume").amgiFont(.caption).foregroundStyle(palette.textSecondary)
+                        Slider(value: $audio.volume, in: 0.05...1.0)
+                    }
+                    Toggle("Chime when time finishes", isOn: $audio.chimeEnabled)
+                        .amgiFont(.caption)
+                    Text("Keeps playing in the background during QBank and flashcards. Pauses automatically for videos.")
+                        .amgiFont(.micro)
+                        .foregroundStyle(palette.textSecondary)
+                }
+                .padding(AmgiSpacing.lg)
+                .frame(width: 290)
+                .presentationCompactAdaptation(.popover)
+            }
+        }
+        .padding(.horizontal, 4)
+        .background(
+            Capsule().fill(
+                audio.isPlaying
+                    ? tint.opacity(darkSurface ? 0.45 : 0.85)
+                    : (darkSurface ? Color(white: 0.14) : palette.surfaceElevated)
+            )
+        )
+    }
+}
 
 private struct FocusClockModePicker: View {
     @Binding var mode: FocusClockMode
@@ -436,7 +745,7 @@ private struct FocusClockSubtitle: View {
                 }
             } else {
                 Text("\(FocusFormat.duration(active.plannedSeconds)) planned")
-                    .amgiFont(.body)
+                    .amgiFont(.caption)
                     .foregroundStyle(secondary)
                 if stopped {
                     Text("· Paused")
@@ -448,30 +757,33 @@ private struct FocusClockSubtitle: View {
     }
 }
 
-/// Split-flap clock framed by a rounded-rectangle progress border.
+private struct FocusBreakSubtitle: View {
+    let brk: FocusBreak
+    let darkSurface: Bool
+
+    var body: some View {
+        let secondary = darkSurface ? Color(white: 0.62) : Color.secondary
+        HStack(spacing: 6) {
+            Text("\(FocusFormat.duration(brk.durationSeconds)) break")
+                .amgiFont(.caption)
+                .foregroundStyle(secondary)
+            if brk.isPaused {
+                Text("· Paused")
+                    .amgiFont(.captionBold)
+                    .foregroundStyle(secondary)
+            }
+        }
+    }
+}
+
+/// Large split-flap clock framed by a rounded-rectangle progress border.
+/// Scales to occupy most of the sheet or fullscreen display.
 private struct FlipClockTimerCard: View {
-    let active: ActiveFocus
-    let now: Date
-    let mode: FocusClockMode
+    let displayedSeconds: TimeInterval
+    let progress: Double
+    let isCountdown: Bool
     let color: Color
     let isFullscreen: Bool
-
-    private var elapsed: TimeInterval { active.elapsed(at: now) }
-    private var planned: TimeInterval { max(1, active.plannedSeconds) }
-
-    private var displayedSeconds: TimeInterval {
-        switch mode {
-        case .timer: elapsed
-        case .countdown: max(0, planned - elapsed)
-        }
-    }
-
-    private var progress: Double {
-        switch mode {
-        case .timer: min(1, max(0, elapsed / planned))
-        case .countdown: min(1, max(0, (planned - elapsed) / planned))
-        }
-    }
 
     private var segments: [String] {
         let total = max(0, Int(displayedSeconds.rounded(.down)))
@@ -486,16 +798,16 @@ private struct FlipClockTimerCard: View {
 
     var body: some View {
         let count = segments.count
-        let outerRadius: CGFloat = isFullscreen ? 34 : 26
-        let innerRadius: CGFloat = isFullscreen ? 24 : 18
-        let borderWidth: CGFloat = isFullscreen ? 6 : 5
-        let inset: CGFloat = isFullscreen ? 18 : 14
-        let spacing: CGFloat = isFullscreen ? 16 : 12
-        let aspect: CGFloat = count == 3 ? 2.65 : 1.85
+        let outerRadius: CGFloat = isFullscreen ? 36 : 28
+        let innerRadius: CGFloat = isFullscreen ? 26 : 18
+        let borderWidth: CGFloat = isFullscreen ? 7 : 5
+        let inset: CGFloat = isFullscreen ? 20 : 14
+        let spacing: CGFloat = isFullscreen ? 18 : 12
+        let aspect: CGFloat = count == 3 ? 2.35 : 1.62
 
         GeometryReader { geo in
-            let availW = geo.size.width
-            let availH = geo.size.height
+            let availW = max(120, geo.size.width)
+            let availH = max(100, geo.size.height)
             let frameW = min(availW, availH * aspect)
             let frameH = frameW / aspect
             let cardW = (frameW - inset * 2 - spacing * CGFloat(count - 1)) / CGFloat(count)
@@ -526,7 +838,7 @@ private struct FlipClockTimerCard: View {
                         FlipDigitTile(
                             text: text,
                             cornerRadius: innerRadius,
-                            countsDown: mode == .countdown
+                            countsDown: isCountdown
                         )
                         .frame(width: max(20, cardW), height: max(20, cardH))
                     }
@@ -536,12 +848,12 @@ private struct FlipClockTimerCard: View {
             .frame(width: frameW, height: frameH)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: isFullscreen ? 760 : 420)
-        .frame(height: isFullscreen ? nil : 210)
-        .frame(maxHeight: isFullscreen ? 380 : 220)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(minHeight: isFullscreen ? 200 : 180)
+        .layoutPriority(1)
         .animation(AmgiMotion.standard, value: progress)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(mode == .countdown ? "Remaining" : "Elapsed") \(FocusFormat.clock(displayedSeconds))")
+        .accessibilityLabel("\(isCountdown ? "Remaining" : "Elapsed") \(FocusFormat.clock(displayedSeconds))")
     }
 }
 
@@ -817,6 +1129,41 @@ struct FocusMiniBar: View {
             .padding(.horizontal, AmgiSpacing.md)
             .padding(.bottom, AmgiSpacing.sm)
             .transition(AmgiMotion.slide(from: .bottom))
+        } else if let brk = focus.activeBreak {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let paused = brk.isPaused
+                HStack(spacing: AmgiSpacing.md) {
+                    FocusGlyph(color: FocusStyle.breakTeal, size: 48)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("Break")
+                            .amgiFont(.captionBold)
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+                        Text(FocusFormat.clock(brk.remaining(at: context.date)))
+                            .amgiFont(size: 24, weight: .semibold, relativeTo: .title2)
+                            .monospacedDigit()
+                            .foregroundStyle(paused ? palette.textSecondary : palette.textPrimary)
+                    }
+                    Spacer(minLength: 0)
+                    roundButton(paused ? "play.fill" : "pause.fill", label: paused ? "Resume break" : "Pause break") {
+                        focus.toggleBreakPause()
+                    }
+                    roundButton("stop.fill", label: "End break") {
+                        Task { await focus.endBreak(reopenNextUp: true) }
+                    }
+                }
+                .padding(.vertical, AmgiSpacing.sm)
+                .padding(.horizontal, AmgiSpacing.sm)
+                .amgiMaterial(.regular, in: Capsule(), interactive: true)
+                .contentShape(Capsule())
+                .onTapGesture { focus.showSheet = true }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Break timer")
+                .accessibilityAddTraits(.isButton)
+            }
+            .padding(.horizontal, AmgiSpacing.md)
+            .padding(.bottom, AmgiSpacing.sm)
+            .transition(AmgiMotion.slide(from: .bottom))
         }
     }
 
@@ -864,7 +1211,9 @@ private struct FocusFlows: ViewModifier {
             }
             .sheet(item: $focus.qbankTarget) { target in
                 NavigationStack {
-                    LogQBankView(model: PlanModel.shared, chapterID: target.chapterID)
+                    LogQBankView(model: PlanModel.shared, chapterID: target.chapterID) {
+                        Task { await focus.qbankSheetDidSave(chapterID: target.chapterID) }
+                    }
                 }
             }
             .alert(
@@ -874,7 +1223,12 @@ private struct FocusFlows: ViewModifier {
             ) { prompt in
                 switch prompt {
                 case .marrow:
-                    Button("Open Marrow") { FocusMarrow.open() }
+                    Button("Open Marrow") {
+                        if focus.active?.kind == .video {
+                            FocusAudioPlayer.shared.pauseForVideo()
+                        }
+                        FocusMarrow.open()
+                    }
                 case .flashcards:
                     Button("Open Flashcards") {
                         Task {
@@ -962,6 +1316,13 @@ private struct FocusCompletionDialogs: ViewModifier {
                     Text("Marks flashcards completed in your Plan.")
                 }
             }
+            .sheet(item: $focus.nextUpPrompt) { prompt in
+                NavigationStack {
+                    FocusNextUpSheet(prompt: prompt)
+                }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
     }
 }
 
@@ -997,5 +1358,289 @@ private struct FocusToastBanner: View {
                     }
                 }
         }
+    }
+}
+
+private struct FocusNextUpSheet: View {
+    private enum NextChoice: Hashable {
+        case item(chapterID: String, kind: PlanItemKind)
+        case breakTimer
+    }
+
+    let prompt: FocusNextUpPrompt
+
+    @State private var focus = FocusModel.shared
+    @State private var choice: NextChoice
+    @State private var minutes: Int
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.palette) private var palette
+
+    private static let presets = [5, 10, 15, 20, 30, 45, 60]
+
+    init(prompt: FocusNextUpPrompt) {
+        self.prompt = prompt
+        if let first = prompt.remainingKinds.first {
+            _choice = State(initialValue: .item(chapterID: prompt.chapterID, kind: first))
+            _minutes = State(initialValue: first == .flashcards ? 20 : 30)
+        } else if let nextID = prompt.nextChapterID {
+            _choice = State(initialValue: .item(chapterID: nextID, kind: .video))
+            _minutes = State(initialValue: 30)
+        } else {
+            _choice = State(initialValue: .breakTimer)
+            _minutes = State(initialValue: 10)
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: AmgiSpacing.lg) {
+                headerCard
+                choicesSection
+                durationSection
+                actionsSection
+            }
+            .padding(AmgiSpacing.lg)
+        }
+        .background(palette.background)
+        .navigationTitle("What's next?")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Done") { closeWithoutStarting() }
+            }
+        }
+    }
+
+    private var headerCard: some View {
+        VStack(alignment: .leading, spacing: AmgiSpacing.xs) {
+            Label("Finished \(prompt.completedTitle)", systemImage: "checkmark.circle.fill")
+                .amgiFont(.bodyEmphasis)
+                .foregroundStyle(palette.positive)
+            Text("\(prompt.subjectName) › \(prompt.systemName)")
+                .amgiFont(.caption)
+                .foregroundStyle(palette.textSecondary)
+            if prompt.remainingKinds.isEmpty {
+                Text("Chapter complete! Ready to start the next chapter or take a break.")
+                    .amgiFont(.captionBold)
+                    .foregroundStyle(palette.textPrimary)
+                    .padding(.top, AmgiSpacing.xxs)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(AmgiSpacing.md)
+        .background(
+            RoundedRectangle(cornerRadius: AmgiRadius.control, style: .continuous)
+                .fill(palette.surfaceElevated)
+        )
+    }
+
+    private var choicesSection: some View {
+        VStack(alignment: .leading, spacing: AmgiSpacing.sm) {
+            Text(prompt.remainingKinds.isEmpty ? "Next step" : "Up next in this chapter")
+                .amgiFont(.captionBold)
+                .foregroundStyle(palette.textSecondary)
+
+            ForEach(prompt.remainingKinds) { kind in
+                choiceRow(
+                    title: "Start \(kind.title)",
+                    subtitle: "Continue this chapter",
+                    symbol: kind.symbol,
+                    tint: tint(for: kind),
+                    target: .item(chapterID: prompt.chapterID, kind: kind),
+                    defaultMinutes: kind == .flashcards ? 20 : 30
+                )
+            }
+
+            if prompt.remainingKinds.isEmpty,
+               let nextID = prompt.nextChapterID,
+               let nextName = prompt.nextChapterName {
+                choiceRow(
+                    title: "Start Next Chapter",
+                    subtitle: "Video · \(nextName)",
+                    symbol: "play.rectangle.fill",
+                    tint: palette.accent,
+                    target: .item(chapterID: nextID, kind: .video),
+                    defaultMinutes: 30
+                )
+            }
+
+            choiceRow(
+                title: "Take a Break",
+                subtitle: "Rest countdown before continuing",
+                symbol: "cup.and.saucer.fill",
+                tint: FocusStyle.breakTeal,
+                target: .breakTimer,
+                defaultMinutes: 10
+            )
+        }
+    }
+
+    private func choiceRow(
+        title: String,
+        subtitle: String,
+        symbol: String,
+        tint: Color,
+        target: NextChoice,
+        defaultMinutes: Int
+    ) -> some View {
+        let selected = choice == target
+        return Button {
+            choice = target
+            minutes = defaultMinutes
+        } label: {
+            HStack(spacing: AmgiSpacing.md) {
+                Image(systemName: symbol)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(tint.opacity(0.16)))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .amgiFont(.bodyEmphasis)
+                        .foregroundStyle(palette.textPrimary)
+                    Text(subtitle)
+                        .amgiFont(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 0)
+
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(selected ? tint : palette.textSecondary.opacity(0.4))
+            }
+            .padding(AmgiSpacing.md)
+            .background(
+                RoundedRectangle(cornerRadius: AmgiRadius.control, style: .continuous)
+                    .fill(selected ? tint.opacity(0.1) : palette.surface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: AmgiRadius.control, style: .continuous)
+                    .strokeBorder(selected ? tint : palette.separator, lineWidth: selected ? 1.5 : 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var durationSection: some View {
+        VStack(alignment: .leading, spacing: AmgiSpacing.sm) {
+            HStack {
+                Text("Duration")
+                    .amgiFont(.captionBold)
+                    .foregroundStyle(palette.textSecondary)
+                Spacer()
+                Text("\(minutes) min")
+                    .amgiFont(.bodyEmphasis, .monospacedDigits)
+                    .foregroundStyle(palette.textPrimary)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: AmgiSpacing.xs) {
+                    ForEach(Self.presets, id: \.self) { preset in
+                        let active = minutes == preset
+                        Button("\(preset)m") {
+                            minutes = preset
+                        }
+                        .amgiFont(.captionBold, .monospacedDigits)
+                        .foregroundStyle(active ? Color.white : palette.textPrimary)
+                        .padding(.horizontal, AmgiSpacing.md)
+                        .padding(.vertical, AmgiSpacing.sm)
+                        .background(
+                            Capsule().fill(active ? activeTint : palette.surfaceElevated)
+                        )
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            HStack(spacing: AmgiSpacing.md) {
+                Button {
+                    minutes = max(5, minutes - 5)
+                } label: {
+                    Label("5m", systemImage: "minus")
+                        .amgiFont(.captionBold)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .background(Capsule().fill(palette.surfaceElevated))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    minutes = min(180, minutes + 5)
+                } label: {
+                    Label("5m", systemImage: "plus")
+                        .amgiFont(.captionBold)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .background(Capsule().fill(palette.surfaceElevated))
+                }
+                .buttonStyle(.plain)
+            }
+            .foregroundStyle(palette.textPrimary)
+        }
+    }
+
+    private var actionsSection: some View {
+        VStack(spacing: AmgiSpacing.sm) {
+            Button {
+                startSelected()
+            } label: {
+                Text(primaryButtonTitle)
+                    .amgiFont(.bodyEmphasis)
+                    .foregroundStyle(choice == .breakTimer ? Color.white : FocusStyle.onActionBlue)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .background(Capsule().fill(choice == .breakTimer ? FocusStyle.breakTeal : FocusStyle.actionBlue))
+            }
+            .buttonStyle(.plain)
+
+            Button("Done for now") {
+                closeWithoutStarting()
+            }
+            .amgiFont(.bodyEmphasis)
+            .foregroundStyle(palette.textSecondary)
+            .frame(maxWidth: .infinity, minHeight: 44)
+        }
+    }
+
+    private var activeTint: Color {
+        switch choice {
+        case .item(_, let kind): tint(for: kind)
+        case .breakTimer: FocusStyle.breakTeal
+        }
+    }
+
+    private func tint(for kind: PlanItemKind) -> Color {
+        switch kind {
+        case .video: palette.accent
+        case .qbank: palette.warning
+        case .flashcards: palette.cardStateMature
+        case .notes: palette.textSecondary
+        }
+    }
+
+    private var primaryButtonTitle: String {
+        switch choice {
+        case .breakTimer:
+            return "Start Break (\(minutes)m)"
+        case .item(let chapterID, let kind):
+            if chapterID == prompt.chapterID {
+                return "Start \(kind.title) (\(minutes)m)"
+            }
+            return "Start Next Chapter (\(minutes)m)"
+        }
+    }
+
+    private func startSelected() {
+        switch choice {
+        case .item(let chapterID, let kind):
+            Task { await focus.startChainedItem(chapterID: chapterID, kind: kind, durationMinutes: minutes) }
+        case .breakTimer:
+            Task { await focus.startBreak(minutes: minutes, afterChapterID: prompt.chapterID, afterTitle: prompt.completedTitle) }
+        }
+    }
+
+    private func closeWithoutStarting() {
+        focus.nextUpPrompt = nil
+        dismiss()
     }
 }

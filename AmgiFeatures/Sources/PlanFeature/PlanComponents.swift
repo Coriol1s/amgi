@@ -36,6 +36,7 @@ struct PlanGoalRing: View {
     let done: Int
     let goal: Int
     let color: Color
+    var valueText: String? = nil
 
     @Environment(\.palette) private var palette
 
@@ -50,16 +51,18 @@ struct PlanGoalRing: View {
                             .foregroundStyle(color)
                     }
                 }
-            Text("\(done)/\(goal)")
+            Text(valueText ?? "\(done)/\(goal)")
                 .amgiFont(.bodyEmphasis, .monospacedDigits)
                 .foregroundStyle(palette.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
             Text(label)
                 .amgiFont(.micro)
                 .foregroundStyle(palette.textSecondary)
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(label): \(done) of \(goal)")
+        .accessibilityLabel("\(label): \(valueText ?? "\(done) of \(goal)")")
     }
 }
 

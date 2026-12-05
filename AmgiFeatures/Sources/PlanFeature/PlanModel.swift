@@ -61,6 +61,8 @@ package final class PlanModel {
     var celebration: PlanCelebration?
     /// A short note shown after an action (e.g. cards unsuspended).
     var toast: String?
+    /// Total focused seconds logged today across completed, non-deleted tasks.
+    var todayStudySeconds: TimeInterval = 0
 
     @ObservationIgnored @Dependency(\.collectionStore) private var store
     @ObservationIgnored private var mutationGeneration = 0
@@ -73,6 +75,14 @@ package final class PlanModel {
     var pace: PlanPace { PlanMath.pace(state) }
     var next: PlanNextItem? { PlanMath.next(in: state) }
     var nextVideo: PlanNextItem? { PlanMath.next(in: state, preferring: .video) }
+    var nextPerSystem: [PlanMath.SystemNextItem] {
+        PlanMath.nextPerSystem(in: state) { chapter in
+            self.hasCards(chapter) ?? (chapter.tag != nil)
+        }
+    }
+    var missedTodayTasks: [PlanTask] {
+        PlanSchedule.missedToday(in: tasks, progress: state.progress)
+    }
     var today: (videos: Int, qbanks: Int) { PlanMath.today(state.progress) }
     var daysLeft: Int? { PlanMath.daysUntilExam(state.settings) }
     var streak: Int {
@@ -152,6 +162,7 @@ package final class PlanModel {
         }
         _ = await PlanRepository.loadReminderSettings()
         _ = await PlanRepository.loadRingSettings()
+        await refreshTodayStudySeconds()
         saveCache()
         PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks, tags: subjectTags)
         await PlanNotifications.reschedule(state: state, tasks: tasks, cardsDue: cards.total)
@@ -180,6 +191,7 @@ package final class PlanModel {
         PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks, tags: subjectTags)
         let state = self.state, tasks = self.tasks, due = cards.total
         Task { await PlanNotifications.reschedule(state: state, tasks: tasks, cardsDue: due) }
+        Task { await self.refreshTodayStudySeconds() }
         // Send the change to the other device soon, batching quick edits.
         PlanSyncHook.request(after: .seconds(5))
     }
@@ -195,9 +207,22 @@ package final class PlanModel {
         if loadedTags != subjectTags { subjectTags = loadedTags }
         _ = await PlanRepository.loadReminderSettings()
         _ = await PlanRepository.loadRingSettings()
+        await refreshTodayStudySeconds()
         saveCache()
         PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks, tags: subjectTags)
         await PlanNotifications.reschedule(state: state, tasks: tasks, cardsDue: cards.total)
+    }
+
+    func refreshTodayStudySeconds() async {
+        let sessions = await FocusRepository.sessions(on: Date())
+        let totals = FocusStudyTotals.compute(
+            sessions: sessions,
+            tasks: tasks,
+            progress: state.progress,
+            syllabus: state.syllabus,
+            tags: subjectTags
+        )
+        todayStudySeconds = totals.todaySeconds
     }
 
     /// Syncs in-memory state with the repository when returning to the
@@ -206,6 +231,7 @@ package final class PlanModel {
         guard loaded || forceWidgetUpdate else { return }
         if !loaded {
             await ensureStateLoaded()
+            await refreshTodayStudySeconds()
             afterChange()
             return
         }
@@ -223,6 +249,7 @@ package final class PlanModel {
             subjectTags = loadedTags
             changed = true
         }
+        await refreshTodayStudySeconds()
         if changed {
             saveCache()
             PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks, tags: subjectTags)
@@ -364,6 +391,9 @@ package final class PlanModel {
     func saveSettings(_ settings: PlanSettings) async {
         mutationGeneration += 1
         state.settings = settings
+        if self !== PlanModel.shared {
+            PlanModel.shared.state.settings = settings
+        }
         do {
             try await PlanRepository.saveSettings(settings)
         } catch {
@@ -531,6 +561,103 @@ extension PlanModel {
                     list.tasks[i].updatedAt = Date()
                 }
             }
+        }
+    }
+
+    func isSystemShownInUpNext(_ systemID: String) -> Bool {
+        !state.settings.hiddenSystemIDs.contains(systemID)
+            && (state.settings.trackedSystemIDs.contains(systemID)
+                || nextPerSystem.contains { $0.systemID == systemID })
+    }
+
+    func setSystemVisibility(systemID: String, shown: Bool) async {
+        var settings = state.settings
+        if shown {
+            settings.hiddenSystemIDs.removeAll { $0 == systemID }
+            if !settings.trackedSystemIDs.contains(systemID) {
+                settings.trackedSystemIDs.append(systemID)
+            }
+        } else {
+            settings.trackedSystemIDs.removeAll { $0 == systemID }
+            if !settings.hiddenSystemIDs.contains(systemID) {
+                settings.hiddenSystemIDs.append(systemID)
+            }
+        }
+        await saveSettings(settings)
+    }
+
+    func loadCardCountsForUpNext() async {
+        let missing = nextPerSystem.compactMap { item -> PlanChapter? in
+            guard let ch = state.syllabus.location(of: item.chapterID)?.chapter else { return nil }
+            guard ch.tag != nil, chapterCards[ch.id] == nil else { return nil }
+            return ch
+        }
+        guard !missing.isEmpty else { return }
+        await loadCardCounts(chapters: missing)
+    }
+
+    func scheduleInNextFreeSlot(chapterID: String, kind: PlanItemKind, durationMinutes: Int = PlanTask.defaultDuration) async {
+        guard let loc = state.syllabus.location(of: chapterID) else { return }
+        let slot = PlanSchedule.nextFreeSlot(
+            durationMinutes: durationMinutes,
+            existing: tasks.tasks,
+            studyStartMinutes: state.settings.studyStartMinutes,
+            studyEndMinutes: state.settings.studyEndMinutes
+        )
+        let task = PlanTask(
+            title: "\(loc.chapter.name) — \(kind.title)",
+            day: slot.day,
+            reminderMinutes: slot.startMinutes,
+            durationMinutes: slot.durationMinutes,
+            subjectTagID: subjectTags.tag(forSubjectName: loc.subject.name)?.id,
+            chapterID: chapterID,
+            kind: kind
+        )
+        await addTasks([task])
+        let timeText = PlanSettings.formatStudyMinute(slot.startMinutes)
+        toast = Calendar.current.isDateInToday(slot.day)
+            ? "Scheduled at \(timeText)"
+            : "Scheduled tomorrow at \(timeText)"
+    }
+
+    func rescheduleToFreeTime(_ targetTasks: [PlanTask]) async {
+        let slots = PlanSchedule.rescheduleToFreeTime(
+            targetTasks,
+            allTasks: tasks.tasks,
+            studyStartMinutes: state.settings.studyStartMinutes,
+            studyEndMinutes: state.settings.studyEndMinutes
+        )
+        guard !slots.isEmpty else { return }
+        mutationGeneration += 1
+        for i in tasks.tasks.indices {
+            guard let slot = slots[tasks.tasks[i].id] else { continue }
+            tasks.tasks[i].day = slot.day
+            tasks.tasks[i].reminderMinutes = slot.startMinutes
+            if tasks.tasks[i].durationMinutes == nil {
+                tasks.tasks[i].durationMinutes = slot.durationMinutes
+            }
+            tasks.tasks[i].updatedAt = Date()
+        }
+        await saveTasksChange {
+            try await PlanTaskRepository.update { list in
+                for i in list.tasks.indices {
+                    guard let slot = slots[list.tasks[i].id] else { continue }
+                    list.tasks[i].day = slot.day
+                    list.tasks[i].reminderMinutes = slot.startMinutes
+                    if list.tasks[i].durationMinutes == nil {
+                        list.tasks[i].durationMinutes = slot.durationMinutes
+                    }
+                    list.tasks[i].updatedAt = Date()
+                }
+            }
+        }
+        if slots.count == 1, let only = slots.values.first {
+            let timeText = PlanSettings.formatStudyMinute(only.startMinutes)
+            toast = Calendar.current.isDateInToday(only.day)
+                ? "Moved to \(timeText)"
+                : "Moved to tomorrow \(timeText)"
+        } else {
+            toast = "Moved \(slots.count) tasks to free time"
         }
     }
 

@@ -36,18 +36,47 @@ public enum FocusDay {
     }
 }
 
+/// Tracks whether the timer's ambient brown noise is playing so flashcard
+/// review doesn't mute or deactivate its background audio session.
+@MainActor
+public enum FocusAudioState {
+    public static var isAmbientPlaying = false
+}
+
+/// Completed timer study time grouped by subject.
+public struct SubjectStudyTime: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var name: String
+    public var colorHex: String?
+    public var seconds: TimeInterval
+
+    public init(id: String, name: String, colorHex: String?, seconds: TimeInterval) {
+        self.id = id
+        self.name = name
+        self.colorHex = colorHex
+        self.seconds = seconds
+    }
+}
+
 /// Timer time studied across completed, non-deleted tasks.
 public struct FocusStudyTotals: Equatable, Sendable {
     public var totalSeconds: TimeInterval
     public var todaySeconds: TimeInterval
     public var weekSeconds: TimeInterval
+    public var bySubject: [SubjectStudyTime]
 
-    public static let zero = FocusStudyTotals(totalSeconds: 0, todaySeconds: 0, weekSeconds: 0)
+    public static let zero = FocusStudyTotals(totalSeconds: 0, todaySeconds: 0, weekSeconds: 0, bySubject: [])
 
-    public init(totalSeconds: TimeInterval, todaySeconds: TimeInterval, weekSeconds: TimeInterval) {
+    public init(
+        totalSeconds: TimeInterval,
+        todaySeconds: TimeInterval,
+        weekSeconds: TimeInterval,
+        bySubject: [SubjectStudyTime] = []
+    ) {
         self.totalSeconds = totalSeconds
         self.todaySeconds = todaySeconds
         self.weekSeconds = weekSeconds
+        self.bySubject = bySubject
     }
 
     /// Counts only timer sessions whose task still exists in `tasks` (not
@@ -56,11 +85,16 @@ public struct FocusStudyTotals: Equatable, Sendable {
         sessions: [FocusSession],
         tasks: PlanTaskList,
         progress: PlanProgress,
+        syllabus: PlanSyllabus = PlanSyllabus(),
+        tags: SubjectTagList = SubjectTagList(),
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> FocusStudyTotals {
-        let completedTaskIDs = Set(tasks.tasks.filter { $0.isDone(in: progress) }.map(\.id))
-        guard !completedTaskIDs.isEmpty else { return .zero }
+        let completedTasks = Dictionary(
+            tasks.tasks.filter { $0.isDone(in: progress) }.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        guard !completedTasks.isEmpty else { return .zero }
 
         let deduped = FocusSession.union([], sessions)
         let weekDays = Set(PlanSchedule.week(containing: now, calendar: calendar).map { calendar.startOfDay(for: $0) })
@@ -68,7 +102,10 @@ public struct FocusStudyTotals: Equatable, Sendable {
         var total: TimeInterval = 0
         var today: TimeInterval = 0
         var week: TimeInterval = 0
-        for session in deduped where completedTaskIDs.contains(session.taskID) {
+        var subjectBuckets: [String: SubjectStudyTime] = [:]
+
+        for session in deduped {
+            guard let task = completedTasks[session.taskID] else { continue }
             let secs = max(0, session.activeSeconds)
             total += secs
             if calendar.isDate(session.startedAt, inSameDayAs: now) {
@@ -77,8 +114,31 @@ public struct FocusStudyTotals: Equatable, Sendable {
             if weekDays.contains(calendar.startOfDay(for: session.startedAt)) {
                 week += secs
             }
+
+            let loc = task.chapterID.flatMap { syllabus.location(of: $0) }
+            let tag = tags[task.subjectTagID] ?? loc.flatMap { tags.tag(forSubjectName: $0.subject.name) }
+            let subjectID = tag?.id ?? loc?.subject.id ?? "__other"
+            let subjectName = tag?.name ?? loc?.subject.name ?? "Other"
+            var entry = subjectBuckets[subjectID] ?? SubjectStudyTime(
+                id: subjectID,
+                name: subjectName,
+                colorHex: tag?.colorHex,
+                seconds: 0
+            )
+            entry.seconds += secs
+            subjectBuckets[subjectID] = entry
         }
-        return FocusStudyTotals(totalSeconds: total, todaySeconds: today, weekSeconds: week)
+
+        let sortedSubjects = subjectBuckets.values
+            .filter { $0.seconds > 0 }
+            .sorted { ($0.seconds, $1.name) > ($1.seconds, $0.name) }
+
+        return FocusStudyTotals(
+            totalSeconds: total,
+            todaySeconds: today,
+            weekSeconds: week,
+            bySubject: sortedSubjects
+        )
     }
 }
 

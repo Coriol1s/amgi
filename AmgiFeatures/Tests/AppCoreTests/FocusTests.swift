@@ -233,4 +233,60 @@ struct FocusTests {
         #expect(totals.weekSeconds == 1800)
         #expect(totals.totalSeconds == 5400)
     }
+
+    @Test func studyTotals_groupsBySubjectSortedDescending() {
+        let cal = Calendar(identifier: .gregorian)
+        let today = cal.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 12))!
+
+        let syllabus = PlanSyllabus(subjects: [
+            PlanSubject(id: "sub-med", name: "Medicine", source: .manual, systems: [
+                PlanSystem(id: "sys-gi", name: "Gastroenterology", chapters: [
+                    PlanChapter(id: "c1", name: "01 Diarrhea"),
+                    PlanChapter(id: "c2", name: "02 Anemia"),
+                ]),
+            ]),
+            PlanSubject(id: "sub-path", name: "Pathology", source: .manual, systems: [
+                PlanSystem(id: "sys-he", name: "Hematology", chapters: [
+                    PlanChapter(id: "c3", name: "03 Leukemia"),
+                ]),
+            ]),
+        ])
+        let tags = SubjectTagList(tags: [
+            SubjectTag(id: "Medicine", name: "Medicine", colorHex: "#EF5350"),
+            SubjectTag(id: "Pathology", name: "Pathology", colorHex: "#9575CD"),
+        ])
+
+        let medDone = PlanTask(id: "t-med", title: "01 Diarrhea — Video", day: today, chapterID: "c1", kind: .video)
+        let medOpen = PlanTask(id: "t-med-open", title: "02 Anemia — Video", day: today, chapterID: "c2", kind: .video)
+        let pathDone = PlanTask(id: "t-path", title: "03 Leukemia — Video", day: today, subjectTagID: "Pathology", chapterID: "c3", kind: .video)
+
+        var progress = PlanProgress()
+        progress["c1"].set(.video, done: true, at: today)
+        progress["c3"].set(.video, done: true, at: today)
+
+        let tasks = PlanTaskList(tasks: [medDone, medOpen, pathDone])
+        let sessions = [
+            FocusSession(id: "s1", taskID: "t-med", startedAt: today, endedAt: today.addingTimeInterval(1200), activeSeconds: 1200),
+            FocusSession(id: "s2", taskID: "t-med-open", startedAt: today, endedAt: today.addingTimeInterval(5000), activeSeconds: 5000),
+            FocusSession(id: "s3", taskID: "t-path", startedAt: today, endedAt: today.addingTimeInterval(2400), activeSeconds: 2400),
+        ]
+
+        let totals = FocusStudyTotals.compute(
+            sessions: sessions,
+            tasks: tasks,
+            progress: progress,
+            syllabus: syllabus,
+            tags: tags,
+            now: today,
+            calendar: cal
+        )
+        #expect(totals.totalSeconds == 3600)
+        #expect(totals.bySubject.count == 2)
+        #expect(totals.bySubject[0].name == "Pathology")
+        #expect(totals.bySubject[0].seconds == 2400)
+        #expect(totals.bySubject[0].colorHex == "#9575CD")
+        #expect(totals.bySubject[1].name == "Medicine")
+        #expect(totals.bySubject[1].seconds == 1200)
+        #expect(totals.bySubject[1].colorHex == "#EF5350")
+    }
 }

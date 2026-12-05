@@ -39,6 +39,7 @@ package struct PlanStatsView: View {
     @State private var reviewTotals: [Int] = []
     @State private var rounds: [RoundFraction] = []
     @State private var studyTotals: FocusStudyTotals = .zero
+    @State private var showSettings = false
     @Environment(\.palette) private var palette
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Dependency(\.statsClient) private var statsClient
@@ -65,6 +66,11 @@ package struct PlanStatsView: View {
         }
         .background(palette.background)
         .task(id: refreshID) { await load() }
+        .sheet(isPresented: $showSettings, onDismiss: { Task { await load() } }) {
+            NavigationStack {
+                PlanSettingsView(model: model, isFirstRun: false)
+            }
+        }
     }
 
     private var columns: [GridItem] {
@@ -97,7 +103,9 @@ package struct PlanStatsView: View {
         studyTotals = FocusStudyTotals.compute(
             sessions: allSessions,
             tasks: model.tasks,
-            progress: model.state.progress
+            progress: model.state.progress,
+            syllabus: model.state.syllabus,
+            tags: model.subjectTags
         )
     }
 
@@ -184,12 +192,80 @@ package struct PlanStatsView: View {
     }
 
     private var timeStudiedCard: some View {
-        card("Time studied", subtitle: "Timer time from completed tasks") {
-            HStack(alignment: .firstTextBaseline, spacing: AmgiSpacing.xl) {
-                stat(FocusFormat.duration(studyTotals.totalSeconds), "total")
-                stat(FocusFormat.duration(studyTotals.weekSeconds), "this week")
-                stat(FocusFormat.duration(studyTotals.todaySeconds), "today")
+        AmgiCard {
+            VStack(alignment: .leading, spacing: AmgiSpacing.md) {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Time studied")
+                            .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(palette.textPrimary)
+                        Text("Timer time from completed tasks")
+                            .amgiFont(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                    Spacer()
+                    Button {
+                        showSettings = true
+                    } label: {
+                        Label("Goal", systemImage: "slider.horizontal.3")
+                            .amgiFont(.captionBold)
+                            .foregroundStyle(palette.accent)
+                            .padding(.horizontal, AmgiSpacing.sm)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(palette.accent.opacity(0.12)))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                HStack(alignment: .firstTextBaseline, spacing: AmgiSpacing.xl) {
+                    stat(FocusFormat.duration(studyTotals.totalSeconds), "total")
+                    stat(FocusFormat.duration(studyTotals.weekSeconds), "this week")
+                    stat(FocusFormat.duration(studyTotals.todaySeconds), "today")
+                }
+
+                if model.state.settings.dailyStudyMinutes > 0 {
+                    let goalSeconds = TimeInterval(model.state.settings.dailyStudyMinutes * 60)
+                    VStack(alignment: .leading, spacing: AmgiSpacing.xs) {
+                        HStack {
+                            Text("Today's goal")
+                                .amgiFont(.captionBold)
+                                .foregroundStyle(palette.textSecondary)
+                            Spacer()
+                            Text("\(FocusFormat.duration(studyTotals.todaySeconds)) / \(FocusFormat.duration(goalSeconds))")
+                                .amgiFont(.captionBold, .monospacedDigits)
+                                .foregroundStyle(palette.textPrimary)
+                        }
+                        PlanBar(value: min(1, studyTotals.todaySeconds / max(1, goalSeconds)), color: palette.positive)
+                    }
+                }
+
+                if !studyTotals.bySubject.isEmpty {
+                    let maxSeconds = max(1, studyTotals.bySubject.map(\.seconds).max() ?? 1)
+                    Divider()
+                    VStack(alignment: .leading, spacing: AmgiSpacing.sm) {
+                        Text("By subject")
+                            .amgiFont(.captionBold)
+                            .foregroundStyle(palette.textSecondary)
+                        ForEach(studyTotals.bySubject) { item in
+                            let barColor = item.colorHex.flatMap(FocusStyle.hex) ?? palette.accent
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(item.name)
+                                        .amgiFont(.captionBold)
+                                        .foregroundStyle(palette.textPrimary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text(FocusFormat.duration(item.seconds))
+                                        .amgiFont(.caption, .monospacedDigits)
+                                        .foregroundStyle(palette.textSecondary)
+                                }
+                                PlanBar(value: item.seconds / maxSeconds, color: barColor)
+                            }
+                        }
+                    }
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

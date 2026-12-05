@@ -223,4 +223,113 @@ import Testing
         let custom = syllabus.resolveChapter(title: "Buy groceries")
         #expect(custom == nil)
     }
+
+    @Test func rescheduleToFreeTime_placesInNextGapAndRespectsStudyHours() {
+        let dayStart = calendar.startOfDay(for: now) // 2026-12-03 00:00
+        let current = calendar.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 10, minute: 5))! // 10:05 AM
+
+        // Existing busy block 10:15 - 11:00 AM
+        let blocker = PlanTask(id: "busy", title: "Busy", day: dayStart, reminderMinutes: 10 * 60 + 15, durationMinutes: 45)
+        let overdue = PlanTask(id: "overdue", title: "Catch up", day: calendar.date(byAdding: .day, value: -1, to: dayStart)!, durationMinutes: 30)
+
+        let slots = PlanSchedule.rescheduleToFreeTime(
+            [overdue],
+            allTasks: [blocker, overdue],
+            studyStartMinutes: 8 * 60,
+            studyEndMinutes: 24 * 60,
+            now: current,
+            calendar: calendar
+        )
+        let placed = slots["overdue"]
+        #expect(placed?.day == dayStart)
+        #expect(placed?.startMinutes == 11 * 60)
+
+        // When today's window is too short, roll to tomorrow's studyStartMinutes.
+        let nearMidnight = calendar.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 23, minute: 50))!
+        let nextDaySlot = PlanSchedule.nextFreeSlot(
+            durationMinutes: 45,
+            existing: [],
+            studyStartMinutes: 9 * 60,
+            studyEndMinutes: 24 * 60,
+            after: nearMidnight,
+            calendar: calendar
+        )
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: dayStart)!
+        #expect(nextDaySlot.day == tomorrow)
+        #expect(nextDaySlot.startMinutes == 9 * 60)
+
+        // Late-night study hours past midnight (8:00 AM - 2:00 AM = 1560): at 12:20 AM Dec 4, slot opens at 12:30 AM Dec 4.
+        let lateNight = calendar.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 0, minute: 20))!
+        let dec4 = calendar.startOfDay(for: lateNight)
+        let lateSlot = PlanSchedule.nextFreeSlot(
+            durationMinutes: 60,
+            existing: [],
+            studyStartMinutes: 8 * 60,
+            studyEndMinutes: 26 * 60,
+            after: lateNight,
+            calendar: calendar
+        )
+        #expect(lateSlot.day == dec4)
+        #expect(lateSlot.startMinutes == 30)
+    }
+
+    @Test func missedToday_returnsOnlyUndonePastTodayTasks() {
+        let dayStart = calendar.startOfDay(for: now) // 9:00 PM on Dec 3
+        let earlierUndone = PlanTask(id: "m1", title: "Morning video", day: dayStart, reminderMinutes: 9 * 60, durationMinutes: 30)
+        let earlierDone = PlanTask(id: "d1", title: "Done video", day: dayStart, reminderMinutes: 10 * 60, durationMinutes: 30, completedAt: now)
+        let upcoming = PlanTask(id: "u1", title: "Night review", day: dayStart, reminderMinutes: 21 * 60 + 30, durationMinutes: 30)
+        let untimed = PlanTask(id: "a1", title: "Any time", day: dayStart, reminderMinutes: nil)
+
+        let missed = PlanSchedule.missedToday(
+            in: PlanTaskList(tasks: [earlierUndone, earlierDone, upcoming, untimed]),
+            progress: PlanProgress(),
+            now: now,
+            calendar: calendar
+        )
+        #expect(missed.map(\.id) == ["m1"])
+    }
+
+    @Test func nextPerSystem_andNextStepAfterFinishing_handleCardsAndZeroCards() {
+        let medGI = PlanSystem(id: "sys-gi", name: "GI", chapters: [
+            PlanChapter(id: "c1", name: "01 Diarrhea", tag: "tag1"),
+            PlanChapter(id: "c2", name: "02 Celiac", tag: nil),
+        ])
+        let medCardio = PlanSystem(id: "sys-cardio", name: "Cardiology", chapters: [
+            PlanChapter(id: "c3", name: "01 Valve", tag: nil),
+        ])
+        let pathHeme = PlanSystem(id: "sys-heme", name: "Hematology", chapters: [
+            PlanChapter(id: "p1", name: "01 Anemia", tag: "tagP1"),
+        ])
+        let syllabus = PlanSyllabus(subjects: [
+            PlanSubject(id: "sub-med", name: "Medicine", source: .manual, systems: [medGI, medCardio]),
+            PlanSubject(id: "sub-path", name: "Pathology", source: .manual, systems: [pathHeme]),
+        ])
+
+        var progress = PlanProgress()
+        progress["c1"].set(.video, done: true, at: now) // GI c1 awaits QBank -> Flashcards
+        progress["p1"].set(.video, done: true, at: now.addingTimeInterval(60))
+        progress["p1"].set(.qbank, done: true, at: now.addingTimeInterval(120)) // Path p1 awaits Flashcards
+
+        let settings = PlanSettings(trackedSystemIDs: ["sys-cardio"], hiddenSystemIDs: ["sys-heme"])
+        let state = PlanState(settings: settings, syllabus: syllabus, progress: progress)
+
+        let items = PlanMath.nextPerSystem(in: state) { $0.id == "p1" || $0.id == "c1" }
+        #expect(items.map(\.systemID) == ["sys-gi", "sys-cardio"])
+        #expect(items[0].chapterID == "c1")
+        #expect(items[0].nextKind == .qbank)
+        #expect(items[1].chapterID == "c3")
+        #expect(items[1].nextKind == .video)
+
+        // When QBank finishes on zero-card chapter c2, video + qbank complete the chapter -> chains to next chapter.
+        progress["c2"].set(.video, done: true, at: now)
+        progress["c2"].set(.qbank, done: true, at: now)
+        let stateAfterZeroCard = PlanState(settings: settings, syllabus: syllabus, progress: progress)
+        let step = PlanMath.nextStepAfterFinishing(chapterID: "c2", in: stateAfterZeroCard) { $0.id == "c1" }
+        #expect(step?.remainingKinds.isEmpty == true)
+        #expect(step?.nextChapterID == "c1")
+
+        // On c1 (has cards) after video, remainingKinds contains qbank + flashcards.
+        let stepWithCards = PlanMath.nextStepAfterFinishing(chapterID: "c1", in: stateAfterZeroCard) { $0.id == "c1" }
+        #expect(stepWithCards?.remainingKinds == [.qbank, .flashcards])
+    }
 }

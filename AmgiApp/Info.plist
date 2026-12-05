@@ -44,6 +44,10 @@
 		<string>Fonts/NanumMyeongjo-Regular.ttf</string>
 		<string>Fonts/NanumGothic-Regular.ttf</string>
 	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

@@ -170,4 +170,27 @@ struct PlanWidgetDataTests {
         ReviewPreferences.includeNewInDueToday = true
         #expect(ReviewPreferences.dueCount(new: 50, learn: 3, review: 12) == 65)
     }
+
+    @Test func planSettings_decodesLegacyJSONWithDefaults_andFormatsStudyMinutes() throws {
+        let legacyJSON = """
+        {
+          "examName": "INICET",
+          "dailyVideoGoal": 3,
+          "dailyQBankGoal": 2,
+          "unsuspendOnWatched": true,
+          "currentRound": 2,
+          "celebrations": false
+        }
+        """
+        let decoded = try JSONDecoder().decode(PlanSettings.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.examName == "INICET")
+        #expect(decoded.dailyStudyMinutes == 360)
+        #expect(decoded.studyStartMinutes == 8 * 60)
+        #expect(decoded.studyEndMinutes == 24 * 60)
+        #expect(decoded.trackedSystemIDs.isEmpty)
+        #expect(decoded.hiddenSystemIDs.isEmpty)
+
+        #expect(!PlanSettings.formatStudyMinute(1440).contains("next day"))
+        #expect(PlanSettings.formatStudyMinute(1560).contains("next day"))
+    }
 }

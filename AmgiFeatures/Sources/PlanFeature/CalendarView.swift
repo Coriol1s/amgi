@@ -36,6 +36,7 @@ package struct CalendarView: View {
     @State private var showPlanner = false
     @State private var showTags = false
     @State private var overdueOpen = true
+    @State private var missedOpen = false
     @State private var message: String?
     @AppStorage("vitals.calendar.timeline") private var showTimeline = true
 
@@ -86,6 +87,7 @@ package struct CalendarView: View {
     }
 
     private var isToday: Bool { Calendar.current.isDateInToday(selected) }
+    private var missedToday: [PlanTask] { isToday ? model.missedTodayTasks : [] }
 
     // MARK: Toolbar
 
@@ -293,6 +295,9 @@ package struct CalendarView: View {
             Task { await model.toggleTask(task) }
         }
         Button("Edit…", systemImage: "pencil") { editing = .edit(task) }
+        Button("Move to Next Free Slot", systemImage: "clock.arrow.2.circlepath") {
+            Task { await model.rescheduleToFreeTime([task]) }
+        }
         Button("Move to Tomorrow", systemImage: "arrow.right") {
             let base = task.day ?? selected
             Task { await model.moveTask(task, to: Calendar.current.date(byAdding: .day, value: 1, to: base)) }
@@ -321,8 +326,8 @@ package struct CalendarView: View {
                         .amgiFont(.bodyEmphasis)
                         .foregroundStyle(palette.textPrimary)
                     Spacer()
-                    Button("Reschedule") {
-                        Task { await model.rescheduleOverdue(to: selected) }
+                    Button("Move to free time") {
+                        Task { await model.rescheduleToFreeTime(overdue) }
                     }
                     .amgiFont(.bodyEmphasis)
                     .foregroundStyle(palette.danger)
@@ -347,6 +352,41 @@ package struct CalendarView: View {
         }
     }
 
+    @ViewBuilder
+    private var missedTodaySection: some View {
+        if !missedToday.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Text("Unfinished earlier today (\(missedToday.count))")
+                        .amgiFont(.bodyEmphasis)
+                        .foregroundStyle(palette.textPrimary)
+                    Spacer()
+                    Button("Move to free time") {
+                        Task { await model.rescheduleToFreeTime(missedToday) }
+                    }
+                    .amgiFont(.bodyEmphasis)
+                    .foregroundStyle(palette.warning)
+                    .frame(minHeight: 44)
+                    Button {
+                        withAnimation(AmgiMotion.quick) { missedOpen.toggle() }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .rotationEffect(.degrees(missedOpen ? 0 : -90))
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel(missedOpen ? "Hide unfinished earlier today" : "Show unfinished earlier today")
+                }
+                if missedOpen {
+                    ForEach(missedToday) { task in
+                        row(task)
+                        Divider().padding(.leading, 44)
+                    }
+                }
+            }
+            .padding(.horizontal, AmgiSpacing.lg)
+        }
+    }
+
     // MARK: Timeline
 
     private var timeline: some View {
@@ -360,6 +400,7 @@ package struct CalendarView: View {
                         .padding(.horizontal, AmgiSpacing.lg)
                         .padding(.top, AmgiSpacing.md)
                     overdueSection
+                    missedTodaySection
                     if !untimed.isEmpty {
                         sectionHeader("ANY TIME")
                         VStack(spacing: 0) {
@@ -564,8 +605,29 @@ package struct CalendarView: View {
                     HStack {
                         Text("Overdue")
                         Spacer()
-                        Button("Reschedule") { Task { await model.rescheduleOverdue(to: selected) } }
+                        Button("Move to free time") { Task { await model.rescheduleToFreeTime(overdue) } }
                             .foregroundStyle(palette.danger)
+                    }
+                }
+            }
+            if !missedToday.isEmpty {
+                Section {
+                    if missedOpen {
+                        ForEach(missedToday) { row($0) }
+                    }
+                } header: {
+                    HStack {
+                        Text("Unfinished earlier today (\(missedToday.count))")
+                        Spacer()
+                        Button("Move to free time") { Task { await model.rescheduleToFreeTime(missedToday) } }
+                            .foregroundStyle(palette.warning)
+                        Button {
+                            withAnimation(AmgiMotion.quick) { missedOpen.toggle() }
+                        } label: {
+                            Image(systemName: "chevron.down")
+                                .rotationEffect(.degrees(missedOpen ? 0 : -90))
+                        }
+                        .accessibilityLabel(missedOpen ? "Hide unfinished earlier today" : "Show unfinished earlier today")
                     }
                 }
             }

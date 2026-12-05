@@ -65,6 +65,81 @@ package struct FocusFlashcardsPrompt: Identifiable, Equatable {
     package var chapterID: String?
 }
 
+/// A timed break between study blocks. Does not log into study hours.
+package struct FocusBreak: Identifiable, Equatable, Sendable {
+    package var id: String
+    package var startedAt: Date
+    package var durationSeconds: TimeInterval
+    package var accumulated: TimeInterval
+    package var runningSince: Date?
+    package var afterChapterID: String?
+    package var afterTitle: String?
+
+    package init(
+        id: String = UUID().uuidString,
+        startedAt: Date = Date(),
+        durationSeconds: TimeInterval,
+        accumulated: TimeInterval = 0,
+        runningSince: Date? = Date(),
+        afterChapterID: String? = nil,
+        afterTitle: String? = nil
+    ) {
+        self.id = id
+        self.startedAt = startedAt
+        self.durationSeconds = max(60, durationSeconds)
+        self.accumulated = accumulated
+        self.runningSince = runningSince
+        self.afterChapterID = afterChapterID
+        self.afterTitle = afterTitle
+    }
+
+    package var isPaused: Bool { runningSince == nil }
+
+    package func elapsed(at now: Date = Date()) -> TimeInterval {
+        let extra = runningSince.map { max(0, now.timeIntervalSince($0)) } ?? 0
+        return min(durationSeconds, accumulated + extra)
+    }
+
+    package func remaining(at now: Date = Date()) -> TimeInterval {
+        max(0, durationSeconds - elapsed(at: now))
+    }
+
+    package func fraction(at now: Date = Date()) -> Double {
+        guard durationSeconds > 0 else { return 0 }
+        return max(0, min(1, remaining(at: now) / durationSeconds))
+    }
+
+    package func isFinished(at now: Date = Date()) -> Bool {
+        elapsed(at: now) >= durationSeconds
+    }
+
+    package func paused(at now: Date = Date()) -> FocusBreak {
+        var copy = self
+        copy.accumulated = elapsed(at: now)
+        copy.runningSince = nil
+        return copy
+    }
+
+    package func resumed(at now: Date = Date()) -> FocusBreak {
+        var copy = self
+        copy.runningSince = now
+        return copy
+    }
+}
+
+/// Post-session follow-up offering remaining items for a chapter, a break,
+/// or starting the next chapter once complete.
+package struct FocusNextUpPrompt: Identifiable, Equatable, Sendable {
+    package var id: String
+    package var completedTitle: String
+    package var chapterID: String
+    package var subjectName: String
+    package var systemName: String
+    package var remainingKinds: [PlanItemKind]
+    package var nextChapterID: String?
+    package var nextChapterName: String?
+}
+
 /// One stretch of studying to draw on the calendar.
 package struct FocusBlock: Identifiable, Equatable {
     package var id: String
@@ -81,6 +156,8 @@ package final class FocusModel {
 
     /// The running or paused timer.
     package private(set) var active: ActiveFocus?
+    /// Running or paused inter-session break.
+    package private(set) var activeBreak: FocusBreak?
     private var activeUpdatedAt: Date = .distantPast
     /// Logged sessions by start of day.
     package private(set) var sessionsByDay: [Date: [FocusSession]] = [:]
@@ -96,12 +173,15 @@ package final class FocusModel {
     package var marrowQuestion: ActiveFocus?
     /// "Mark flashcards completed?" after closing the flashcard reviewer.
     package var flashcardsPrompt: FocusFlashcardsPrompt?
+    /// "What's next?" sheet shown after finishing a chapter item.
+    package var nextUpPrompt: FocusNextUpPrompt?
     package var message: String?
     /// Non-intrusive banner (e.g. "Timer started — switch to Marrow").
     package var toast: String?
 
     private var loaded = false
     private var sheetDismissWaiters: [CheckedContinuation<Void, Never>] = []
+    private var chimedIDs: Set<String> = []
     private var log: Logger { Log.plan }
 
     private init() {}
@@ -240,7 +320,7 @@ package final class FocusModel {
 
     /// The play button: starts `task`, or offers to switch when another
     /// timer is running.
-    package func start(_ task: PlanTask) async {
+    package func start(_ task: PlanTask, showStartPrompt: Bool = true) async {
         await ensureLoaded()
         await plan.ensureStateLoaded()
         if let active {
@@ -252,7 +332,7 @@ package final class FocusModel {
             }
             return
         }
-        await begin(task)
+        await begin(task, showStartPrompt: showStartPrompt)
     }
 
     private func resolveTarget(for task: PlanTask) -> (chapterID: String?, kind: PlanItemKind?) {
@@ -298,7 +378,8 @@ package final class FocusModel {
         return resolved
     }
 
-    private func begin(_ task: PlanTask) async {
+    private func begin(_ task: PlanTask, showStartPrompt: Bool = true) async {
+        activeBreak = nil
         let resolved = resolveTarget(for: task)
         var effectiveTask = task
         if effectiveTask.chapterID == nil, let chapterID = resolved.chapterID {
@@ -321,10 +402,12 @@ package final class FocusModel {
             plannedSeconds: TimeInterval(minutes * 60)
         )
         await save(new, sync: true)
-        switch resolved.kind {
-        case .video, .qbank: startPrompt = .marrow(title: effectiveTask.title)
-        case .flashcards: startPrompt = .flashcards(title: effectiveTask.title)
-        default: break
+        if showStartPrompt {
+            switch resolved.kind {
+            case .video, .qbank: startPrompt = .marrow(title: effectiveTask.title)
+            case .flashcards: startPrompt = .flashcards(title: effectiveTask.title)
+            default: break
+            }
         }
     }
 
@@ -412,6 +495,9 @@ package final class FocusModel {
             } else if storedTask == nil {
                 _ = try? await PlanTaskRepository.setCustomDone(id: resolved.taskID, done: true)
             }
+            PlanSyncHook.request(after: .seconds(1))
+            await presentNextUpIfApplicable(afterChapterID: chapterID, completedTitle: resolved.title)
+            return
         } else if let task = storedTask {
             if !plan.isDone(task) { await plan.toggleTask(task) }
         } else if let updatedTasks = try? await PlanTaskRepository.setCustomDone(id: resolved.taskID, done: true) {
@@ -431,6 +517,170 @@ package final class FocusModel {
             return plan.isDone(task)
         }
         return false
+    }
+
+    // MARK: - Breaks, Chimes & Chaining
+
+    package func checkCountdownChime(now: Date) {
+        if let active, !active.isStopped(at: now),
+           active.elapsed(at: now) >= active.plannedSeconds,
+           chimedIDs.insert(active.id).inserted {
+            FocusAudioPlayer.shared.playChime()
+        }
+        if let brk = activeBreak, !brk.isPaused, brk.isFinished(at: now),
+           chimedIDs.insert(brk.id).inserted {
+            FocusAudioPlayer.shared.playChime()
+            Task { await finishCompletedBreak() }
+        }
+    }
+
+    package func startBreak(minutes: Int, afterChapterID: String? = nil, afterTitle: String? = nil) async {
+        let hadSheetOpen = nextUpPrompt != nil
+        nextUpPrompt = nil
+        if hadSheetOpen {
+            try? await Task.sleep(for: .milliseconds(350))
+        }
+        activeBreak = FocusBreak(
+            durationSeconds: TimeInterval(max(1, minutes) * 60),
+            afterChapterID: afterChapterID,
+            afterTitle: afterTitle
+        )
+        showSheet = true
+    }
+
+    package func toggleBreakPause() {
+        guard let brk = activeBreak else { return }
+        let now = Date()
+        activeBreak = brk.isPaused ? brk.resumed(at: now) : brk.paused(at: now)
+    }
+
+    package func extendBreak(minutes: Int) {
+        guard var brk = activeBreak else { return }
+        brk.durationSeconds += TimeInterval(minutes * 60)
+        activeBreak = brk
+    }
+
+    package func endBreak(reopenNextUp: Bool = true) async {
+        guard let brk = activeBreak else { return }
+        activeBreak = nil
+        await dismissSheetAndWait()
+        if reopenNextUp, let chapterID = brk.afterChapterID {
+            await presentNextUpIfApplicable(afterChapterID: chapterID, completedTitle: brk.afterTitle ?? "Break complete")
+        }
+    }
+
+    private func finishCompletedBreak() async {
+        await endBreak(reopenNextUp: true)
+    }
+
+    package func qbankSheetDidSave(chapterID: String) async {
+        await plan.ensureStateLoaded()
+        let name = plan.state.syllabus.location(of: chapterID)?.chapter.name ?? "QBank"
+        await presentNextUpIfApplicable(afterChapterID: chapterID, completedTitle: "\(name) — QBank")
+    }
+
+    package func presentNextUpIfApplicable(afterChapterID chapterID: String?, completedTitle: String) async {
+        guard let chapterID else { return }
+        await plan.ensureStateLoaded()
+        if let loc = plan.state.syllabus.location(of: chapterID),
+           loc.chapter.tag != nil,
+           plan.hasCards(loc.chapter) == nil {
+            await plan.loadCardCounts(chapters: [loc.chapter])
+        }
+        guard let step = PlanMath.nextStepAfterFinishing(
+            chapterID: chapterID,
+            in: plan.state,
+            chapterHasCards: { self.plan.hasCards($0) ?? ($0.tag != nil) }
+        ) else { return }
+        guard !step.remainingKinds.isEmpty || step.nextChapterID != nil else { return }
+        try? await Task.sleep(for: .milliseconds(400))
+        guard active == nil, activeBreak == nil else { return }
+        nextUpPrompt = FocusNextUpPrompt(
+            id: UUID().uuidString,
+            completedTitle: completedTitle,
+            chapterID: step.completedChapterID,
+            subjectName: step.subjectName,
+            systemName: step.systemName,
+            remainingKinds: step.remainingKinds,
+            nextChapterID: step.nextChapterID,
+            nextChapterName: step.nextChapterName
+        )
+    }
+
+    /// Starts the next task (QBank, Flashcards, or next chapter Video) chosen
+    /// from the post-session sheet: schedules/reuses a today task starting now
+    /// and opens the FlipClock timer right away.
+    package func startChainedItem(chapterID: String, kind: PlanItemKind, durationMinutes: Int) async {
+        nextUpPrompt = nil
+        try? await Task.sleep(for: .milliseconds(350))
+        await startChapterItem(
+            chapterID: chapterID,
+            kind: kind,
+            durationMinutes: durationMinutes,
+            showStartPrompt: false,
+            openSheet: true
+        )
+    }
+
+    /// Starts a chapter task directly from the Plan tab's Up Next card.
+    package func startImmediateChapter(chapterID: String, kind: PlanItemKind, durationMinutes: Int = PlanTask.defaultDuration) async {
+        await startChapterItem(
+            chapterID: chapterID,
+            kind: kind,
+            durationMinutes: durationMinutes,
+            showStartPrompt: true,
+            openSheet: false
+        )
+    }
+
+    private func startChapterItem(
+        chapterID: String,
+        kind: PlanItemKind,
+        durationMinutes: Int,
+        showStartPrompt: Bool,
+        openSheet: Bool
+    ) async {
+        await ensureLoaded()
+        await plan.ensureStateLoaded()
+        guard let loc = plan.state.syllabus.location(of: chapterID) else { return }
+        let now = Date()
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: now)
+        let comps = cal.dateComponents([.hour, .minute], from: now)
+        let nowMinutes = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
+        let clampedDuration = max(5, durationMinutes)
+
+        let targetTask: PlanTask
+        if var existing = plan.tasks.tasks.first(where: {
+            $0.chapterID == chapterID &&
+            $0.kind == kind &&
+            !plan.isDone($0) &&
+            ($0.day.map { cal.isDate($0, inSameDayAs: today) } ?? false)
+        }) {
+            existing.durationMinutes = clampedDuration
+            if existing.startMinutes == nil { existing.startMinutes = nowMinutes }
+            existing.updatedAt = now
+            await plan.editTask(existing)
+            targetTask = existing
+        } else {
+            let tagID = plan.subjectTags.tag(forSubjectName: loc.subject.name)?.id
+            let created = PlanTask(
+                title: PlanTask.chapterTitle(loc.chapter.name, kind: kind),
+                day: today,
+                reminderMinutes: nowMinutes,
+                durationMinutes: clampedDuration,
+                subjectTagID: tagID,
+                chapterID: chapterID,
+                kind: kind
+            )
+            await plan.addTasks([created])
+            targetTask = created
+        }
+        activeBreak = nil
+        await start(targetTask, showStartPrompt: showStartPrompt)
+        if openSheet, active?.taskID == targetTask.id {
+            showSheet = true
+        }
     }
 
     // MARK: - Marrow and notifications
@@ -482,6 +732,7 @@ package final class FocusModel {
             await plan.editTask(task)
         }
         PlanSyncHook.request(after: .seconds(1))
+        await presentNextUpIfApplicable(afterChapterID: chapterID, completedTitle: resolved.title)
     }
 
     /// A button on one of the timer's notifications. Mark Watched and Log
@@ -599,6 +850,7 @@ package final class FocusModel {
             await plan.ensureStateLoaded()
             await plan.set(.flashcards, chapterID: chapterID, done: true, result: nil)
             PlanSyncHook.request(after: .seconds(1))
+            await presentNextUpIfApplicable(afterChapterID: chapterID, completedTitle: prompt.title)
         }
     }
 

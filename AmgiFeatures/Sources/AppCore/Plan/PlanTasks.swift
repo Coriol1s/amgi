@@ -307,6 +307,150 @@ public enum PlanSchedule {
         return calendar.startOfDay(for: day) < calendar.startOfDay(for: now)
     }
 
+    /// A day and start minute representing an open slot on the calendar.
+    public struct FreeSlot: Equatable, Sendable {
+        public var day: Date
+        public var startMinutes: Int
+        public var durationMinutes: Int
+
+        public init(day: Date, startMinutes: Int, durationMinutes: Int) {
+            self.day = day
+            self.startMinutes = startMinutes
+            self.durationMinutes = durationMinutes
+        }
+    }
+
+    /// Undone timed tasks scheduled for today whose end time is already in the past.
+    public static func missedToday(
+        in list: PlanTaskList,
+        progress: PlanProgress,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [PlanTask] {
+        let today = calendar.startOfDay(for: now)
+        return list.tasks
+            .filter { task in
+                guard !task.isDone(in: progress),
+                      let day = task.day,
+                      calendar.isDate(day, inSameDayAs: today),
+                      let startDate = task.startDate(calendar: calendar)
+                else { return false }
+                let duration = max(5, task.durationMinutes ?? PlanTask.defaultDuration)
+                let endDate = startDate.addingTimeInterval(TimeInterval(duration * 60))
+                return endDate < now
+            }
+            .sorted { ($0.startMinutes ?? 0, $0.createdAt) < ($1.startMinutes ?? 0, $1.createdAt) }
+    }
+
+    /// Finds the earliest non-overlapping slot within `[studyStartMinutes, studyEndMinutes]`
+    /// starting at `now` (rounded up to 15-minute increments).
+    public static func nextFreeSlot(
+        durationMinutes: Int,
+        existing: [PlanTask],
+        studyStartMinutes: Int = 8 * 60,
+        studyEndMinutes: Int = 24 * 60,
+        after now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> FreeSlot {
+        let probe = PlanTask(title: "", day: now, durationMinutes: durationMinutes)
+        return rescheduleToFreeTime(
+            [probe],
+            allTasks: existing,
+            studyStartMinutes: studyStartMinutes,
+            studyEndMinutes: studyEndMinutes,
+            now: now,
+            calendar: calendar
+        )[probe.id] ?? FreeSlot(day: calendar.startOfDay(for: now), startMinutes: studyStartMinutes, durationMinutes: durationMinutes)
+    }
+
+    /// Assigns each target task to the earliest consecutive non-overlapping open slot
+    /// relative to `now`, within the user's configured `[studyStartMinutes, studyEndMinutes]`
+    /// window (default 8:00 AM – 12:00 AM). Rolls into subsequent days if today is full.
+    public static func rescheduleToFreeTime(
+        _ targets: [PlanTask],
+        allTasks: [PlanTask],
+        studyStartMinutes: Int = 8 * 60,
+        studyEndMinutes: Int = 24 * 60,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [String: FreeSlot] {
+        guard !targets.isEmpty else { return [:] }
+        let startMin = max(0, min(23 * 60 + 45, studyStartMinutes))
+        let endMin = max(startMin + 30, min(28 * 60, studyEndMinutes))
+
+        // Round `now` up to the next 15-minute boundary.
+        let todayStart = calendar.startOfDay(for: now)
+        let secondsIntoDay = max(0, Int(now.timeIntervalSince(todayStart)))
+        let roundedQuarterMin = ((secondsIntoDay + 15 * 60 - 1) / (15 * 60)) * 15
+        let earliestStart = todayStart.addingTimeInterval(TimeInterval(roundedQuarterMin * 60))
+
+        let targetIDs = Set(targets.map(\.id))
+        var occupied: [(start: Date, end: Date)] = allTasks.compactMap { task in
+            guard !targetIDs.contains(task.id),
+                  let start = task.startDate(calendar: calendar)
+            else { return nil }
+            let duration = max(5, task.durationMinutes ?? PlanTask.defaultDuration)
+            return (start, start.addingTimeInterval(TimeInterval(duration * 60)))
+        }
+        occupied.sort { $0.start < $1.start }
+
+        let orderedTargets = targets.sorted {
+            ($0.day ?? .distantPast, $0.startMinutes ?? Int.max, $0.priority, $0.createdAt)
+                < ($1.day ?? .distantPast, $1.startMinutes ?? Int.max, $1.priority, $1.createdAt)
+        }
+
+        var assignments: [String: FreeSlot] = [:]
+
+        for task in orderedTargets {
+            let durationMin = max(5, task.durationMinutes ?? PlanTask.defaultDuration)
+            let durationSec = TimeInterval(durationMin * 60)
+            var placed: FreeSlot?
+
+            // Include dayOffset -1 in case `studyEndMinutes > 1440` and `now` is after midnight.
+            for dayOffset in -1...14 {
+                guard let baseDay = calendar.date(byAdding: .day, value: dayOffset, to: todayStart) else { continue }
+                let windowStart = baseDay.addingTimeInterval(TimeInterval(startMin * 60))
+                let windowEnd = baseDay.addingTimeInterval(TimeInterval(endMin * 60))
+                guard windowEnd > earliestStart else { continue }
+
+                var cursor = max(windowStart, earliestStart)
+                // If duration exceeds the whole window, allow starting at windowStart when empty.
+                let effectiveDuration = min(durationSec, windowEnd.timeIntervalSince(windowStart))
+
+                while cursor.addingTimeInterval(effectiveDuration) <= windowEnd {
+                    let candidateEnd = cursor.addingTimeInterval(durationSec)
+                    if let blocker = occupied.first(where: { $0.start < candidateEnd && $0.end > cursor }) {
+                        // Advance past blocker rounded up to the next 5-minute mark.
+                        let nextDay = calendar.startOfDay(for: blocker.end)
+                        let secs = max(0, Int(blocker.end.timeIntervalSince(nextDay).rounded(.up)))
+                        let min5 = ((secs + 5 * 60 - 1) / (5 * 60)) * 5
+                        let nextCursor = nextDay.addingTimeInterval(TimeInterval(min5 * 60))
+                        cursor = max(nextCursor, cursor.addingTimeInterval(5 * 60))
+                    } else {
+                        let slotDay = calendar.startOfDay(for: cursor)
+                        let startMinute = Int((cursor.timeIntervalSince(slotDay) / 60).rounded())
+                        placed = FreeSlot(day: slotDay, startMinutes: startMinute, durationMinutes: durationMin)
+                        occupied.append((cursor, candidateEnd))
+                        occupied.sort { $0.start < $1.start }
+                        break
+                    }
+                }
+                if placed != nil { break }
+            }
+
+            if let placed {
+                assignments[task.id] = placed
+            } else {
+                let tomorrow = calendar.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart
+                let fallbackStart = tomorrow.addingTimeInterval(TimeInterval(startMin * 60))
+                occupied.append((fallbackStart, fallbackStart.addingTimeInterval(durationSec)))
+                assignments[task.id] = FreeSlot(day: tomorrow, startMinutes: startMin, durationMinutes: durationMin)
+            }
+        }
+
+        return assignments
+    }
+
     /// Monday-based week containing `date`.
     public static func week(containing date: Date, calendar: Calendar = .current) -> [Date] {
         var cal = calendar

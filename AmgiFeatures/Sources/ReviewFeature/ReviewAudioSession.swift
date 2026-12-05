@@ -5,6 +5,7 @@
 //  Created by Vladimir Gusev on 04.05.2026.
 //
 
+import AppCore
 import AVFoundation
 import Foundation
 
@@ -13,7 +14,7 @@ enum ReviewAudioSession {
     static func apply(playInSilent: Bool) {
         #if canImport(UIKit)
         let session = AVAudioSession.sharedInstance()
-        let category: AVAudioSession.Category = playInSilent ? .playback : .ambient
+        let category: AVAudioSession.Category = (playInSilent || FocusAudioState.isAmbientPlaying) ? .playback : .ambient
         do {
             try session.setCategory(category, mode: .default, options: [.mixWithOthers])
             try session.setActive(true, options: [])
@@ -26,6 +27,7 @@ enum ReviewAudioSession {
 
     static func release() {
         #if canImport(UIKit)
+        guard !FocusAudioState.isAmbientPlaying else { return }
         try? AVAudioSession.sharedInstance().setActive(
             false,
             options: [.notifyOthersOnDeactivation]

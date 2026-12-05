@@ -31,6 +31,17 @@ public struct PlanSettings: Codable, Sendable, Equatable {
     public var syllabusTargetDate: Date?
     public var dailyVideoGoal: Int
     public var dailyQBankGoal: Int
+    /// Daily study-hour goal in minutes (default 6h = 360 min).
+    public var dailyStudyMinutes: Int
+    /// Earliest minute of the day to place rescheduled tasks (default 8:00 AM = 480).
+    public var studyStartMinutes: Int
+    /// Latest minute of the study day for placing rescheduled tasks (default 12:00 AM = 1440;
+    /// values above 1440 extend into the next calendar morning, e.g. 1560 = 2:00 AM).
+    public var studyEndMinutes: Int
+    /// Systems explicitly pinned by the user to show in Up Next.
+    public var trackedSystemIDs: [String]
+    /// Systems hidden from Up Next.
+    public var hiddenSystemIDs: [String]
     /// Unsuspend a chapter's cards when its video is marked watched.
     public var unsuspendOnWatched: Bool
     /// 1 = first pass, 2 = Revision 1, 3 = Revision 2…
@@ -44,6 +55,11 @@ public struct PlanSettings: Codable, Sendable, Equatable {
         syllabusTargetDate: Date? = nil,
         dailyVideoGoal: Int = 2,
         dailyQBankGoal: Int = 1,
+        dailyStudyMinutes: Int = 360,
+        studyStartMinutes: Int = 8 * 60,
+        studyEndMinutes: Int = 24 * 60,
+        trackedSystemIDs: [String] = [],
+        hiddenSystemIDs: [String] = [],
         unsuspendOnWatched: Bool = false,
         currentRound: Int = 1,
         celebrations: Bool = true
@@ -53,6 +69,11 @@ public struct PlanSettings: Codable, Sendable, Equatable {
         self.syllabusTargetDate = syllabusTargetDate
         self.dailyVideoGoal = dailyVideoGoal
         self.dailyQBankGoal = dailyQBankGoal
+        self.dailyStudyMinutes = dailyStudyMinutes
+        self.studyStartMinutes = studyStartMinutes
+        self.studyEndMinutes = studyEndMinutes
+        self.trackedSystemIDs = trackedSystemIDs
+        self.hiddenSystemIDs = hiddenSystemIDs
         self.unsuspendOnWatched = unsuspendOnWatched
         self.currentRound = currentRound
         self.celebrations = celebrations
@@ -67,9 +88,27 @@ public struct PlanSettings: Codable, Sendable, Equatable {
         syllabusTargetDate = try c.decodeIfPresent(Date.self, forKey: .syllabusTargetDate)
         dailyVideoGoal = try c.decodeIfPresent(Int.self, forKey: .dailyVideoGoal) ?? d.dailyVideoGoal
         dailyQBankGoal = try c.decodeIfPresent(Int.self, forKey: .dailyQBankGoal) ?? d.dailyQBankGoal
+        dailyStudyMinutes = try c.decodeIfPresent(Int.self, forKey: .dailyStudyMinutes) ?? d.dailyStudyMinutes
+        studyStartMinutes = try c.decodeIfPresent(Int.self, forKey: .studyStartMinutes) ?? d.studyStartMinutes
+        studyEndMinutes = try c.decodeIfPresent(Int.self, forKey: .studyEndMinutes) ?? d.studyEndMinutes
+        trackedSystemIDs = try c.decodeIfPresent([String].self, forKey: .trackedSystemIDs) ?? d.trackedSystemIDs
+        hiddenSystemIDs = try c.decodeIfPresent([String].self, forKey: .hiddenSystemIDs) ?? d.hiddenSystemIDs
         unsuspendOnWatched = try c.decodeIfPresent(Bool.self, forKey: .unsuspendOnWatched) ?? d.unsuspendOnWatched
         currentRound = max(1, try c.decodeIfPresent(Int.self, forKey: .currentRound) ?? 1)
         celebrations = try c.decodeIfPresent(Bool.self, forKey: .celebrations) ?? d.celebrations
+    }
+
+    /// Formats a study-window minute offset (0…1680) for display.
+    public static func formatStudyMinute(_ minutes: Int, calendar: Calendar = .current) -> String {
+        let wrapped = ((minutes % 1440) + 1440) % 1440
+        let hour = wrapped / 60
+        let minute = wrapped % 60
+        let date = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: Date()) ?? Date()
+        let timeText = date.formatted(date: .omitted, time: .shortened)
+        if minutes > 1440 {
+            return "\(timeText) (next day)"
+        }
+        return timeText
     }
 
     /// The date the syllabus pace is measured against.

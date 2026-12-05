@@ -77,6 +77,11 @@ package struct PlanView: View {
         .onChange(of: model.needsSetup, initial: true) { _, needs in
             if needs, sheet == nil { sheet = .setup }
         }
+        .onChange(of: FocusModel.shared.active == nil) { _, isIdle in
+            if isIdle {
+                Task { await model.refreshTodayStudySeconds() }
+            }
+        }
         .sheet(item: $sheet) { which in
             NavigationStack { sheetContent(which) }
         }
@@ -107,6 +112,8 @@ package struct PlanView: View {
             AddQuestionsView(plan: model)
         case .catchUp:
             CatchUpView(model: model)
+        case .upNextSystems:
+            UpNextSystemsSheet(model: model)
         }
     }
 
@@ -354,7 +361,9 @@ package struct PlanView: View {
                 let today = model.today
                 let settings = model.state.settings
                 let cards = model.cards
-                HStack {
+                let studiedMinutes = Int(model.todayStudySeconds / 60)
+                let goalMinutes = max(0, settings.dailyStudyMinutes)
+                HStack(spacing: AmgiSpacing.xs) {
                     PlanGoalRing(label: "Videos", done: today.videos, goal: settings.dailyVideoGoal, color: palette.accent)
                     PlanGoalRing(label: "QBanks", done: today.qbanks, goal: settings.dailyQBankGoal, color: palette.warning)
                     PlanGoalRing(
@@ -362,6 +371,15 @@ package struct PlanView: View {
                         done: cards.reviewedToday,
                         goal: max(1, cards.reviewedToday + cards.total),
                         color: palette.cardStateMature
+                    )
+                    PlanGoalRing(
+                        label: "Hours",
+                        done: studiedMinutes,
+                        goal: goalMinutes,
+                        color: palette.positive,
+                        valueText: goalMinutes > 0
+                            ? "\(FocusFormat.duration(model.todayStudySeconds))/\(FocusFormat.duration(TimeInterval(goalMinutes * 60)))"
+                            : FocusFormat.duration(model.todayStudySeconds)
                     )
                 }
             }
@@ -372,42 +390,196 @@ package struct PlanView: View {
 
     @ViewBuilder
     private var upNextCard: some View {
-        if let video = model.nextVideo {
+        if model.state.syllabus.subjects.isEmpty, model.loaded {
+            emptySyllabusCard
+        } else {
+            let items = model.nextPerSystem
             AmgiCard {
                 VStack(alignment: .leading, spacing: AmgiSpacing.md) {
-                    VStack(alignment: .leading, spacing: AmgiSpacing.xxs) {
-                        Text("UP NEXT · \(video.subjectName.uppercased()) › \(video.systemName.uppercased())")
-                            .amgiFont(.micro)
-                            .foregroundStyle(palette.textSecondary)
-                            .lineLimit(2)
-                        Text(video.chapterName)
-                            .amgiFont(.cardTitle)
+                    HStack(alignment: .center) {
+                        Text("Up next")
+                            .amgiFont(.bodyEmphasis)
                             .foregroundStyle(palette.textPrimary)
-                    }
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: AmgiSpacing.sm) { upNextButtons(video) }
-                        VStack(spacing: AmgiSpacing.sm) { upNextButtons(video) }
-                    }
-                    if let qbank = model.next, qbank.kind == .qbank, qbank.chapterID != video.chapterID {
+                        Spacer()
                         Button {
-                            sheet = .logQBank(qbank.chapterID)
+                            sheet = .upNextSystems
                         } label: {
-                            Label("QBank waiting: \(qbank.chapterName)", systemImage: "list.bullet.clipboard")
-                                .amgiFont(.caption)
-                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                .contentShape(Rectangle())
+                            Label("Systems", systemImage: "slider.horizontal.3")
+                                .amgiFont(.captionBold)
+                                .foregroundStyle(palette.accent)
+                                .padding(.horizontal, AmgiSpacing.sm)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(palette.accent.opacity(0.12)))
                         }
-                        .foregroundStyle(palette.warning)
+                        .buttonStyle(.plain)
+                    }
+
+                    if items.isEmpty {
+                        if let video = model.nextVideo {
+                            VStack(alignment: .leading, spacing: AmgiSpacing.sm) {
+                                Text("\(video.subjectName.uppercased()) › \(video.systemName.uppercased())")
+                                    .amgiFont(.micro)
+                                    .foregroundStyle(palette.textSecondary)
+                                    .lineLimit(2)
+                                Text(video.chapterName)
+                                    .amgiFont(.cardTitle)
+                                    .foregroundStyle(palette.textPrimary)
+                                ViewThatFits(in: .horizontal) {
+                                    HStack(spacing: AmgiSpacing.sm) { upNextButtons(video) }
+                                    VStack(spacing: AmgiSpacing.sm) { upNextButtons(video) }
+                                }
+                            }
+                        } else {
+                            VStack(alignment: .leading, spacing: AmgiSpacing.sm) {
+                                Text("Choose which systems you want to track across multiple subjects.")
+                                    .amgiFont(.caption)
+                                    .foregroundStyle(palette.textSecondary)
+                                Button("Choose Systems…") { sheet = .upNextSystems }
+                                    .amgiFont(.bodyEmphasis)
+                            }
+                        }
+                    } else {
+                        VStack(spacing: AmgiSpacing.sm) {
+                            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                                if index > 0 {
+                                    Divider()
+                                }
+                                upNextRow(item)
+                            }
+                        }
                     }
                 }
             }
-        } else if model.state.syllabus.subjects.isEmpty, model.loaded {
-            emptySyllabusCard
+            .task(id: items.map(\.chapterID)) {
+                await model.loadCardCountsForUpNext()
+            }
         }
+    }
+
+    private func upNextRow(_ item: PlanMath.SystemNextItem) -> some View {
+        let subjectColor = model.color(for: model.subjectTags.tag(forSubjectName: item.subjectName)) ?? palette.accent
+        let kindColor: Color = switch item.nextKind {
+        case .video: palette.accent
+        case .qbank: palette.warning
+        case .flashcards: palette.cardStateMature
+        case .notes: palette.textSecondary
+        }
+
+        return HStack(alignment: .center, spacing: AmgiSpacing.sm) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(subjectColor)
+                        .frame(width: 8, height: 8)
+                    Text("\(item.subjectName) › \(item.systemName)")
+                        .amgiFont(.micro)
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                }
+
+                Text(item.chapterName)
+                    .amgiFont(.bodyEmphasis)
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(2)
+
+                HStack(spacing: AmgiSpacing.xs) {
+                    Label(item.nextKind.title, systemImage: item.nextKind.symbol)
+                        .amgiFont(.micro)
+                        .foregroundStyle(kindColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(kindColor.opacity(0.14)))
+
+                    HStack(spacing: 4) {
+                        stepChip("V", done: item.videoDone)
+                        stepChip("Q", done: item.qbankDone)
+                        if item.hasCards {
+                            stepChip("F", done: item.flashcardsDone)
+                        }
+                    }
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            Button {
+                Task { await FocusModel.shared.startImmediateChapter(chapterID: item.chapterID, kind: item.nextKind) }
+            } label: {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(kindColor)
+                    .frame(width: 44, height: 44)
+                    .background(Circle().fill(kindColor.opacity(0.14)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Start timer for \(item.chapterName) \(item.nextKind.title)")
+
+            Menu {
+                Button("Schedule in Free Time", systemImage: "calendar.badge.plus") {
+                    Task { await model.scheduleInNextFreeSlot(chapterID: item.chapterID, kind: item.nextKind) }
+                }
+                switch item.nextKind {
+                case .video:
+                    Button("Mark Watched", systemImage: "checkmark.circle") {
+                        Task { await model.set(.video, chapterID: item.chapterID, done: true, result: nil) }
+                    }
+                case .qbank:
+                    Button("Log QBank Score…", systemImage: "list.bullet.clipboard") {
+                        sheet = .logQBank(item.chapterID)
+                    }
+                case .flashcards:
+                    Button("Study Flashcards", systemImage: "rectangle.stack") {
+                        Task {
+                            if let deck = await model.chapterDeck(chapterID: item.chapterID) {
+                                onStudyDeck(deck)
+                            }
+                        }
+                    }
+                    Button("Mark Flashcards Done", systemImage: "checkmark.circle") {
+                        Task { await model.set(.flashcards, chapterID: item.chapterID, done: true, result: nil) }
+                    }
+                case .notes:
+                    Button("Mark Done", systemImage: "checkmark.circle") {
+                        Task { await model.set(.notes, chapterID: item.chapterID, done: true, result: nil) }
+                    }
+                }
+                Divider()
+                Button("Hide System from Up Next", systemImage: "eye.slash", role: .destructive) {
+                    Task { await model.setSystemVisibility(systemID: item.systemID, shown: false) }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 20))
+                    .foregroundStyle(palette.textSecondary)
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Options for \(item.systemName)")
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func stepChip(_ letter: String, done: Bool) -> some View {
+        Text(letter)
+            .amgiFont(.micro)
+            .foregroundStyle(done ? palette.positive : palette.textSecondary)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(
+                Capsule().fill(done ? palette.positive.opacity(0.14) : palette.surfaceElevated)
+            )
     }
 
     @ViewBuilder
     private func upNextButtons(_ item: PlanNextItem) -> some View {
+        Button {
+            Task { await FocusModel.shared.startImmediateChapter(chapterID: item.chapterID, kind: .video) }
+        } label: {
+            Label("Start", systemImage: "play.fill")
+                .amgiFont(.bodyEmphasis)
+                .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(palette.accent)
         Button {
             Task { await model.set(.video, chapterID: item.chapterID, done: true, result: nil) }
         } label: {
@@ -415,7 +587,7 @@ package struct PlanView: View {
                 .amgiFont(.bodyEmphasis)
                 .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(.bordered)
         .tint(palette.accent)
         Button {
             sheet = .logQBank(item.chapterID)
@@ -696,6 +868,7 @@ enum PlanSheet: Identifiable, Equatable {
     case addQuestions
     case catchUp
     case logQBank(String)
+    case upNextSystems
 
     var id: String {
         switch self {
@@ -707,6 +880,7 @@ enum PlanSheet: Identifiable, Equatable {
         case .addQuestions: "addQuestions"
         case .catchUp: "catchUp"
         case .logQBank(let id): "qbank-\(id)"
+        case .upNextSystems: "upNextSystems"
         }
     }
 }

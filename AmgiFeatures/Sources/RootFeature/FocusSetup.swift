@@ -7,6 +7,7 @@
 //  the hook the Live Activity's Pause button calls.
 //
 
+import AnkiKit
 import AppCore
 import AppShared
 import Foundation
@@ -23,6 +24,16 @@ enum FocusSetup {
         }
         FocusHooks.localChange = {
             await FocusModel.shared.localCopyChanged()
+        }
+        ReviewCompletionHook.onDismiss = { deckId, deckName, didFinish, reviewedCount in
+            Task {
+                await FocusModel.shared.handleFlashcardsDismissed(
+                    deckID: DeckID(deckId),
+                    deckName: deckName,
+                    didFinish: didFinish,
+                    reviewedCount: reviewedCount
+                )
+            }
         }
     }
 }

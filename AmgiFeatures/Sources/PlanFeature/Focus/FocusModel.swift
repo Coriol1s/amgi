@@ -56,6 +56,15 @@ package struct FocusQBankTarget: Identifiable, Equatable {
     package var chapterID: String
 }
 
+/// "Mark flashcards completed?" after finishing a flashcard review session,
+/// whether started from a focus timer or opened directly from Plan / Library.
+package struct FocusFlashcardsPrompt: Identifiable, Equatable {
+    package var id: String
+    package var title: String
+    package var activeFocus: ActiveFocus?
+    package var chapterID: String?
+}
+
 /// One stretch of studying to draw on the calendar.
 package struct FocusBlock: Identifiable, Equatable {
     package var id: String
@@ -85,6 +94,8 @@ package final class FocusModel {
     /// "Did you finish?" after leaving Marrow, asked in the app. The timer
     /// keeps running until it's answered.
     package var marrowQuestion: ActiveFocus?
+    /// "Mark flashcards completed?" after closing the flashcard reviewer.
+    package var flashcardsPrompt: FocusFlashcardsPrompt?
     package var message: String?
     /// Non-intrusive banner (e.g. "Timer started — switch to Marrow").
     package var toast: String?
@@ -535,6 +546,60 @@ package final class FocusModel {
         }
         message = "No deck matches \"\(active.title)\". Name the task after the deck, or link it to a chapter."
         return nil
+    }
+
+    /// Called when the flashcard reviewer closes. Prompts to mark flashcards
+    /// completed when a flashcard timer is running (after finishing or studying
+    /// cards), or when a chapter's flashcards were finished directly from Plan
+    /// or Library.
+    package func handleFlashcardsDismissed(
+        deckID: DeckID,
+        deckName: String,
+        didFinish: Bool,
+        reviewedCount: Int
+    ) async {
+        guard didFinish || reviewedCount > 0 else { return }
+        // Let the review fullScreenCover finish dismissing before presenting the dialog.
+        try? await Task.sleep(for: .milliseconds(350))
+        await ensureLoaded()
+        await plan.ensureStateLoaded()
+
+        if let active, active.kind == .flashcards {
+            let focus = resolvedFocus(active)
+            guard !isAlreadyDone(focus) else { return }
+            flashcardsPrompt = FocusFlashcardsPrompt(
+                id: focus.id,
+                title: focus.title,
+                activeFocus: focus,
+                chapterID: focus.chapterID
+            )
+            return
+        }
+
+        // Opened directly without a timer: only prompt when the deck is finished.
+        guard didFinish else { return }
+        if let match = plan.matchingChapter(deckID: deckID, deckName: deckName),
+           !plan.progress(match.chapterID).isDone(.flashcards) {
+            flashcardsPrompt = FocusFlashcardsPrompt(
+                id: match.chapterID,
+                title: "\(match.title) — Flashcards",
+                activeFocus: nil,
+                chapterID: match.chapterID
+            )
+        }
+    }
+
+    /// Confirms the post-review flashcards completion prompt.
+    package func confirmFlashcardsCompleted(_ prompt: FocusFlashcardsPrompt) async {
+        flashcardsPrompt = nil
+        if let activeFocus = prompt.activeFocus {
+            await logAndClear(activeFocus)
+            await markDone(activeFocus)
+        } else if let chapterID = prompt.chapterID {
+            await plan.ensureStateLoaded()
+            await plan.set(.flashcards, chapterID: chapterID, done: true, result: nil)
+            PlanSyncHook.request(after: .seconds(1))
+        }
     }
 
     // MARK: - Calendar

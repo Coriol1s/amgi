@@ -540,6 +540,9 @@ extension PlanModel {
         return chapterCards[chapter.id].map { $0.total > 0 }
     }
 
+    /// Chapters opened via `chapterDeck(chapterID:)`, keyed by the built filtered deck ID.
+    private var openedChapterByDeckID: [DeckID: String] = [:]
+
     /// Builds a filtered deck of all of a chapter's cards to revise it.
     func chapterDeck(chapterID: String) async -> DeckID? {
         @Dependency(\.planDataClient) var client
@@ -547,6 +550,7 @@ extension PlanModel {
         let title = "\(location.subject.name) – \(location.chapter.name)".replacingOccurrences(of: "::", with: " ")
         do {
             let id = try await client.buildFilteredDeck("Chapter revision::\(title)", "\"tag:\(tag)\" -is:suspended", 9999)
+            openedChapterByDeckID[id] = chapterID
             store.invalidateAll()
             return id
         } catch {
@@ -554,6 +558,56 @@ extension PlanModel {
             errorMessage = "No cards to revise in that chapter yet."
             return nil
         }
+    }
+
+    /// Finds the syllabus chapter corresponding to a studied deck, either from
+    /// a filtered chapter deck opened from Plan/Calendar or by matching a
+    /// deck name opened directly from the Library.
+    func matchingChapter(deckID: DeckID, deckName: String) -> (chapterID: String, title: String)? {
+        if let id = openedChapterByDeckID[deckID], let loc = state.syllabus.location(of: id) {
+            return (id, loc.chapter.name)
+        }
+        func norm(_ s: String) -> String { SubjectTagList.normalise(s) }
+        let trimmed = deckName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // Filtered deck built by `chapterDeck`: "Chapter revision::<Subject> – <Chapter>".
+        let prefix = "Chapter revision::"
+        if trimmed.hasPrefix(prefix) {
+            let rest = String(trimmed.dropFirst(prefix.count))
+            let parts = rest.components(separatedBy: " – ")
+            if parts.count == 2 {
+                let subjKey = norm(parts[0]), chapKey = norm(parts[1])
+                for subject in state.syllabus.subjects where norm(subject.name) == subjKey {
+                    for chapter in subject.chapters where norm(chapter.name) == chapKey {
+                        return (chapter.id, chapter.name)
+                    }
+                }
+            }
+        }
+
+        // Direct deck from Library: match leaf name (and subject prefix when present).
+        let components = trimmed.components(separatedBy: "::")
+        let leafKey = norm(components.last ?? trimmed)
+        guard leafKey.count >= 3 else { return nil }
+        let fullNorm = norm(trimmed)
+
+        var exact: [(chapterID: String, title: String, subjectMatch: Bool)] = []
+        for subject in state.syllabus.subjects {
+            let subjectKey = norm(subject.name)
+            let subjectMatch = !subjectKey.isEmpty && fullNorm.contains(subjectKey)
+            for chapter in subject.chapters {
+                let nameKey = norm(chapter.name)
+                let tagLeafKey = chapter.tag.flatMap { $0.components(separatedBy: "::").last }.map(norm) ?? ""
+                if nameKey == leafKey || (!tagLeafKey.isEmpty && tagLeafKey == leafKey) {
+                    exact.append((chapter.id, chapter.name, subjectMatch))
+                }
+            }
+        }
+        if exact.count == 1 { return (exact[0].chapterID, exact[0].title) }
+        let subjectFiltered = exact.filter(\.subjectMatch)
+        if subjectFiltered.count == 1 { return (subjectFiltered[0].chapterID, subjectFiltered[0].title) }
+        return nil
     }
 
     fileprivate func saveTasksChange(_ work: () async throws -> PlanTaskList) async {

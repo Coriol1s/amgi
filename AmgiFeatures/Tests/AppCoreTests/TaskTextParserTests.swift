@@ -159,6 +159,30 @@ import Testing
         #expect(high.level == .strong)
     }
 
+    @Test func multiWordKinds_doNotLeaveStrayWordsInTitle() {
+        let qbank = TaskTextParser.parse(
+            "Medicine GIT 01 question bank today 9pm",
+            syllabus: syllabus,
+            tags: SubjectTagList(),
+            now: now,
+            calendar: calendar
+        )
+        #expect(qbank.kind == .qbank)
+        #expect(qbank.chapterID == "tags::Medicine::Gastroenterology::01_Diarrhea")
+        #expect(qbank.remainder.isEmpty)
+
+        let cards = TaskTextParser.parse(
+            "diarrhea flash cards tomorrow 8am",
+            syllabus: syllabus,
+            tags: SubjectTagList(),
+            now: now,
+            calendar: calendar
+        )
+        #expect(cards.kind == .flashcards)
+        #expect(cards.chapterID == "tags::Medicine::Gastroenterology::01_Diarrhea")
+        #expect(cards.remainder.isEmpty)
+    }
+
     @Test func fallbackPickerContext_narrowsChapterNumberAndWords() {
         let withSystem = TaskTextParser.parse(
             "01 video today",

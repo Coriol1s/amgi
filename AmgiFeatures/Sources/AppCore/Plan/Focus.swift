@@ -416,3 +416,10 @@ public enum FocusHooks {
         await localChange?()
     }
 }
+
+/// Lets the flashcard reviewer notify the plan & focus timer when a review
+/// session closes, without `ReviewFeature` depending on `PlanFeature`.
+@MainActor
+public enum ReviewCompletionHook {
+    public static var onDismiss: (@MainActor (_ deckId: Int64, _ deckName: String, _ didFinish: Bool, _ reviewedCount: Int) -> Void)?
+}

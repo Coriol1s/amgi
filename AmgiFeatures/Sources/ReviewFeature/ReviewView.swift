@@ -53,11 +53,23 @@ package struct ReviewView: View {
 
     @State private var session: ReviewSession
     @State private var destination: ReviewDestination?
+    @State private var reportedDismiss = false
 
     package init(deckId: DeckID, onDismiss: @escaping () -> Void) {
         self.deckId = deckId
         self.onDismiss = onDismiss
         self._session = State(initialValue: ReviewSession(deckId: deckId))
+    }
+
+    private func reportDismissOnce() {
+        guard !reportedDismiss else { return }
+        reportedDismiss = true
+        ReviewCompletionHook.onDismiss?(
+            deckId.rawValue,
+            session.deckName,
+            session.isFinished,
+            session.answerTapCount
+        )
     }
 
     package var body: some View {
@@ -70,7 +82,10 @@ package struct ReviewView: View {
             tapLookup: tapLookup,
             showNextReviewTime: showNextReviewTime,
             destination: $destination,
-            onDismiss: onDismiss
+            onDismiss: {
+                reportDismissOnce()
+                onDismiss()
+            }
         )
         .task {
             ReviewAudioSession.apply(playInSilent: playAudioInSilentMode)
@@ -86,6 +101,7 @@ package struct ReviewView: View {
             ReviewAudioSession.apply(playInSilent: newValue)
         }
         .onDisappear {
+            reportDismissOnce()
             ReviewAudioSession.release()
             Task { await writeWidgetSnapshot() }
         }

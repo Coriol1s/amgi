@@ -414,6 +414,25 @@ private struct Parsing {
     // MARK: Kind
 
     mutating func kinds() {
+        // Multi-word phrases first so "question bank" doesn't claim "question"
+        // and leave "bank" as the task title.
+        let phrases: [([String], PlanItemKind)] = [
+            (["question", "bank"], .qbank),
+            (["question", "banks"], .qbank),
+            (["q", "bank"], .qbank),
+            (["q", "banks"], .qbank),
+            (["flash", "cards"], .flashcards),
+            (["flash", "card"], .flashcards),
+            (["video", "lecture"], .video),
+            (["video", "lectures"], .video),
+        ]
+        for (phrase, kind) in phrases {
+            for i in tokens.indices where free(i) && free(i + 1) && tokens[i].word == phrase[0] && word(i + 1) == phrase[1] {
+                out.kind = kind
+                claim(i...(i + 1), .kind)
+                return
+            }
+        }
         let map: [String: PlanItemKind] = [
             "video": .video, "videos": .video, "vid": .video, "vids": .video, "lecture": .video, "lectures": .video, "lec": .video,
             "qbank": .qbank, "qbanks": .qbank, "qb": .qbank, "questions": .qbank, "question": .qbank, "mcq": .qbank, "mcqs": .qbank, "q-bank": .qbank,
@@ -425,12 +444,6 @@ private struct Parsing {
                 claim(i...i, .kind)
                 return
             }
-        }
-        // "q bank".
-        for i in tokens.indices where free(i) && free(i + 1) && tokens[i].word == "q" && word(i + 1) == "bank" {
-            out.kind = .qbank
-            claim(i...(i + 1), .kind)
-            return
         }
     }
 

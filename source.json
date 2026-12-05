@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.44",
+          "buildVersion": "44",
+          "date": "2026-12-05T15:25:13Z",
+          "localizedDescription": "Calendar: blocks never overlap, even short ones or ones with studying\n\nOverlap is now judged on what is drawn: the minimum block height and the\nstudied blocks count, so stacked events get their own columns. Same for\nthe Tasks widget's timeline.",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-44/Vitals.ipa",
+          "size": 22738505,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.43",
           "buildVersion": "43",
           "date": "2026-12-05T14:23:37Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Fix: plan settings and add-subject sheets read the palette they now use\n\nThe design-token sweep swapped .secondary for palette.textSecondary in two\nsheets that had no palette environment value.",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-34/Vitals.ipa",
           "size": 16802052,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.32",
-          "buildVersion": "32",
-          "date": "2026-12-04T14:07:02Z",
-          "localizedDescription": "CI: ad-hoc sign the app and widget with the app-group entitlement\n\nBuilt with CODE_SIGNING_ALLOWED=NO, the binaries carried no entitlements,\nso AltStore signed the app and widget without an app group and the\nwidgets could never read what the app wrote. Sign ad hoc with only the\napp group (the hardened-process keys can't go to a free Apple ID).",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-32/Vitals.ipa",
-          "size": 15845918,
           "minOSVersion": "18.0"
         }
       ],

@@ -58,6 +58,35 @@ struct PlanWidgetDataTests {
         #expect(settings.order == [.qbank, .video, .flashcards])
         #expect(settings.videoColor == "#112233")
         #expect(settings.qbankColor == PlanRingSettings.defaultQBankColor)
+        #expect(settings.subjectColors.isEmpty)
+    }
+
+    @Test func ringSettings_subjectColorsOverrideSharedColors() throws {
+        let medicine = PlanWidgetSubject(id: "Medicine", name: "Medicine", colorHex: nil, chapters: 10, videosDone: 5, qbanksDone: 2, cards: PlanWidgetCards(total: 100, seen: 40, review: 25))
+        let surgery = PlanWidgetSubject(id: "Surgery", name: "Surgery", colorHex: nil, chapters: 10, videosDone: 5, qbanksDone: 2, cards: nil)
+        var settings = PlanRingSettings()
+
+        // Own colours start from the shared ones, then diverge.
+        settings.setOwnColors(true, for: "Medicine")
+        #expect(settings.hasOwnColors("Medicine"))
+        #expect(settings.colorHex(for: .video, subjectID: "Medicine") == PlanRingSettings.defaultVideoColor)
+        settings.setColorHex("#123456", for: .video, subjectID: "Medicine")
+        #expect(settings.rings(for: medicine)[0].colorHex == "#123456")
+        #expect(settings.videoColor == PlanRingSettings.defaultVideoColor)
+
+        // A subject without its own colours follows the shared ones.
+        settings.setColorHex("#ABCDEF", for: .video, subjectID: "Surgery")
+        #expect(!settings.hasOwnColors("Surgery"))
+        #expect(settings.rings(for: surgery)[0].colorHex == "#ABCDEF")
+        #expect(settings.rings(for: medicine)[0].colorHex == "#123456")
+
+        // Saved and read back by the widget.
+        let decoded = try JSONDecoder().decode(PlanRingSettings.self, from: JSONEncoder().encode(settings))
+        #expect(decoded == settings)
+
+        // Turning it off returns the subject to the shared colours.
+        settings.setOwnColors(false, for: "Medicine")
+        #expect(settings.rings(for: medicine)[0].colorHex == "#ABCDEF")
     }
 
     @Test func pendingMarksAndTasks_removeOnlySettledItems() {

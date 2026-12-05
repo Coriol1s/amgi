@@ -89,16 +89,45 @@ struct RingSettingsView: View {
 
     // MARK: Rings
 
+    /// The subject whose own colours the pickers edit, when it has them.
+    private var colorSubjectID: String? {
+        guard let id = previewSubject?.id, settings.hasOwnColors(id) else { return nil }
+        return id
+    }
+
     private var ringsSection: some View {
         Group {
             SettingsSectionHeader(title: "Rings, outside to inside")
             SettingsGroup {
+                if let subject = previewSubject {
+                    SettingsToggleRow(
+                        title: "Own colours for \(subject.name)",
+                        systemImage: "paintpalette",
+                        tone: .accent,
+                        isOn: Binding(
+                            get: { settings.hasOwnColors(subject.id) },
+                            set: { settings.setOwnColors($0, for: subject.id) }
+                        )
+                    )
+                    SettingsSeparator()
+                }
                 ForEach(Array(settings.order.enumerated()), id: \.element) { index, ring in
                     if index > 0 { SettingsSeparator() }
                     ringRow(ring, index: index)
                 }
             }
+            SettingsFootnote(colorFootnote)
         }
+    }
+
+    private var colorFootnote: String {
+        guard let subject = previewSubject else { return "" }
+        if colorSubjectID != nil {
+            return "These colours are for \(subject.name) only. Pick another subject above to colour it, or turn this off to use the shared colours."
+        }
+        let own = subjects.filter { settings.hasOwnColors($0.id) }.count
+        let suffix = own > 0 ? " \(own) subject\(own == 1 ? " has" : "s have") \(own == 1 ? "its" : "their") own." : ""
+        return "These colours are shared by every subject without its own.\(suffix)"
     }
 
     private func ringRow(_ ring: PlanRingSettings.Ring, index: Int) -> some View {
@@ -106,7 +135,7 @@ struct RingSettingsView: View {
         return HStack(spacing: AmgiSpacing.md) {
             Image(systemName: ring.symbol)
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Color(planHex: settings.colorHex(for: ring)) ?? palette.accent)
+                .foregroundStyle(Color(planHex: settings.colorHex(for: ring, subjectID: colorSubjectID)) ?? palette.accent)
                 .frame(width: 28)
             Text(ring.title)
                 .amgiFont(.body)
@@ -138,8 +167,8 @@ struct RingSettingsView: View {
 
     private func colorBinding(_ ring: PlanRingSettings.Ring) -> Binding<Color> {
         Binding(
-            get: { Color(planHex: settings.colorHex(for: ring)) ?? .red },
-            set: { settings.setColorHex("#" + UIColor($0).amgiHexString(), for: ring) }
+            get: { Color(planHex: settings.colorHex(for: ring, subjectID: colorSubjectID)) ?? .red },
+            set: { settings.setColorHex("#" + UIColor($0).amgiHexString(), for: ring, subjectID: colorSubjectID) }
         )
     }
 

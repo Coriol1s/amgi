@@ -71,6 +71,9 @@ public struct PlanRingSettings: Codable, Sendable, Equatable {
     public var videoColor: String
     public var qbankColor: String
     public var flashcardColor: String
+    /// Ring colours for a subject that has its own, by subject ID. Subjects
+    /// not listed use the shared colours above.
+    public var subjectColors: [String: SubjectColors]
     public var thickness: Thickness
     public var cardMeasure: CardMeasure
     /// Overall percentage under the subject name in the middle.
@@ -80,12 +83,43 @@ public struct PlanRingSettings: Codable, Sendable, Equatable {
     public static let defaultQBankColor = "#A6FF00"
     public static let defaultFlashcardColor = "#00E5FF"
 
+    /// One subject's own ring colours.
+    public struct SubjectColors: Codable, Sendable, Equatable {
+        public var video: String
+        public var qbank: String
+        public var flashcards: String
+
+        public init(video: String, qbank: String, flashcards: String) {
+            self.video = video
+            self.qbank = qbank
+            self.flashcards = flashcards
+        }
+
+        public subscript(ring: Ring) -> String {
+            get {
+                switch ring {
+                case .video: video
+                case .qbank: qbank
+                case .flashcards: flashcards
+                }
+            }
+            set {
+                switch ring {
+                case .video: video = newValue
+                case .qbank: qbank = newValue
+                case .flashcards: flashcards = newValue
+                }
+            }
+        }
+    }
+
     public init(
         order: [Ring] = Ring.allCases,
         hidden: Set<Ring> = [],
         videoColor: String = PlanRingSettings.defaultVideoColor,
         qbankColor: String = PlanRingSettings.defaultQBankColor,
         flashcardColor: String = PlanRingSettings.defaultFlashcardColor,
+        subjectColors: [String: SubjectColors] = [:],
         thickness: Thickness = .regular,
         cardMeasure: CardMeasure = .seen,
         showPercent: Bool = false
@@ -95,6 +129,7 @@ public struct PlanRingSettings: Codable, Sendable, Equatable {
         self.videoColor = videoColor
         self.qbankColor = qbankColor
         self.flashcardColor = flashcardColor
+        self.subjectColors = subjectColors
         self.thickness = thickness
         self.cardMeasure = cardMeasure
         self.showPercent = showPercent
@@ -112,24 +147,47 @@ public struct PlanRingSettings: Codable, Sendable, Equatable {
         videoColor = try c.decodeIfPresent(String.self, forKey: .videoColor) ?? d.videoColor
         qbankColor = try c.decodeIfPresent(String.self, forKey: .qbankColor) ?? d.qbankColor
         flashcardColor = try c.decodeIfPresent(String.self, forKey: .flashcardColor) ?? d.flashcardColor
+        subjectColors = (try? c.decodeIfPresent([String: SubjectColors].self, forKey: .subjectColors)) ?? d.subjectColors
         thickness = try c.decodeIfPresent(Thickness.self, forKey: .thickness) ?? d.thickness
         cardMeasure = try c.decodeIfPresent(CardMeasure.self, forKey: .cardMeasure) ?? d.cardMeasure
         showPercent = try c.decodeIfPresent(Bool.self, forKey: .showPercent) ?? d.showPercent
     }
 
-    public func colorHex(for ring: Ring) -> String {
+    /// The shared colour for `ring`, or `subjectID`'s own when it has one.
+    public func colorHex(for ring: Ring, subjectID: String? = nil) -> String {
+        if let subjectID, let own = subjectColors[subjectID] { return own[ring] }
         switch ring {
-        case .video: videoColor
-        case .qbank: qbankColor
-        case .flashcards: flashcardColor
+        case .video: return videoColor
+        case .qbank: return qbankColor
+        case .flashcards: return flashcardColor
         }
     }
 
-    public mutating func setColorHex(_ hex: String, for ring: Ring) {
+    /// Sets the shared colour, or `subjectID`'s own when it has its own colours.
+    public mutating func setColorHex(_ hex: String, for ring: Ring, subjectID: String? = nil) {
+        if let subjectID, subjectColors[subjectID] != nil {
+            subjectColors[subjectID]?[ring] = hex
+            return
+        }
         switch ring {
         case .video: videoColor = hex
         case .qbank: qbankColor = hex
         case .flashcards: flashcardColor = hex
+        }
+    }
+
+    public func hasOwnColors(_ subjectID: String) -> Bool {
+        subjectColors[subjectID] != nil
+    }
+
+    /// Gives `subjectID` its own colours (starting from the shared ones), or
+    /// returns it to the shared colours.
+    public mutating func setOwnColors(_ own: Bool, for subjectID: String) {
+        if own {
+            guard subjectColors[subjectID] == nil else { return }
+            subjectColors[subjectID] = SubjectColors(video: videoColor, qbank: qbankColor, flashcards: flashcardColor)
+        } else {
+            subjectColors[subjectID] = nil
         }
     }
 
@@ -146,7 +204,7 @@ public struct PlanRingSettings: Codable, Sendable, Equatable {
                 guard subject.hasCards else { return nil }
                 fraction = subject.cardFraction(cardMeasure)
             }
-            return PlanRingValue(ring: ring, fraction: fraction, colorHex: colorHex(for: ring))
+            return PlanRingValue(ring: ring, fraction: fraction, colorHex: colorHex(for: ring, subjectID: subject.id))
         }
     }
 

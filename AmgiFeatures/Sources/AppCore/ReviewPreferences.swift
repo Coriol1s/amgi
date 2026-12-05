@@ -33,6 +33,24 @@ public enum ReviewPreferences {
         public static let cardContentAlignment = "review_pref_card_content_alignment"
         public static let glassAnswerButtons = "review_pref_glass_answer_buttons"
         public static let autoMatchCardBackground = "review_pref_auto_match_card_background"
+        public static let includeNewInDueToday = "review_pref_include_new_in_due_today"
+    }
+
+    /// Whether "Due today" totals (Library, Plan tab, widgets) include unseen
+    /// new cards, or only learning + review cards. Stored in the shared App
+    /// Group so widgets and the app always agree. Defaults to `false`.
+    public static var includeNewInDueToday: Bool {
+        get { AppGroup.defaults.bool(forKey: Keys.includeNewInDueToday) }
+        set { AppGroup.defaults.set(newValue, forKey: Keys.includeNewInDueToday) }
+    }
+
+    public static func dueCount(
+        new: Int,
+        learn: Int,
+        review: Int,
+        includeNew: Bool = includeNewInDueToday
+    ) -> Int {
+        (includeNew ? new : 0) + learn + review
     }
 }
 

@@ -111,6 +111,16 @@ struct AddQuestionsView: View {
                     Label("Type a Question", systemImage: "keyboard").frame(minHeight: 44)
                 }
             }
+            Section {
+                QBankLocationFields(
+                    syllabus: model.plan.state.syllabus,
+                    target: $model.defaultTarget
+                )
+            } header: {
+                Text("Subject, System & Chapter")
+            } footer: {
+                Text("Pick from your syllabus or type custom names. Leave blank to auto-detect from your notes.")
+            }
             Section("Card options") {
                 Toggle("Reverse card for image questions", isOn: $model.settings.reverseImageCards)
                 if QBankImportModel.canCondense {
@@ -154,11 +164,24 @@ struct AddQuestionsView: View {
                 Section { Text(error).foregroundStyle(palette.danger) }
             }
             Section {
+                QBankLocationFields(
+                    syllabus: model.plan.state.syllabus,
+                    target: Binding(
+                        get: { model.defaultTarget },
+                        set: { model.applyTargetToAll($0) }
+                    )
+                )
                 Button {
                     choosingChapterForAll = true
                 } label: {
-                    Label("Set Chapter for All", systemImage: "books.vertical").frame(minHeight: 44)
+                    Label("Browse Syllabus Chapters…", systemImage: "books.vertical").frame(minHeight: 44)
                 }
+            } header: {
+                Text("Subject, System & Chapter (all)")
+            } footer: {
+                Text("Pick from the menu or type any Subject, System and Chapter name. Tap an individual question below to override just that one.")
+            }
+            Section {
                 PhotosPicker(selection: $pickerItems, maxSelectionCount: 60, selectionBehavior: .ordered, matching: .screenshots) {
                     Label("Add More Screenshots…", systemImage: "plus").frame(minHeight: 44)
                 }
@@ -183,6 +206,7 @@ struct AddQuestionsView: View {
     private func row(_ item: ImportItem) -> some View {
         let q = item.question
         let chapter = item.chapterID.flatMap { model.plan.state.syllabus.location(of: $0) }
+        let locationText = chapter.map { "\($0.subject.name) › \($0.system.name) › \($0.chapter.name)" } ?? item.target.displayLabel
         return HStack(alignment: .top, spacing: AmgiSpacing.sm) {
             PlanCheckButton(isOn: item.include, label: "Include question", tint: palette.accent) {
                 if let i = model.items.firstIndex(where: { $0.id == item.id }) { model.items[i].include.toggle() }
@@ -208,9 +232,9 @@ struct AddQuestionsView: View {
                         .amgiFont(.captionBold)
                         .foregroundStyle(palette.warning)
                 }
-                Text(chapter.map { "\($0.system.name) › \($0.chapter.name)" } ?? "No chapter")
+                Text(locationText ?? "No chapter")
                     .amgiFont(.caption)
-                    .foregroundStyle(chapter == nil ? palette.warning : palette.textSecondary)
+                    .foregroundStyle(locationText == nil ? palette.warning : palette.textSecondary)
                     .lineLimit(1)
                 HStack(spacing: AmgiSpacing.sm) {
                     Text(item.style.title)
@@ -346,6 +370,23 @@ struct ImportItemEditView: View {
                         .foregroundStyle(palette.textSecondary)
                 }
             }
+            Section("Subject, System & Chapter") {
+                QBankLocationFields(
+                    syllabus: model.plan.state.syllabus,
+                    target: $item.target
+                )
+                Button {
+                    choosingChapter = true
+                } label: {
+                    HStack {
+                        Text("Browse Syllabus Chapters…").foregroundStyle(palette.textPrimary)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .foregroundStyle(palette.textTertiary)
+                    }
+                    .frame(minHeight: 44)
+                }
+            }
             Section("Card") {
                 Picker("Style", selection: $item.style) {
                     ForEach(QBankCardStyle.allCases) { Text($0.title).tag($0) }
@@ -353,18 +394,6 @@ struct ImportItemEditView: View {
                 .pickerStyle(.segmented)
                 if !item.question.questionImages.isEmpty {
                     Toggle("Reverse card (diagnosis → image)", isOn: $item.reverse)
-                }
-                Button {
-                    choosingChapter = true
-                } label: {
-                    HStack {
-                        Text("Chapter").foregroundStyle(palette.textPrimary)
-                        Spacer()
-                        Text(chapterName)
-                            .foregroundStyle(palette.textSecondary)
-                            .lineLimit(1)
-                    }
-                    .frame(minHeight: 44)
                 }
             }
             if let source = item.question.reference {
@@ -385,7 +414,13 @@ struct ImportItemEditView: View {
         .sheet(isPresented: $choosingChapter) {
             NavigationStack {
                 ChapterPickerView(syllabus: model.plan.state.syllabus, selection: item.chapterID) { id in
-                    item.chapterID = id
+                    var updated = ImportChapterTarget(chapterID: id)
+                    if let id, let loc = model.plan.state.syllabus.location(of: id) {
+                        updated.subjectName = loc.subject.name
+                        updated.systemName = loc.system.name
+                        updated.chapterName = loc.chapter.name
+                    }
+                    item.target = updated
                 }
             }
         }
@@ -398,11 +433,14 @@ struct ImportItemEditView: View {
                 photo = nil
             }
         }
-        .onAppear { explanation = item.question.explanationText }
-    }
-
-    private var chapterName: String {
-        item.chapterID.flatMap { model.plan.state.syllabus.location(of: $0)?.chapter.name } ?? "None"
+        .onAppear {
+            explanation = item.question.explanationText
+            if item.target.displayLabel == nil, let id = item.chapterID, let loc = model.plan.state.syllabus.location(of: id) {
+                item.customSubject = loc.subject.name
+                item.customSystem = loc.system.name
+                item.customChapter = loc.chapter.name
+            }
+        }
     }
 
     private func ensureOptions() {
@@ -539,5 +577,145 @@ private struct ChapterSystemRow: View {
         }
         .onAppear { expanded = startExpanded }
         .onChange(of: startExpanded) { _, value in expanded = value }
+    }
+}
+
+// MARK: - Subject / System / Chapter fields
+
+/// Editable Subject, System, and Chapter rows: type any name directly or
+/// pick from the syllabus dropdown menu. Automatically links `chapterID`
+/// whenever the names match a chapter in the syllabus.
+private struct QBankLocationFields: View {
+    let syllabus: PlanSyllabus
+    @Binding var target: ImportChapterTarget
+
+    @Environment(\.palette) private var palette
+
+    private var matchedSubject: PlanSubject? {
+        let key = SubjectTagList.normalise(target.subjectName)
+        guard !key.isEmpty else { return nil }
+        return syllabus.subjects.first { SubjectTagList.normalise($0.name) == key }
+    }
+
+    private var matchedSystem: PlanSystem? {
+        let key = SubjectTagList.normalise(target.systemName)
+        guard !key.isEmpty, let subject = matchedSubject else { return nil }
+        return subject.systems.first { SubjectTagList.normalise($0.name) == key }
+    }
+
+    var body: some View {
+        row(
+            label: "Subject",
+            placeholder: "e.g. Medicine",
+            text: Binding(
+                get: { target.subjectName },
+                set: { newValue in
+                    var next = target
+                    next.subjectName = newValue
+                    next.chapterID = resolveChapterID(next)
+                    target = next
+                }
+            ),
+            options: syllabus.subjects.map(\.name)
+        ) { chosen in
+            var next = target
+            if next.subjectName != chosen {
+                next.subjectName = chosen
+                next.systemName = ""
+                next.chapterName = ""
+                next.chapterID = nil
+            }
+            target = next
+        }
+
+        row(
+            label: "System",
+            placeholder: "e.g. Gastroenterology",
+            text: Binding(
+                get: { target.systemName },
+                set: { newValue in
+                    var next = target
+                    next.systemName = newValue
+                    next.chapterID = resolveChapterID(next)
+                    target = next
+                }
+            ),
+            options: matchedSubject?.systems.map(\.name) ?? []
+        ) { chosen in
+            var next = target
+            if next.systemName != chosen {
+                next.systemName = chosen
+                next.chapterName = ""
+                next.chapterID = nil
+            }
+            target = next
+        }
+
+        row(
+            label: "Chapter",
+            placeholder: "e.g. 01 Diarrhea",
+            text: Binding(
+                get: { target.chapterName },
+                set: { newValue in
+                    var next = target
+                    next.chapterName = newValue
+                    next.chapterID = resolveChapterID(next)
+                    target = next
+                }
+            ),
+            options: matchedSystem?.chapters.map(\.name) ?? []
+        ) { chosen in
+            var next = target
+            next.chapterName = chosen
+            next.chapterID = resolveChapterID(next)
+            target = next
+        }
+    }
+
+    private func row(
+        label: String,
+        placeholder: String,
+        text: Binding<String>,
+        options: [String],
+        onChoose: @escaping (String) -> Void
+    ) -> some View {
+        HStack(spacing: AmgiSpacing.sm) {
+            Text(label)
+                .foregroundStyle(palette.textSecondary)
+                .frame(width: 68, alignment: .leading)
+            TextField(placeholder, text: text)
+                .textInputAutocapitalization(.words)
+            if !options.isEmpty {
+                Menu {
+                    ForEach(options, id: \.self) { option in
+                        Button(option) { onChoose(option) }
+                    }
+                } label: {
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
+                        .frame(width: 32, height: 32)
+                }
+                .accessibilityLabel("Choose \(label)")
+            }
+        }
+        .frame(minHeight: 40)
+    }
+
+    private func resolveChapterID(_ t: ImportChapterTarget) -> String? {
+        let subjKey = SubjectTagList.normalise(t.subjectName)
+        let sysKey = SubjectTagList.normalise(t.systemName)
+        let chapKey = SubjectTagList.normalise(t.chapterName)
+        guard !chapKey.isEmpty else { return nil }
+        for subject in syllabus.subjects {
+            if !subjKey.isEmpty, SubjectTagList.normalise(subject.name) != subjKey { continue }
+            for system in subject.systems {
+                if !sysKey.isEmpty, SubjectTagList.normalise(system.name) != sysKey { continue }
+                if let chapter = system.chapters.first(where: { SubjectTagList.normalise($0.name) == chapKey }) {
+                    return chapter.id
+                }
+            }
+        }
+        return nil
     }
 }

@@ -18,10 +18,34 @@ import OSLog
 import FoundationModels
 #endif
 
+struct ImportChapterTarget: Equatable {
+    var chapterID: String?
+    var subjectName: String = ""
+    var systemName: String = ""
+    var chapterName: String = ""
+
+    var isEmpty: Bool {
+        chapterID == nil
+            && subjectName.trimmingCharacters(in: .whitespaces).isEmpty
+            && systemName.trimmingCharacters(in: .whitespaces).isEmpty
+            && chapterName.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    var displayLabel: String? {
+        let parts = [subjectName, systemName, chapterName]
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " › ")
+    }
+}
+
 struct ImportItem: Identifiable {
     var id: UUID { question.id }
     var question: ParsedQuestion
     var chapterID: String?
+    var customSubject: String = ""
+    var customSystem: String = ""
+    var customChapter: String = ""
     var style: QBankCardStyle
     var reverse: Bool
     var include = true
@@ -29,6 +53,23 @@ struct ImportItem: Identifiable {
     var maybeInNotes = false
     /// This MCQ ID was imported before.
     var duplicate = false
+
+    var target: ImportChapterTarget {
+        get {
+            ImportChapterTarget(
+                chapterID: chapterID,
+                subjectName: customSubject,
+                systemName: customSystem,
+                chapterName: customChapter
+            )
+        }
+        set {
+            chapterID = newValue.chapterID
+            customSubject = newValue.subjectName
+            customSystem = newValue.systemName
+            customChapter = newValue.chapterName
+        }
+    }
 }
 
 /// Device-local preferences for importing.
@@ -62,6 +103,7 @@ final class QBankImportModel {
 
     var phase = Phase.start
     var items: [ImportItem] = []
+    var defaultTarget = ImportChapterTarget()
     var settings = QBankImportSettings.load() { didSet { settings.save() } }
     var errorMessage: String?
     var newScreenshotCount: Int?
@@ -144,9 +186,19 @@ final class QBankImportModel {
                 reverse: settings.reverseImageCards && q.isImageQuestion
             )
             await suggest(&item)
+            if !defaultTarget.isEmpty {
+                item.target = defaultTarget
+            } else if let id = item.chapterID, let loc = plan.state.syllabus.location(of: id) {
+                item.customSubject = loc.subject.name
+                item.customSystem = loc.system.name
+                item.customChapter = loc.chapter.name
+            }
             newItems.append(item)
         }
         items.append(contentsOf: newItems)
+        if defaultTarget.isEmpty, let first = newItems.first {
+            defaultTarget = first.target
+        }
         phase = .review
         if questions.isEmpty {
             errorMessage = "No questions found. Screenshots need the question number and the A–D options in view."
@@ -214,7 +266,20 @@ final class QBankImportModel {
     // MARK: Editing
 
     func setChapterForAll(_ chapterID: String?) {
-        for i in items.indices where items[i].include { items[i].chapterID = chapterID }
+        var target = ImportChapterTarget(chapterID: chapterID)
+        if let chapterID, let loc = plan.state.syllabus.location(of: chapterID) {
+            target.subjectName = loc.subject.name
+            target.systemName = loc.system.name
+            target.chapterName = loc.chapter.name
+        }
+        applyTargetToAll(target)
+    }
+
+    func applyTargetToAll(_ target: ImportChapterTarget) {
+        defaultTarget = target
+        for i in items.indices where items[i].include {
+            items[i].target = target
+        }
     }
 
     func remove(_ id: UUID) {
@@ -269,12 +334,29 @@ final class QBankImportModel {
         }
         let location = item.chapterID.flatMap { plan.state.syllabus.location(of: $0) }
         let deck: String
+        let chapterTag: String?
         if let location {
             deck = "Vitals QBank extras::\(location.subject.name)::\(location.system.name)"
+            chapterTag = location.chapter.tag ?? location.chapter.id
         } else {
-            deck = "Vitals QBank extras"
+            func cleanDeckPart(_ s: String) -> String {
+                s.replacingOccurrences(of: "::", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            func cleanTagPart(_ s: String) -> String {
+                s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .replacingOccurrences(of: "::", with: "_")
+                    .split(whereSeparator: { $0.isWhitespace })
+                    .joined(separator: "_")
+            }
+            let subj = cleanDeckPart(item.customSubject)
+            let sys = cleanDeckPart(item.customSystem)
+            let chap = cleanDeckPart(item.customChapter)
+            let deckParts = ["Vitals QBank extras", subj, sys].filter { !$0.isEmpty }
+            deck = deckParts.joined(separator: "::")
+            let tagParts = [subj, sys, chap].map(cleanTagPart).filter { !$0.isEmpty }
+            chapterTag = tagParts.isEmpty ? nil : tagParts.joined(separator: "::")
         }
-        let tags = QBankCardBuilder.tags(for: q, chapterTag: location?.chapter.tag ?? location?.chapter.id)
+        let tags = QBankCardBuilder.tags(for: q, chapterTag: chapterTag)
         let cards = QBankCardBuilder.cards(for: q, options: QBankCardOptions(style: item.style, reverseImageCard: item.reverse, condensed: condensed))
         for card in cards {
             try await client.addBasicNote(card.front, card.back, tags, deck)

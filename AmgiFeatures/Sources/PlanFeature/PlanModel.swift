@@ -232,12 +232,15 @@ package final class PlanModel {
 
     private func loadCards() async {
         guard let tree = try? await store.tree() else { return }
+        func due(_ counts: DeckCounts) -> Int {
+            ReviewPreferences.dueCount(new: counts.newCount, learn: counts.learnCount, review: counts.reviewCount)
+        }
         var summary = PlanCardsSummary()
-        summary.total = tree.reduce(0) { $0 + $1.counts.total }
+        summary.total = tree.reduce(0) { $0 + due($1.counts) }
         summary.newCount = tree.reduce(0) { $0 + $1.counts.newCount }
         summary.learnCount = tree.reduce(0) { $0 + $1.counts.learnCount }
         summary.reviewCount = tree.reduce(0) { $0 + $1.counts.reviewCount }
-        summary.sessionDeck = tree.filter { $0.counts.total > 0 }.max { $0.counts.total < $1.counts.total }?.id
+        summary.sessionDeck = tree.filter { due($0.counts) > 0 }.max { due($0.counts) < due($1.counts) }?.id
         summary.reviewedToday = WidgetSnapshotStore.read(deckId: 0)?.reviewedToday ?? 0
 
         // Leaf decks with cards due, most first.
@@ -245,10 +248,10 @@ package final class PlanModel {
             nodes.flatMap { $0.children.isEmpty ? [$0] : leaves($0.children) }
         }
         summary.dueDecks = leaves(tree)
-            .filter { $0.counts.total > 0 }
-            .sorted { $0.counts.total > $1.counts.total }
+            .filter { due($0.counts) > 0 }
+            .sorted { due($0.counts) > due($1.counts) }
             .prefix(5)
-            .map { PlanDueDeck(id: $0.id, name: $0.name, due: $0.counts.total) }
+            .map { PlanDueDeck(id: $0.id, name: $0.name, due: due($0.counts)) }
         cards = summary
     }
 

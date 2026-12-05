@@ -44,7 +44,9 @@ public struct WidgetSnapshot: Codable, Sendable {
         self.forecast = forecast
     }
 
-    public var totalDue: Int { newCount + learnCount + reviewCount }
+    public var totalDue: Int {
+        ReviewPreferences.dueCount(new: newCount, learn: learnCount, review: reviewCount)
+    }
 
     /// Precomputed per-Anki-day due counts. While the app is closed the
     /// collection cannot change, so the future is fully known at write time;

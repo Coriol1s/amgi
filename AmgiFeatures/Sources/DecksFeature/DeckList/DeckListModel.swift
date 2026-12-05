@@ -65,7 +65,13 @@ final class DeckListModel {
             state = .loaded(
                 rows: viewRows,
                 hero: HeroData(
-                    totalDue: rows.reduce(0) { $0 + $1.counts.total },
+                    totalDue: rows.reduce(0) {
+                        $0 + ReviewPreferences.dueCount(
+                            new: $1.counts.newCount,
+                            learn: $1.counts.learnCount,
+                            review: $1.counts.reviewCount
+                        )
+                    },
                     deckCount: rows.count,
                     streak: carried?.hero.streak ?? 0,
                     last14Days: carried?.hero.last14Days ?? Array(repeating: 0, count: 14)
@@ -125,7 +131,13 @@ final class DeckListModel {
 
 private extension DeckListModel {
     func buildHeroAndHeatmap(rows: [DeckListRow]) async -> (HeroData, HeatmapCardData) {
-        let totalDue = rows.reduce(0) { $0 + $1.counts.total }
+        let totalDue = rows.reduce(0) {
+            $0 + ReviewPreferences.dueCount(
+                new: $1.counts.newCount,
+                learn: $1.counts.learnCount,
+                review: $1.counts.reviewCount
+            )
+        }
         let deckCount = rows.count
         // Window the streak over the same range we fetch, or the default
         // 28 silently caps a year's worth of data at 28 days.

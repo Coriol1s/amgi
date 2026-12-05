@@ -39,16 +39,19 @@ final class StudyLandingModel {
                 return
             }
 
+            func due(_ counts: DeckCounts) -> Int {
+                ReviewPreferences.dueCount(new: counts.newCount, learn: counts.learnCount, review: counts.reviewCount)
+            }
             let allDecks: [DeckInfo] = tree.flattened()
             let dueDecks = allDecks
-                .filter { $0.counts.total > 0 }
-                .sorted { $0.counts.total > $1.counts.total }
+                .filter { due($0.counts) > 0 }
+                .sorted { due($0.counts) > due($1.counts) }
 
             let deckRows = dueDecks.map { deck in
                 StudyDeckRowData(
                     id: deck.id.rawValue,
                     name: deck.name,
-                    totalDue: deck.counts.total,
+                    totalDue: due(deck.counts),
                     newCount: deck.counts.newCount,
                     learnCount: deck.counts.learnCount,
                     reviewCount: deck.counts.reviewCount,
@@ -60,7 +63,7 @@ final class StudyLandingModel {
             //    include its subdecks (capped by the parent's limits), so only
             //    top-level decks are summed — summing the flattened tree counted
             //    each card once per ancestor.
-            let totalDue = tree.reduce(0) { $0 + $1.counts.total }
+            let totalDue = tree.reduce(0) { $0 + due($1.counts) }
             let totalNew = tree.reduce(0) { $0 + $1.counts.newCount }
             let totalLearn = tree.reduce(0) { $0 + $1.counts.learnCount }
             let totalReview = tree.reduce(0) { $0 + $1.counts.reviewCount }
@@ -68,7 +71,7 @@ final class StudyLandingModel {
             // its children aren't each counted as a separate due deck.
             func dueLeaves(_ nodes: [DeckTreeNode]) -> Int {
                 nodes.reduce(0) { sum, node in
-                    sum + (node.children.isEmpty ? (node.counts.total > 0 ? 1 : 0) : dueLeaves(node.children))
+                    sum + (node.children.isEmpty ? (due(node.counts) > 0 ? 1 : 0) : dueLeaves(node.children))
                 }
             }
             let deckCount = dueLeaves(tree)

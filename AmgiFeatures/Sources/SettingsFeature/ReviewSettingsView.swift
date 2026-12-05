@@ -7,10 +7,12 @@
 
 import SwiftUI
 import AppCore
+import AppShared
 import Theme
 import Sharing
 import ReviewCore
 import ReviewFeature
+import WidgetKit
 
 struct ReviewSettingsView: View {
     @Shared(.appStorage(ReviewPreferences.Keys.openLinksExternally))
@@ -31,14 +33,37 @@ struct ReviewSettingsView: View {
     @Shared(.appStorage(ReviewPreferences.Keys.playAudioInSilentMode))
     private var playAudioInSilentMode: Bool = false
 
+    @State private var includeNewInDueToday: Bool = ReviewPreferences.includeNewInDueToday
+
     var body: some View {
         SettingsPage {
+            dueTodaySection
             cardDisplaySection
             answerButtonsSection
             audioSection
         }
         .navigationTitle("Review")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: includeNewInDueToday) { _, newValue in
+            ReviewPreferences.includeNewInDueToday = newValue
+            WidgetCenter.shared.reloadAllTimelines()
+            Task { await PlanRepository.refreshWidgets() }
+        }
+    }
+
+    private var dueTodaySection: some View {
+        Group {
+            SettingsSectionHeader(title: "Due Today")
+            SettingsGroup {
+                SettingsToggleRow(
+                    title: "Include new cards in Due today",
+                    systemImage: "sparkles",
+                    tone: .accent,
+                    isOn: $includeNewInDueToday
+                )
+            }
+            SettingsFootnote("When off, Due today only counts learning and review cards you've already studied. Individual decks still show their new cards.")
+        }
     }
 
     private var cardDisplaySection: some View {

@@ -159,4 +159,15 @@ struct PlanWidgetDataTests {
         snapshot.applyTaskTick(taskID: "t2", now: today)
         #expect(snapshot.tasksDone == 2)
     }
+
+    @Test func dueCount_excludesNewByDefault() {
+        let original = ReviewPreferences.includeNewInDueToday
+        defer { ReviewPreferences.includeNewInDueToday = original }
+
+        ReviewPreferences.includeNewInDueToday = false
+        #expect(ReviewPreferences.dueCount(new: 50, learn: 3, review: 12) == 15)
+
+        ReviewPreferences.includeNewInDueToday = true
+        #expect(ReviewPreferences.dueCount(new: 50, learn: 3, review: 12) == 65)
+    }
 }

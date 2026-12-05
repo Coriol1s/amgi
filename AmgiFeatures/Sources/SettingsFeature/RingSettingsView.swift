@@ -122,6 +122,9 @@ struct RingSettingsView: View {
 
     private var colorFootnote: String {
         guard let subject = previewSubject else { return "" }
+        if colorSubjectID == nil, settings.useTagColors, subject.colorHex != nil {
+            return "\(subject.name) takes shades of its tag colour, darkest outside. Turn on own colours to pick them yourself."
+        }
         if colorSubjectID != nil {
             return "These colours are for \(subject.name) only. Pick another subject above to colour it, or turn this off to use the shared colours."
         }
@@ -192,6 +195,8 @@ struct RingSettingsView: View {
                 SettingsPickerRow(title: "Flashcard ring counts", systemImage: "rectangle.stack", tone: .review, selection: $settings.cardMeasure) {
                     ForEach(PlanRingSettings.CardMeasure.allCases) { Text($0.title).tag($0) }
                 }
+                SettingsSeparator()
+                SettingsToggleRow(title: "Shade rings from the subject colour", systemImage: "paintbrush", tone: .accent, isOn: $settings.useTagColors)
                 SettingsSeparator()
                 SettingsToggleRow(title: "Show percentage in the centre", systemImage: "percent", tone: .link, isOn: $settings.showPercent)
             }

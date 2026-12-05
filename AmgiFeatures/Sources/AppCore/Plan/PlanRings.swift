@@ -74,6 +74,9 @@ public struct PlanRingSettings: Codable, Sendable, Equatable {
     /// Ring colours for a subject that has its own, by subject ID. Subjects
     /// not listed use the shared colours above.
     public var subjectColors: [String: SubjectColors]
+    /// Shade each subject's rings from its tag colour (darkest outside,
+    /// lightest inside) unless the subject has its own colours.
+    public var useTagColors: Bool
     public var thickness: Thickness
     public var cardMeasure: CardMeasure
     /// Overall percentage under the subject name in the middle.
@@ -120,6 +123,7 @@ public struct PlanRingSettings: Codable, Sendable, Equatable {
         qbankColor: String = PlanRingSettings.defaultQBankColor,
         flashcardColor: String = PlanRingSettings.defaultFlashcardColor,
         subjectColors: [String: SubjectColors] = [:],
+        useTagColors: Bool = true,
         thickness: Thickness = .regular,
         cardMeasure: CardMeasure = .seen,
         showPercent: Bool = false
@@ -130,6 +134,7 @@ public struct PlanRingSettings: Codable, Sendable, Equatable {
         self.qbankColor = qbankColor
         self.flashcardColor = flashcardColor
         self.subjectColors = subjectColors
+        self.useTagColors = useTagColors
         self.thickness = thickness
         self.cardMeasure = cardMeasure
         self.showPercent = showPercent
@@ -148,6 +153,7 @@ public struct PlanRingSettings: Codable, Sendable, Equatable {
         qbankColor = try c.decodeIfPresent(String.self, forKey: .qbankColor) ?? d.qbankColor
         flashcardColor = try c.decodeIfPresent(String.self, forKey: .flashcardColor) ?? d.flashcardColor
         subjectColors = (try? c.decodeIfPresent([String: SubjectColors].self, forKey: .subjectColors)) ?? d.subjectColors
+        useTagColors = try c.decodeIfPresent(Bool.self, forKey: .useTagColors) ?? d.useTagColors
         thickness = try c.decodeIfPresent(Thickness.self, forKey: .thickness) ?? d.thickness
         cardMeasure = try c.decodeIfPresent(CardMeasure.self, forKey: .cardMeasure) ?? d.cardMeasure
         showPercent = try c.decodeIfPresent(Bool.self, forKey: .showPercent) ?? d.showPercent
@@ -194,18 +200,81 @@ public struct PlanRingSettings: Codable, Sendable, Equatable {
     /// Rings to draw for `subject`, outside to inside. No flashcard ring for
     /// a subject without cards; it appears once the subject has some.
     public func rings(for subject: PlanWidgetSubject) -> [PlanRingValue] {
-        order.compactMap { ring in
-            guard !hidden.contains(ring) else { return nil }
+        let visible: [Ring] = order.filter { ring in
+            guard !hidden.contains(ring) else { return false }
+            return ring != .flashcards || subject.hasCards
+        }
+        let shades = tagShades(for: subject, count: visible.count)
+        return visible.enumerated().map { index, ring in
             let fraction: Double
             switch ring {
             case .video: fraction = subject.videoFraction
             case .qbank: fraction = subject.qbankFraction
-            case .flashcards:
-                guard subject.hasCards else { return nil }
-                fraction = subject.cardFraction(cardMeasure)
+            case .flashcards: fraction = subject.cardFraction(cardMeasure)
             }
-            return PlanRingValue(ring: ring, fraction: fraction, colorHex: colorHex(for: ring, subjectID: subject.id))
+            let hex = shades?[index] ?? colorHex(for: ring, subjectID: subject.id)
+            return PlanRingValue(ring: ring, fraction: fraction, colorHex: hex)
         }
+    }
+
+    /// Brightness steps for 1, 2 or 3 rings, outside to inside. Three rings
+    /// on #858585 give #585858, #707070 and #A0A0A0.
+    private static let shadeSteps: [[Double]] = [[1], [0.7, 1.15], [0.66, 0.84, 1.2]]
+
+    /// The tag colour's shades, outside to inside, when they apply: the
+    /// option is on, the subject has no colours of its own and its tag has
+    /// a colour.
+    func tagShades(for subject: PlanWidgetSubject, count: Int) -> [String]? {
+        guard useTagColors, count > 0, subjectColors[subject.id] == nil,
+              let hex = subject.colorHex,
+              let base = PlanRingSettings.rgb(hex)
+        else { return nil }
+        let steps = Self.shadeSteps[min(count, 3) - 1]
+        return (0..<count).map { i in
+            PlanRingSettings.hex(PlanRingSettings.scaled(base, by: steps[min(i, steps.count - 1)]))
+        }
+    }
+
+    static func rgb(_ hex: String) -> (r: Double, g: Double, b: Double)? {
+        var s = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("#") { s.removeFirst() }
+        guard s.count == 6, let v = UInt32(s, radix: 16) else { return nil }
+        return (Double((v >> 16) & 0xFF) / 255, Double((v >> 8) & 0xFF) / 255, Double(v & 0xFF) / 255)
+    }
+
+    /// Scales HSB brightness. A lighter shade that runs out of brightness
+    /// loses saturation instead, so it still reads lighter.
+    static func scaled(_ c: (r: Double, g: Double, b: Double), by factor: Double) -> (r: Double, g: Double, b: Double) {
+        let mx = max(c.r, c.g, c.b), mn = min(c.r, c.g, c.b)
+        let delta = mx - mn
+        var h = 0.0
+        if delta > 0 {
+            if mx == c.r { h = ((c.g - c.b) / delta).truncatingRemainder(dividingBy: 6) }
+            else if mx == c.g { h = (c.b - c.r) / delta + 2 }
+            else { h = (c.r - c.g) / delta + 4 }
+            h /= 6
+            if h < 0 { h += 1 }
+        }
+        var sat = mx == 0 ? 0 : delta / mx
+        let wanted = mx * factor
+        let v = min(1, wanted)
+        if wanted > 1 { sat = max(0, sat - (wanted - 1) * sat / max(wanted, 0.0001)) }
+        let i = Int(h * 6) % 6
+        let f = h * 6 - Double(Int(h * 6))
+        let p = v * (1 - sat), q = v * (1 - f * sat), t = v * (1 - (1 - f) * sat)
+        switch i {
+        case 0: return (v, t, p)
+        case 1: return (q, v, p)
+        case 2: return (p, v, t)
+        case 3: return (p, q, v)
+        case 4: return (t, p, v)
+        default: return (v, p, q)
+        }
+    }
+
+    static func hex(_ c: (r: Double, g: Double, b: Double)) -> String {
+        func b(_ x: Double) -> Int { Int((max(0, min(1, x)) * 255).rounded()) }
+        return String(format: "#%02X%02X%02X", b(c.r), b(c.g), b(c.b))
     }
 
     // MARK: Storage (device-local, shared with the widget)

@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import SwiftUI
 import Testing
 @testable import AppCore
 
@@ -87,6 +88,34 @@ struct PlanWidgetDataTests {
         // Turning it off returns the subject to the shared colours.
         settings.setOwnColors(false, for: "Medicine")
         #expect(settings.rings(for: medicine)[0].colorHex == "#ABCDEF")
+    }
+
+    @Test func rings_shadeFromTheTagColour() {
+        let ortho = PlanWidgetSubject(id: "Ortho", name: "Orthopaedics", colorHex: "#858585", chapters: 10, videosDone: 5, qbanksDone: 2, cards: PlanWidgetCards(total: 100, seen: 40, review: 25))
+        var settings = PlanRingSettings()
+        // Darkest outside, lightest inside.
+        #expect(settings.rings(for: ortho).map(\.colorHex) == ["#585858", "#707070", "#A0A0A0"])
+
+        // Hidden rings leave the remaining ones spread dark to light.
+        settings.hidden = [.qbank]
+        let two = settings.rings(for: ortho).map(\.colorHex)
+        #expect(two.count == 2)
+        #expect(two[0] < two[1])
+
+        // Own colours win, and the option can be turned off.
+        settings.hidden = []
+        settings.setOwnColors(true, for: "Ortho")
+        #expect(settings.rings(for: ortho)[0].colorHex == PlanRingSettings.defaultVideoColor)
+        settings.setOwnColors(false, for: "Ortho")
+        settings.useTagColors = false
+        #expect(settings.rings(for: ortho)[0].colorHex == PlanRingSettings.defaultVideoColor)
+
+        // A coloured tag keeps its hue and stays valid at the brightest step.
+        let red = PlanWidgetSubject(id: "R", name: "R", colorHex: "#EF5350", chapters: 10, videosDone: 0, qbanksDone: 0, cards: nil)
+        settings.useTagColors = true
+        let shades = settings.rings(for: red).map(\.colorHex)
+        #expect(shades.count == 2)
+        #expect(shades.allSatisfy { Color(planHex: $0) != nil })
     }
 
     @Test func pendingMarksAndTasks_removeOnlySettledItems() {

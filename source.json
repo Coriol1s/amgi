@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.49",
+          "buildVersion": "49",
+          "date": "2026-12-05T20:04:18Z",
+          "localizedDescription": "Add huge flipclock, brown noise, break & chapter chaining, per-system Up Next, study hour goals, and free-time scheduling",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-49/Vitals.ipa",
+          "size": 23097586,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.48",
           "buildVersion": "48",
           "date": "2026-12-05T18:19:06Z",
@@ -52,15 +61,6 @@
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-43/Vitals.ipa",
           "size": 22734280,
           "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.41",
-          "buildVersion": "41",
-          "date": "2026-12-05T08:39:22Z",
-          "localizedDescription": "Fix: wait for the focus sheet to close without a task group\n\nThe task group tripped the compiler's region-based isolation checker.",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-41/Vitals.ipa",
-          "size": 22738691,
-          "minOSVersion": "18.0"
         }
       ],
       "appPermissions": {
@@ -68,8 +68,8 @@
           "com.apple.security.application-groups"
         ],
         "privacy": {
-          "NSMicrophoneUsageDescription": "Record your pronunciation or other audio directly onto flashcards.",
-          "NSPhotoLibraryUsageDescription": "Vitals reads your QBank screenshots to turn questions into flashcards. They are processed on this iPhone only."
+          "NSPhotoLibraryUsageDescription": "Vitals reads your QBank screenshots to turn questions into flashcards. They are processed on this iPhone only.",
+          "NSMicrophoneUsageDescription": "Record your pronunciation or other audio directly onto flashcards."
         }
       }
     }

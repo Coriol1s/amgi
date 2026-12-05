@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.41",
+          "buildVersion": "41",
+          "date": "2026-12-05T08:39:22Z",
+          "localizedDescription": "Fix: wait for the focus sheet to close without a task group\n\nThe task group tripped the compiler's region-based isolation checker.",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-41/Vitals.ipa",
+          "size": 22738691,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.39",
           "buildVersion": "39",
           "date": "2026-12-05T04:56:08Z",
@@ -52,25 +61,11 @@
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-30/Vitals.ipa",
           "size": 15614330,
           "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.0",
-          "buildVersion": "29",
-          "date": "2026-12-04T12:45:50Z",
-          "localizedDescription": "Keep SettingsFeatureTests: add ring settings tests\n\nRemoving Word Spotlight emptied the folder, and Tuist refuses a source\nglob over a missing directory.",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-29/Vitals.ipa",
-          "size": 15607184,
-          "minOSVersion": "18.0"
         }
       ],
       "appPermissions": {
         "entitlements": [
-          "com.apple.security.application-groups",
-          "com.apple.security.hardened-process",
-          "com.apple.security.hardened-process.dyld-ro",
-          "com.apple.security.hardened-process.enhanced-security-version-string",
-          "com.apple.security.hardened-process.hardened-heap",
-          "com.apple.security.hardened-process.platform-restrictions-string"
+          "com.apple.security.application-groups"
         ],
         "privacy": {
           "NSMicrophoneUsageDescription": "Record your pronunciation or other audio directly onto flashcards.",

@@ -62,13 +62,6 @@ struct PlanProvider: TimelineProvider {
 
 // MARK: - Shared pieces
 
-extension PlanWidgetSnapshot {
-    /// Counts belong to the snapshot's day; a new day starts at zero.
-    func isSameDay(as date: Date) -> Bool {
-        Calendar.current.isDate(snapshotDate, inSameDayAs: date)
-    }
-}
-
 struct PlanBar: View {
     let fraction: Double
     let color: Color
@@ -431,36 +424,6 @@ struct MarkFromWidgetIntent: AppIntent {
             try? PlanWidgetSnapshotStore.write(snapshot)
         }
         return .result()
-    }
-}
-
-extension PlanWidgetSnapshot {
-    /// What the app will do with a pending mark, done to the snapshot now so
-    /// every widget shows it at once.
-    mutating func applyMark(chapterID: String, kind: PlanItemKind, now: Date = Date()) {
-        if !isSameDay(as: now) {
-            videosToday = 0
-            qbanksToday = 0
-            snapshotDate = now
-        }
-        if kind == .video { videosToday += 1 } else if kind == .qbank { qbanksToday += 1 }
-        if kind == .video || next?.chapterID == chapterID {
-            let remaining = (upcoming ?? []).filter { $0.chapterID != chapterID }
-            next = remaining.first
-            upcoming = remaining
-        }
-        // A QBank mark also marks the video, as the app does.
-        let kinds: Set<PlanItemKind> = kind == .qbank ? [.qbank, .video] : [kind]
-        if var list = tasks {
-            for i in list.indices {
-                guard list[i].chapterID == chapterID, let k = list[i].kind, kinds.contains(k) else { continue }
-                list[i].done = true
-            }
-            tasks = list
-            let today = list.forDay(now)
-            tasksDone = today.filter(\.done).count
-            tasksTotal = today.count
-        }
     }
 }
 

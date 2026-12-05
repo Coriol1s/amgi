@@ -38,3 +38,6 @@ design/
 Derived/
 Tuist/.build/
 Tuist/.tuist-cache/
+
+# Python bytecode
+__pycache__/

@@ -46,6 +46,9 @@ struct TaskComposerView: View {
     @State private var systemID: String?
     @State private var chapterID: String?
     @State private var kind: PlanItemKind?
+    @State private var manualSubjectID: String?
+    @State private var manualSystemID: String?
+    @State private var manualKind: PlanItemKind?
     @State private var title = ""
     @State private var hasDay = true
     @State private var day = Date()
@@ -104,7 +107,9 @@ struct TaskComposerView: View {
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .onChange(of: text) { _, newText in apply(newText) }
-                .onSubmit { if canSave { save() } }
+                .onSubmit {
+                    if canSave { save() } else { textFocused = false }
+                }
             if !parse.isEmpty {
                 recognised
             }
@@ -260,11 +265,19 @@ struct TaskComposerView: View {
             .pickerStyle(.segmented)
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
+            .onChange(of: kind) { _, newKind in
+                manualKind = newKind
+                if isNew, !text.isEmpty, chapterID == nil {
+                    apply(text)
+                }
+            }
         } footer: {
             if chapter != nil, let kind {
                 Text(kind == .flashcards
                      ? "Ticking this task records a revision of the chapter's cards."
                      : "Ticking this task marks the chapter's \(kind.title.lowercased()) done, and the other way round.")
+            } else if subject != nil, let kind {
+                Text("Pick a chapter above if you want finishing this task to mark its \(kind.title.lowercased()) done in your syllabus.")
             }
         }
     }
@@ -376,18 +389,24 @@ struct TaskComposerView: View {
     private func pickTag(_ id: String?) {
         tagID = id
         let match = id.flatMap { id in syllabus.subjects.first { model.subjectTags.tag(forSubjectName: $0.name)?.id == id } }
+        manualSubjectID = match?.id
         if match?.id != subjectID {
             subjectID = match?.id
-            systemID = match?.systems.count == 1 ? match?.systems.first?.id : nil
+            let singleSystem = match?.systems.count == 1 ? match?.systems.first?.id : nil
+            systemID = singleSystem
+            manualSystemID = singleSystem
             chapterID = nil
         }
+        if isNew, !text.isEmpty, chapterID == nil { apply(text) }
     }
 
     private func pickSystem(_ id: String?) {
         systemID = id
+        manualSystemID = id
         if let chapterID, system?.chapters.contains(where: { $0.id == chapterID }) != true {
             self.chapterID = nil
         }
+        if isNew, !text.isEmpty, chapterID == nil { apply(text) }
     }
 
     private func pickChapter(_ id: String) {
@@ -396,12 +415,23 @@ struct TaskComposerView: View {
         subjectID = location.subject.id
         systemID = location.system.id
         tagID = model.subjectTags.tag(forSubjectName: location.subject.name)?.id ?? tagID
-        if kind == nil { kind = .video }
+        if let currentKind = kind, kindChoices.contains(currentKind) {
+            // Keep chosen kind.
+        } else {
+            kind = .video
+        }
     }
 
     /// Fills the fields from the typed text; only what it recognised.
     private func apply(_ newText: String) {
-        parse = TaskTextParser.parse(newText, syllabus: syllabus, tags: model.subjectTags)
+        parse = TaskTextParser.parse(
+            newText,
+            syllabus: syllabus,
+            tags: model.subjectTags,
+            defaultSubjectID: manualSubjectID,
+            defaultSystemID: manualSystemID,
+            defaultKind: manualKind
+        )
         if let id = parse.tagID { tagID = id }
         if let id = parse.subjectID, id != subjectID {
             subjectID = id
@@ -411,6 +441,8 @@ struct TaskComposerView: View {
         if let id = parse.systemID { systemID = id }
         if let id = parse.chapterID {
             pickChapter(id)
+        } else if let current = chapterID, parse.chapterIDs.contains(current) {
+            // Preserve the chapter already chosen from `Which chapter?`.
         } else if parse.chapterIDs.count > 1 {
             chapterID = nil
         }
@@ -453,14 +485,18 @@ struct TaskComposerView: View {
             }
             priority = task.priority
             repeats = task.repeats
-            kind = task.kind
+            kind = task.kind ?? (task.chapterID != nil ? .video : nil)
+            manualKind = kind
             tagID = model.tag(for: task)?.id
             if let id = task.chapterID, let location = syllabus.location(of: id) {
                 subjectID = location.subject.id
                 systemID = location.system.id
                 chapterID = id
+                manualSubjectID = subjectID
+                manualSystemID = systemID
             } else if let tagID = tagID {
                 subjectID = syllabus.subjects.first { model.subjectTags.tag(forSubjectName: $0.name)?.id == tagID }?.id
+                manualSubjectID = subjectID
             }
         }
     }
@@ -474,26 +510,59 @@ struct TaskComposerView: View {
         return typed.isEmpty ? autoTitle : typed
     }
 
-    private var canSave: Bool { !finalTitle.isEmpty }
+    private var needsChapterChoice: Bool {
+        isNew && parse.chapterIDs.count > 1 && chapterID == nil
+    }
+
+    private var canSave: Bool { !finalTitle.isEmpty && !needsChapterChoice }
 
     private func save() {
         guard canSave else { return }
         let cal = Calendar.current
         let plannedDay = hasDay ? cal.startOfDay(for: day) : nil
         let startMinutes = hasDay && hasTime ? minutes(of: start) : nil
-        let chapterKind: PlanItemKind? = chapterID != nil ? (kind ?? .video) : kind
+        var resolvedChapterID = chapterID
+        var chapterKind: PlanItemKind? = resolvedChapterID != nil ? (kind ?? .video) : kind
+        if resolvedChapterID == nil,
+           let match = syllabus.resolveChapter(
+               title: finalTitle,
+               subjectID: subjectID,
+               systemID: systemID,
+               tagID: tagID,
+               kind: chapterKind,
+               tags: model.subjectTags
+           ) {
+            resolvedChapterID = match.chapterID
+            chapterKind = chapterKind ?? match.kind ?? .video
+        }
+        let resolvedTagID: String?
+        if let tagID {
+            resolvedTagID = tagID
+        } else if let cid = resolvedChapterID, let subj = syllabus.location(of: cid)?.subject {
+            resolvedTagID = model.subjectTags.tag(forSubjectName: subj.name)?.id
+        } else {
+            resolvedTagID = nil
+        }
+        let savedTitle: String
+        if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let cid = resolvedChapterID,
+           let ch = syllabus.location(of: cid)?.chapter {
+            savedTitle = PlanTask.chapterTitle(ch.name, kind: chapterKind ?? .video)
+        } else {
+            savedTitle = finalTitle
+        }
 
         switch target {
         case .new:
             let task = PlanTask(
-                title: finalTitle,
+                title: savedTitle,
                 day: plannedDay,
                 reminderMinutes: startMinutes,
                 durationMinutes: startMinutes != nil ? duration : nil,
-                subjectTagID: tagID,
-                priority: chapterID == nil ? priority : 4,
-                repeats: chapterID == nil && hasDay ? repeats : .never,
-                chapterID: chapterID,
+                subjectTagID: resolvedTagID,
+                priority: resolvedChapterID == nil ? priority : 4,
+                repeats: resolvedChapterID == nil && hasDay ? repeats : .never,
+                chapterID: resolvedChapterID,
                 kind: chapterKind
             )
             Task {
@@ -501,14 +570,14 @@ struct TaskComposerView: View {
                 await model.addTasks([task])
             }
         case .edit(var task):
-            task.title = finalTitle
+            task.title = savedTitle
             task.day = plannedDay
             task.startMinutes = startMinutes
             task.durationMinutes = startMinutes != nil ? duration : nil
-            task.subjectTagID = tagID
-            task.priority = chapterID == nil ? priority : 4
-            task.repeats = chapterID == nil && hasDay ? repeats : .never
-            task.chapterID = chapterID
+            task.subjectTagID = resolvedTagID
+            task.priority = resolvedChapterID == nil ? priority : 4
+            task.repeats = resolvedChapterID == nil && hasDay ? repeats : .never
+            task.chapterID = resolvedChapterID
             task.kind = chapterKind
             let edited = task
             Task {

@@ -7,7 +7,8 @@ import Foundation
 import Testing
 @testable import AppCore
 
-@Suite struct PlanWidgetDataTests {
+@Suite(.serialized)
+struct PlanWidgetDataTests {
     private let cal = Calendar.current
     private var today: Date { cal.startOfDay(for: Date()) }
 
@@ -57,5 +58,47 @@ import Testing
         #expect(settings.order == [.qbank, .video, .flashcards])
         #expect(settings.videoColor == "#112233")
         #expect(settings.qbankColor == PlanRingSettings.defaultQBankColor)
+    }
+
+    @Test func pendingMarksAndTasks_removeOnlySettledItems() {
+        PlanPendingMarks.clear()
+        PlanPendingTasks.clear()
+        defer {
+            PlanPendingMarks.clear()
+            PlanPendingTasks.clear()
+        }
+
+        let d1 = Date(timeIntervalSince1970: 1_800_000_000)
+        let d2 = d1.addingTimeInterval(60)
+        let m1 = PlanPendingMark(chapterID: "c1", kind: .video, date: d1)
+        let m2 = PlanPendingMark(chapterID: "c2", kind: .qbank, date: d2)
+        PlanPendingMarks.append(m1)
+        PlanPendingMarks.append(m2)
+        PlanPendingMarks.remove([m1])
+        #expect(PlanPendingMarks.load() == [m2])
+
+        let t1 = PlanPendingTaskDone(taskID: "t1", date: d1)
+        let t2 = PlanPendingTaskDone(taskID: "t2", date: d2)
+        PlanPendingTasks.append(t1)
+        PlanPendingTasks.append(t2)
+        PlanPendingTasks.remove([t1])
+        #expect(PlanPendingTasks.load() == [t2])
+    }
+
+    @Test func snapshotApplyMark_andApplyTaskTick_updateTodayCounts() {
+        var snapshot = PlanWidgetSnapshot.placeholder
+        snapshot.snapshotDate = today
+        snapshot.videosToday = 0
+        snapshot.tasks = [
+            PlanWidgetTask(id: "t1", title: "01 Diarrhea — Video", day: today, startMinutes: nil, endMinutes: nil, colorHex: nil, subjectName: "Medicine", done: false, chapterID: "c1", kind: .video, priority: 4),
+            PlanWidgetTask(id: "t2", title: "Custom note", day: today, startMinutes: nil, endMinutes: nil, colorHex: nil, subjectName: nil, done: false, chapterID: nil, kind: nil, priority: 4),
+        ]
+        snapshot.applyMark(chapterID: "c1", kind: .video, now: today)
+        #expect(snapshot.videosToday == 1)
+        #expect(snapshot.tasksDone == 1)
+        #expect(snapshot.tasksTotal == 2)
+
+        snapshot.applyTaskTick(taskID: "t2", now: today)
+        #expect(snapshot.tasksDone == 2)
     }
 }

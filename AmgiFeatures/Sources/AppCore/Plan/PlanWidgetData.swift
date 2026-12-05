@@ -281,6 +281,16 @@ public enum PlanPendingTasks {
         if let data = try? JSONEncoder().encode(items) { AppGroup.defaults.set(data, forKey: key) }
     }
 
+    public static func remove(_ settled: [PlanPendingTaskDone]) {
+        let ids = Set(settled.map(\.taskID))
+        let remaining = load().filter { !ids.contains($0.taskID) }
+        if remaining.isEmpty {
+            clear()
+        } else if let data = try? JSONEncoder().encode(remaining) {
+            AppGroup.defaults.set(data, forKey: key)
+        }
+    }
+
     public static func clear() {
         AppGroup.defaults.removeObject(forKey: key)
     }

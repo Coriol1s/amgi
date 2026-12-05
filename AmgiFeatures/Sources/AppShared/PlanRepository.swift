@@ -290,14 +290,18 @@ public enum PlanRepository {
         return next
     }
 
-    /// Saves marks made from widgets while the app wasn't running.
-    /// Returns true when there were any.
+    /// Saves marks made from widgets or the Live Activity while the app
+    /// wasn't running. Coalesces concurrent callers and retains marks on
+    /// error so a locked-device or cancelled read cannot drop them.
     @discardableResult
     public static func applyPendingMarks() async -> Bool {
+        await PendingMarksDrain.shared.run()
+    }
+
+    fileprivate static func performPendingMarksDrain() async -> Bool {
         let taskTicks = await applyPendingTaskTicks()
         let marks = PlanPendingMarks.load()
         guard !marks.isEmpty else { return taskTicks }
-        PlanPendingMarks.clear()
         do {
             try await updateProgress { progress in
                 for mark in marks {
@@ -307,26 +311,31 @@ public enum PlanRepository {
                     progress[mark.chapterID] = p
                 }
             }
+            PlanPendingMarks.remove(marks)
             return true
         } catch {
             log.error("Pending widget marks not saved: \(error)")
-            return false
+            return taskTicks
         }
     }
 
-    /// Saves custom tasks ticked from the Tasks widget.
+    /// Saves custom tasks ticked from the Tasks widget or Live Activity.
     private static func applyPendingTaskTicks() async -> Bool {
         let ticks = PlanPendingTasks.load()
         guard !ticks.isEmpty else { return false }
-        PlanPendingTasks.clear()
+        var settled: [PlanPendingTaskDone] = []
         for tick in ticks {
             do {
                 _ = try await PlanTaskRepository.setCustomDone(id: tick.taskID, done: true)
+                settled.append(tick)
             } catch {
                 log.error("Widget task tick not saved: \(error)")
             }
         }
-        return true
+        if !settled.isEmpty {
+            PlanPendingTasks.remove(settled)
+        }
+        return !settled.isEmpty
     }
 
     /// Marks a specific chapter item, from a widget or notification link.
@@ -337,5 +346,21 @@ public enum PlanRepository {
         }
         state.progress = try await setDone(kind, chapterID: chapterID, done: true)
         writeWidgetSnapshot(state)
+    }
+}
+
+private actor PendingMarksDrain {
+    static let shared = PendingMarksDrain()
+    private var inFlight: Task<Bool, Never>?
+
+    func run() async -> Bool {
+        if let existing = inFlight {
+            return await existing.value
+        }
+        let task = Task { await PlanRepository.performPendingMarksDrain() }
+        inFlight = task
+        let result = await task.value
+        inFlight = nil
+        return result
     }
 }

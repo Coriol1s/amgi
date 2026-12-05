@@ -329,7 +329,7 @@ public enum FocusLocalStore {
 
     /// Finishes this device's timer without the engine: journals the
     /// session (the app adds it to the synced day on its next read), clears
-    /// the timer, and, when `markDone`, queues the chapter mark or task tick
+    /// the timer, and, when `markDone`, queues the chapter mark and task tick
     /// for the app to save. What the Live Activity's buttons do.
     @discardableResult
     public static func finishLocally(markDone: Bool, now: Date = Date()) -> ActiveFocus? {
@@ -340,9 +340,8 @@ public enum FocusLocalStore {
         if markDone {
             if let chapterID = active.chapterID, let kind = active.kind {
                 PlanPendingMarks.append(PlanPendingMark(chapterID: chapterID, kind: kind, date: now))
-            } else {
-                PlanPendingTasks.append(PlanPendingTaskDone(taskID: active.taskID, date: now))
             }
+            PlanPendingTasks.append(PlanPendingTaskDone(taskID: active.taskID, date: now))
         }
         return active
     }
@@ -350,6 +349,13 @@ public enum FocusLocalStore {
     /// Journal sessions that started on `day`.
     public static func journal(on day: Date, calendar: Calendar = .current) -> [FocusSession] {
         journal().filter { calendar.isDate($0.startedAt, inSameDayAs: day) }
+    }
+
+    public static func clearAll() {
+        let defaults = AppGroup.defaults
+        defaults.removeObject(forKey: recordKey)
+        defaults.removeObject(forKey: journalKey)
+        defaults.removeObject(forKey: askKey)
     }
 }
 

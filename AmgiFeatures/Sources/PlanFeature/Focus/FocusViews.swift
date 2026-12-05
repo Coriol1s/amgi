@@ -11,6 +11,7 @@
 package import AnkiKit
 import AppCore
 import AppShared
+package import Foundation
 package import SwiftUI
 import Theme
 import UI
@@ -79,6 +80,7 @@ package struct FocusSheetView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.background)
+        .overlay(alignment: .top) { FocusToastBanner(focus: focus) }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
@@ -231,38 +233,31 @@ private struct TrailingIconLabelStyle: LabelStyle {
     }
 }
 
-/// How Vitals opens Marrow. Marrow's app claims links to marrow.com, so
-/// opening one as a universal link only goes straight into the app, with no
-/// browser or Shortcuts step. If that fails (Marrow not installed, or the
-/// link stops being claimed), a one-step "Open Marrow" shortcut is the
-/// fallback.
+/// Opens Marrow directly via `marrow://`. When Marrow isn't installed or the
+/// scheme cannot be opened, shows a brief non-intrusive banner instead of
+/// bouncing through the Shortcuts app.
 package enum FocusMarrow {
-    package static let shortcutName = "Open Marrow"
-
-    /// A marrow.com path Marrow's app handles; the site's root is the one
-    /// path it leaves to the browser.
-    static let appLink = URL(string: "https://www.marrow.com/app")
-
-    package static var shortcutURL: URL? {
-        var c = URLComponents()
-        c.scheme = "shortcuts"
-        c.host = "run-shortcut"
-        c.queryItems = [URLQueryItem(name: "name", value: shortcutName)]
-        return c.url
-    }
+    package static let url = URL(string: "marrow://")!
+    package static let fallbackToast = "Timer started — switch to Marrow"
 
     @MainActor
-    package static func open() {
-        guard let appLink else { openShortcut(); return }
-        UIApplication.shared.open(appLink, options: [.universalLinksOnly: true]) { opened in
-            if !opened { Task { @MainActor in openShortcut() } }
+    package static func open(
+        canOpen: (URL) -> Bool = { UIApplication.shared.canOpenURL($0) },
+        launch: (URL, @escaping @MainActor @Sendable (Bool) -> Void) -> Void = { url, completion in
+            UIApplication.shared.open(url, options: [:]) { opened in
+                Task { @MainActor in completion(opened) }
+            }
         }
-    }
-
-    @MainActor
-    private static func openShortcut() {
-        guard let url = shortcutURL else { return }
-        UIApplication.shared.open(url)
+    ) {
+        guard canOpen(url) else {
+            FocusModel.shared.toast = fallbackToast
+            return
+        }
+        launch(url) { opened in
+            if !opened {
+                FocusModel.shared.toast = fallbackToast
+            }
+        }
     }
 }
 
@@ -347,7 +342,12 @@ private struct FocusFlows: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sheet(isPresented: $focus.showSheet) {
+            .overlay(alignment: .top) {
+                if !focus.showSheet {
+                    FocusToastBanner(focus: focus)
+                }
+            }
+            .sheet(isPresented: $focus.showSheet, onDismiss: { focus.sheetDidDismiss() }) {
                 FocusSheetView(onStudyDeck: onStudyDeck)
             }
             .sheet(item: $focus.qbankTarget) { target in
@@ -428,6 +428,32 @@ private struct FocusFlows: ViewModifier {
         switch focus.startPrompt {
         case .flashcards: "Open flashcards?"
         default: "Open Marrow?"
+        }
+    }
+}
+
+private struct FocusToastBanner: View {
+    @Bindable var focus: FocusModel
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        if let toast = focus.toast {
+            Label(toast, systemImage: FocusStyle.symbol)
+                .amgiFont(.captionBold)
+                .foregroundStyle(palette.textPrimary)
+                .padding(.horizontal, AmgiSpacing.lg)
+                .padding(.vertical, AmgiSpacing.sm)
+                .background(Capsule().fill(palette.surfaceElevated))
+                .amgiChromeShadow(Capsule())
+                .padding(.top, AmgiSpacing.md)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .allowsHitTesting(false)
+                .task(id: toast) {
+                    try? await Task.sleep(for: .seconds(3))
+                    withAnimation(AmgiMotion.standard) {
+                        if focus.toast == toast { focus.toast = nil }
+                    }
+                }
         }
     }
 }

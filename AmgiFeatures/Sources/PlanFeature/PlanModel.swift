@@ -4,7 +4,7 @@
 //
 
 import AnkiClients
-import AppCore
+package import AppCore
 import AppShared
 import AnkiKit
 import Dependencies
@@ -36,15 +36,15 @@ struct PlanCardsSummary: Equatable, Codable {
 
 @Observable
 @MainActor
-final class PlanModel {
+package final class PlanModel {
     /// One model for the Plan and Calendar tabs, so a task added in one
     /// shows in the other straight away.
-    static let shared = PlanModel()
+    package static let shared = PlanModel()
 
-    var state = PlanState()
+    package var state = PlanState()
     /// Subject tags and their colours.
-    var subjectTags = SubjectTagList()
-    var loaded = false
+    package var subjectTags = SubjectTagList()
+    package var loaded = false
     var errorMessage: String?
     var cards = PlanCardsSummary()
     /// Card counts per chapter id, filled lazily as subjects are opened.
@@ -52,7 +52,7 @@ final class PlanModel {
     /// Card counts per subject id.
     var subjectCards: [String: PlanRepository.CardCounts] = [:]
     /// Planner tasks.
-    var tasks = PlanTaskList()
+    package var tasks = PlanTaskList()
     /// Flashcard weakness per chapter id (last computed results).
     var weakness: [String: ChapterWeakness] = WeaknessCache.load()
     /// 0…1 while weak areas are being worked out.
@@ -63,6 +63,7 @@ final class PlanModel {
     var toast: String?
 
     @ObservationIgnored @Dependency(\.collectionStore) private var store
+    @ObservationIgnored private var mutationGeneration = 0
 
     // MARK: Derived
 
@@ -119,17 +120,22 @@ final class PlanModel {
     /// Loads in two steps: first the saved plan and tasks (quick reads),
     /// shown as soon as they arrive; then the slower tag scan and due-card
     /// counts, which update the screen when done.
-    func load() async {
+    package func load() async {
         restoreFromCache()
         refreshing = true
         defer { refreshing = false }
+        let startGeneration = mutationGeneration
         do {
             await PlanRepository.applyPendingMarks()
-            let loadedState = try await PlanRepository.load()
-            if loadedState != state { state = loadedState }
-            let loadedTasks = try await PlanTaskRepository.load()
-            if loadedTasks != tasks { tasks = loadedTasks }
+            var loadedState = try await PlanRepository.load()
+            var loadedTasks = try await PlanTaskRepository.load()
             let loadedTags = await PlanRepository.loadSubjectTags()
+            if mutationGeneration != startGeneration {
+                loadedState = try await PlanRepository.load()
+                loadedTasks = try await PlanTaskRepository.load()
+            }
+            if loadedState != state { state = loadedState }
+            if loadedTasks != tasks { tasks = loadedTasks }
             if loadedTags != subjectTags { subjectTags = loadedTags }
             loaded = true
             errorMessage = nil
@@ -145,6 +151,23 @@ final class PlanModel {
         saveCache()
         PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks, tags: subjectTags)
         await PlanNotifications.reschedule(state: state, tasks: tasks, cardsDue: cards.total)
+    }
+
+    /// Quick load of plan state, tasks and subject tags without waiting for
+    /// card counts, so timer start and background notification actions always
+    /// have the syllabus and progress ready.
+    func ensureStateLoaded() async {
+        guard !loaded else { return }
+        restoreFromCache()
+        await PlanRepository.applyPendingMarks()
+        if let loadedState = try? await PlanRepository.load() { state = loadedState }
+        if let loadedTasks = try? await PlanTaskRepository.load() { tasks = loadedTasks }
+        subjectTags = await PlanRepository.loadSubjectTags()
+        if state.syllabus.subjects.isEmpty,
+           let syllabus = try? await PlanRepository.refreshSyllabusFromTags(state.syllabus) {
+            state.syllabus = syllabus
+        }
+        loaded = true
     }
 
     /// Re-run after any change: widgets and notifications follow the plan.
@@ -167,6 +190,36 @@ final class PlanModel {
         let loadedTags = await PlanRepository.loadSubjectTags()
         if loadedTags != subjectTags { subjectTags = loadedTags }
         saveCache()
+    }
+
+    /// Syncs in-memory state with the repository when returning to the
+    /// foreground or after pending/background marks are applied.
+    package func refreshOnForeground(forceWidgetUpdate: Bool = false) async {
+        guard loaded || forceWidgetUpdate else { return }
+        if !loaded {
+            await ensureStateLoaded()
+            afterChange()
+            return
+        }
+        var changed = forceWidgetUpdate
+        if let loadedState = try? await PlanRepository.load(), loadedState != state {
+            state = loadedState
+            changed = true
+        }
+        if let loadedTasks = try? await PlanTaskRepository.load(), loadedTasks != tasks {
+            tasks = loadedTasks
+            changed = true
+        }
+        let loadedTags = await PlanRepository.loadSubjectTags()
+        if loadedTags != subjectTags {
+            subjectTags = loadedTags
+            changed = true
+        }
+        if changed {
+            saveCache()
+            PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks, tags: subjectTags)
+            await PlanNotifications.reschedule(state: state, tasks: tasks, cardsDue: cards.total)
+        }
     }
 
     private func loadCards() async {
@@ -220,7 +273,8 @@ final class PlanModel {
         await set(kind, chapterID: chapterID, done: done, result: nil)
     }
 
-    func set(_ kind: PlanItemKind, chapterID: String, done: Bool, result: QBankResult?) async {
+    package func set(_ kind: PlanItemKind, chapterID: String, done: Bool, result: QBankResult?) async {
+        mutationGeneration += 1
         let wasComplete = state.progress[chapterID].isComplete
         // Update the screen first, then persist.
         var p = state.progress[chapterID]
@@ -273,6 +327,7 @@ final class PlanModel {
     /// Starts the next revision round: ticks reset, earlier rounds are kept.
     /// Syllabus tasks already done keep their done state as plain tasks.
     func startNextRound() async {
+        mutationGeneration += 1
         let old = state.progress
         do {
             tasks = try await PlanTaskRepository.update { list in
@@ -296,6 +351,7 @@ final class PlanModel {
     }
 
     func saveSettings(_ settings: PlanSettings) async {
+        mutationGeneration += 1
         state.settings = settings
         do {
             try await PlanRepository.saveSettings(settings)
@@ -306,16 +362,19 @@ final class PlanModel {
     }
 
     func addSubject(_ subject: PlanSubject) async {
+        mutationGeneration += 1
         state.syllabus.subjects.append(subject)
         await saveSyllabus()
     }
 
     func removeSubject(id: String) async {
+        mutationGeneration += 1
         state.syllabus.subjects.removeAll { $0.id == id }
         await saveSyllabus()
     }
 
     func moveSubjects(from source: IndexSet, to destination: Int) async {
+        mutationGeneration += 1
         state.syllabus.subjects.move(fromOffsets: source, toOffset: destination)
         await saveSyllabus()
     }
@@ -351,11 +410,12 @@ final class PlanModel {
         return groups.keys.sorted().map { PlanDayGroup(day: $0, tasks: groups[$0] ?? []) }
     }
 
-    func toggleTask(_ task: PlanTask) async {
+    package func toggleTask(_ task: PlanTask) async {
         if let chapterID = task.chapterID, let kind = task.kind {
             await set(kind, chapterID: chapterID, done: !isDone(task), result: nil)
             return
         }
+        mutationGeneration += 1
         let done = !isDone(task)
         if let i = tasks.tasks.firstIndex(where: { $0.id == task.id }) {
             tasks.tasks[i].completedAt = done ? Date() : nil
@@ -363,22 +423,26 @@ final class PlanModel {
         await saveTasks { try await PlanTaskRepository.setCustomDone(id: task.id, done: done) }
     }
 
-    func addTasks(_ new: [PlanTask]) async {
+    package func addTasks(_ new: [PlanTask]) async {
+        mutationGeneration += 1
         tasks.tasks.append(contentsOf: new)
         await saveTasks { try await PlanTaskRepository.add(new) }
     }
 
-    func editTask(_ task: PlanTask) async {
+    package func editTask(_ task: PlanTask) async {
+        mutationGeneration += 1
         if let i = tasks.tasks.firstIndex(where: { $0.id == task.id }) { tasks.tasks[i] = task }
         await saveTasks { try await PlanTaskRepository.edit(task) }
     }
 
     func deleteTask(_ task: PlanTask) async {
+        mutationGeneration += 1
         tasks.tasks.removeAll { $0.id == task.id }
         await saveTasks { try await PlanTaskRepository.delete(id: task.id) }
     }
 
     func moveTask(_ task: PlanTask, to day: Date?) async {
+        mutationGeneration += 1
         if let i = tasks.tasks.firstIndex(where: { $0.id == task.id }) {
             tasks.tasks[i].day = day.map { Calendar.current.startOfDay(for: $0) }
         }

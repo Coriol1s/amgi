@@ -48,6 +48,9 @@ public enum TaskTextParser {
         _ text: String,
         syllabus: PlanSyllabus,
         tags: SubjectTagList,
+        defaultSubjectID: String? = nil,
+        defaultSystemID: String? = nil,
+        defaultKind: PlanItemKind? = nil,
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> TaskTextParse {
@@ -57,8 +60,14 @@ public enum TaskTextParser {
         p.dates()
         p.kinds()
         p.subject(tags: tags, syllabus: syllabus)
-        p.system(syllabus: syllabus, tags: tags)
-        p.chapter(syllabus: syllabus, tags: tags)
+        p.system(syllabus: syllabus, tags: tags, fallbackSubjectID: defaultSubjectID)
+        p.chapter(
+            syllabus: syllabus,
+            tags: tags,
+            fallbackSubjectID: defaultSubjectID,
+            fallbackSystemID: defaultSystemID,
+            fallbackKind: defaultKind
+        )
         return p.result()
     }
 
@@ -478,8 +487,9 @@ private struct Parsing {
         return k.count >= 4 && (name.hasPrefix(k) || rawName.hasPrefix(raw))
     }
 
-    mutating func system(syllabus: PlanSyllabus, tags: SubjectTagList) {
-        let scope = out.subjectID.flatMap { id in syllabus.subjects.filter { $0.id == id } } ?? syllabus.subjects
+    mutating func system(syllabus: PlanSyllabus, tags: SubjectTagList, fallbackSubjectID: String? = nil) {
+        let effectiveSubjectID = out.subjectID ?? fallbackSubjectID
+        let scope = effectiveSubjectID.flatMap { id in syllabus.subjects.filter { $0.id == id } } ?? syllabus.subjects
         for range in spans(maxLength: 3) {
             let k = key(range)
             let raw = String(range.map { tokens[$0].word }.joined().filter(\.isLetter))
@@ -493,7 +503,7 @@ private struct Parsing {
             }
             guard let first = found.first else { continue }
             // Without a subject, a system name only counts when it is unique.
-            if out.subjectID == nil, Set(found.map(\.0.id)).count > 1 { continue }
+            if effectiveSubjectID == nil, Set(found.map(\.0.id)).count > 1 { continue }
             out.systemID = first.1.id
             if out.subjectID == nil {
                 out.subjectID = first.0.id
@@ -511,14 +521,33 @@ private struct Parsing {
         Int(chapter.name.prefix { $0.isNumber }) ?? index + 1
     }
 
-    mutating func chapter(syllabus: PlanSyllabus, tags: SubjectTagList) {
+    mutating func chapter(
+        syllabus: PlanSyllabus,
+        tags: SubjectTagList,
+        fallbackSubjectID: String? = nil,
+        fallbackSystemID: String? = nil,
+        fallbackKind: PlanItemKind? = nil
+    ) {
+        let effectiveSubjectID = out.subjectID ?? fallbackSubjectID
+        let effectiveSystemID: String?
+        if let explicitSystem = out.systemID {
+            effectiveSystemID = explicitSystem
+        } else if let fallbackSystemID,
+                  let host = syllabus.subjects.first(where: { $0.systems.contains { $0.id == fallbackSystemID } }),
+                  effectiveSubjectID == nil || effectiveSubjectID == host.id {
+            effectiveSystemID = fallbackSystemID
+        } else {
+            effectiveSystemID = nil
+        }
+
         var scope: [(PlanSubject, PlanSystem)] = []
-        for subject in syllabus.subjects where out.subjectID == nil || subject.id == out.subjectID {
-            for system in subject.systems where out.systemID == nil || system.id == out.systemID {
+        for subject in syllabus.subjects where effectiveSubjectID == nil || subject.id == effectiveSubjectID {
+            for system in subject.systems where effectiveSystemID == nil || system.id == effectiveSystemID {
                 scope.append((subject, system))
             }
         }
-        let narrowed = out.subjectID != nil || out.systemID != nil
+        let narrowed = effectiveSubjectID != nil || effectiveSystemID != nil
+        let effectiveKind = out.kind ?? fallbackKind
 
         // By number: "Medicine GIT 01".
         if narrowed, let i = tokens.indices.first(where: { free($0) && tokens[$0].word.count <= 3 && Int(tokens[$0].word) != nil }),
@@ -539,7 +568,7 @@ private struct Parsing {
 
         // By words: "infectious diarrhoea". Across the whole syllabus only
         // when the text says what kind of task it is.
-        guard narrowed || out.kind != nil else { return }
+        guard narrowed || effectiveKind != nil else { return }
         let candidates = tokens.indices.filter { i in
             free(i) && tokens[i].word.count >= 3 && !TaskTextParser.stopwords.contains(tokens[i].word)
                 && tokens[i].word.contains { $0.isLetter }
@@ -593,5 +622,74 @@ private struct Parsing {
         }
         out.highlights = highlights
         return out
+    }
+}
+
+public extension PlanSyllabus {
+    /// Resolves a unique chapter (and inferred kind, when present) from a
+    /// task's title and optional subject/system/tag context. Returns nil when
+    /// nothing matches or when more than one chapter matches.
+    func resolveChapter(
+        title: String,
+        subjectID: String? = nil,
+        systemID: String? = nil,
+        tagID: String? = nil,
+        kind: PlanItemKind? = nil,
+        tags: SubjectTagList = SubjectTagList()
+    ) -> (chapterID: String, kind: PlanItemKind?)? {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !subjects.isEmpty else { return nil }
+
+        let resolvedSubjectID = subjectID ?? tagID.flatMap { id in
+            subjects.first { tags.tag(forSubjectName: $0.name)?.id == id }?.id
+        }
+
+        // 1. Exact chapter name or `PlanTask.chapterTitle(chapter.name, kind:)`
+        //    within the narrowed scope (or whole syllabus if unique).
+        var inferredKind = kind
+        var candidateTitle = trimmed
+        for k in PlanItemKind.allCases {
+            let suffix = " — \(k.title)"
+            if candidateTitle.lowercased().hasSuffix(suffix.lowercased()) {
+                candidateTitle = String(candidateTitle.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
+                inferredKind = inferredKind ?? k
+                break
+            }
+        }
+        let targetKey = SubjectTagList.normalise(candidateTitle)
+        let strippedTargetKey = SubjectTagList.normalise(String(candidateTitle.drop { $0.isNumber || $0 == " " || $0 == "_" }))
+        if !targetKey.isEmpty {
+            var exactMatches: [PlanChapter] = []
+            for subject in subjects where resolvedSubjectID == nil || subject.id == resolvedSubjectID {
+                for system in subject.systems where systemID == nil || system.id == systemID {
+                    for chapter in system.chapters {
+                        let fullKey = SubjectTagList.normalise(chapter.name)
+                        let bareKey = SubjectTagList.normalise(String(chapter.name.drop { $0.isNumber || $0 == " " || $0 == "_" }))
+                        if fullKey == targetKey || (!strippedTargetKey.isEmpty && bareKey == strippedTargetKey) {
+                            exactMatches.append(chapter)
+                        }
+                    }
+                }
+            }
+            if exactMatches.count == 1 {
+                return (exactMatches[0].id, inferredKind ?? .video)
+            }
+        }
+
+        // 2. Natural-language parse: only when the task already has syllabus
+        //    context (a kind, subject, system or subject tag) or the title
+        //    itself names one, so plain custom tasks stay custom tasks.
+        let parsed = TaskTextParser.parse(
+            trimmed,
+            syllabus: self,
+            tags: tags,
+            defaultSubjectID: resolvedSubjectID,
+            defaultSystemID: systemID,
+            defaultKind: inferredKind
+        )
+        let hasContext = inferredKind != nil || resolvedSubjectID != nil || systemID != nil
+            || parsed.kind != nil || parsed.subjectID != nil || parsed.systemID != nil
+        guard hasContext, let matchedID = parsed.chapterID else { return nil }
+        return (matchedID, inferredKind ?? parsed.kind ?? .video)
     }
 }

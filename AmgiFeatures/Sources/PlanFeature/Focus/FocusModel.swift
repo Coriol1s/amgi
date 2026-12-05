@@ -86,8 +86,11 @@ package final class FocusModel {
     /// keeps running until it's answered.
     package var marrowQuestion: ActiveFocus?
     package var message: String?
+    /// Non-intrusive banner (e.g. "Timer started — switch to Marrow").
+    package var toast: String?
 
     private var loaded = false
+    private var sheetDismissWaiters: [CheckedContinuation<Void, Never>] = []
     private var log: Logger { Log.plan }
 
     private init() {}
@@ -140,6 +143,34 @@ package final class FocusModel {
         if !loaded { await load() }
     }
 
+    package func sheetDidDismiss() {
+        let waiters = sheetDismissWaiters
+        sheetDismissWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+
+    private func dismissSheetAndWait() async {
+        guard showSheet else { return }
+        showSheet = false
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { @MainActor in
+                await withCheckedContinuation { continuation in
+                    if !self.showSheet {
+                        self.sheetDismissWaiters.append(continuation)
+                    } else {
+                        continuation.resume()
+                    }
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(for: .milliseconds(650))
+            }
+            await group.next()
+            group.cancelAll()
+            self.sheetDidDismiss()
+        }
+    }
+
     // MARK: - Saving
 
     /// Saves a change to the timer everywhere it lives.
@@ -161,8 +192,8 @@ package final class FocusModel {
         if sync { PlanSyncHook.request(after: .seconds(1)) }
     }
 
-    /// The Live Activity's Pause button changed the local copy: save it to
-    /// the synced copy and refresh the screen.
+    /// The Live Activity's Pause or Mark Watched button changed the local copy:
+    /// save it to the synced copy, drain pending marks and refresh the screen.
     package func localCopyChanged() async {
         if let local = FocusLocalStore.loadRecord(), local.updatedAt > activeUpdatedAt {
             let previous = active
@@ -177,10 +208,10 @@ package final class FocusModel {
         if let active, FocusLocalStore.pendingAsk != active.id, marrowQuestion?.id == active.id {
             marrowQuestion = nil
         }
-        // Mark Watched queued the chapter mark.
-        if await PlanRepository.applyPendingMarks(), plan.loaded {
-            await plan.reloadAfterSync()
-            plan.afterChange()
+        // Mark Watched queued the chapter mark and task tick; refresh PlanModel
+        // and widgets even if PlanModel hadn't loaded yet.
+        if await PlanRepository.applyPendingMarks() {
+            await plan.refreshOnForeground(forceWidgetUpdate: true)
         }
         PlanSyncHook.request(after: .seconds(1))
     }
@@ -188,12 +219,14 @@ package final class FocusModel {
     /// Log Score on the Live Activity: finish, then the score sheet.
     package func logScoreFromLink() async {
         await ensureLoaded()
-        guard let active else { return }
-        await logAndClear(active)
-        if let chapterID = active.chapterID {
+        await plan.ensureStateLoaded()
+        guard let current = active else { return }
+        let focus = resolvedFocus(current)
+        await logAndClear(focus)
+        if let chapterID = focus.chapterID {
             qbankTarget = FocusQBankTarget(chapterID: chapterID)
         } else {
-            await markDone(active)
+            await markDone(focus)
         }
     }
 
@@ -203,6 +236,7 @@ package final class FocusModel {
     /// timer is running.
     package func start(_ task: PlanTask) async {
         await ensureLoaded()
+        await plan.ensureStateLoaded()
         if let active {
             if active.taskID == task.id {
                 if active.isStopped(at: Date()) { await resume() }
@@ -215,25 +249,75 @@ package final class FocusModel {
         await begin(task)
     }
 
+    private func resolveTarget(for task: PlanTask) -> (chapterID: String?, kind: PlanItemKind?) {
+        let current = plan.tasks.tasks.first(where: { $0.id == task.id }) ?? task
+        if let chapterID = current.chapterID {
+            return (chapterID, current.kind ?? .video)
+        }
+        if let resolved = plan.state.syllabus.resolveChapter(
+            title: current.title,
+            tagID: current.subjectTagID,
+            kind: current.kind,
+            tags: plan.subjectTags
+        ) {
+            return (resolved.chapterID, current.kind ?? resolved.kind ?? .video)
+        }
+        return (nil, current.kind)
+    }
+
+    private func resolvedFocus(_ focus: ActiveFocus) -> ActiveFocus {
+        var resolved = focus
+        if resolved.chapterID != nil {
+            if resolved.kind == nil { resolved.kind = .video }
+            return resolved
+        }
+        if let stored = plan.tasks.tasks.first(where: { $0.id == focus.taskID }) {
+            let target = resolveTarget(for: stored)
+            resolved.chapterID = target.chapterID
+            resolved.kind = resolved.kind ?? target.kind
+        }
+        if resolved.chapterID == nil,
+           let match = plan.state.syllabus.resolveChapter(
+               title: focus.title,
+               tagID: focus.subjectTagID,
+               kind: resolved.kind,
+               tags: plan.subjectTags
+           ) {
+            resolved.chapterID = match.chapterID
+            resolved.kind = resolved.kind ?? match.kind
+        }
+        if resolved.chapterID != nil, resolved.kind == nil {
+            resolved.kind = .video
+        }
+        return resolved
+    }
+
     private func begin(_ task: PlanTask) async {
-        let tag = plan.tag(for: task)
-        let chapterSubject = task.chapterID.flatMap { plan.state.syllabus.location(of: $0)?.subject.name }
-        let minutes = max(5, task.durationMinutes ?? PlanTask.defaultDuration)
+        let resolved = resolveTarget(for: task)
+        var effectiveTask = task
+        if effectiveTask.chapterID == nil, let chapterID = resolved.chapterID {
+            effectiveTask.chapterID = chapterID
+            effectiveTask.kind = resolved.kind
+            await plan.editTask(effectiveTask)
+        }
+        let tag = plan.tag(for: effectiveTask)
+        let chapterSubject = resolved.chapterID.flatMap { plan.state.syllabus.location(of: $0)?.subject.name }
+        let minutes = max(5, effectiveTask.durationMinutes ?? PlanTask.defaultDuration)
         let new = ActiveFocus(
-            taskID: task.id,
-            taskDay: task.day,
-            title: task.title,
+            taskID: effectiveTask.id,
+            taskDay: effectiveTask.day,
+            title: effectiveTask.title,
             subjectName: tag?.name ?? chapterSubject,
             colorHex: tag?.colorHex,
-            kind: task.kind,
-            chapterID: task.chapterID,
+            kind: resolved.kind,
+            chapterID: resolved.chapterID,
             subjectTagID: tag?.id,
             plannedSeconds: TimeInterval(minutes * 60)
         )
         await save(new, sync: true)
-        switch task.kind {
-        case .video, .qbank: startPrompt = .marrow(title: task.title)
-        case .flashcards: startPrompt = .flashcards(title: task.title)
+        switch resolved.kind {
+        case .video, .qbank: startPrompt = .marrow(title: effectiveTask.title)
+        case .flashcards: startPrompt = .flashcards(title: effectiveTask.title)
         default: break
         }
     }
@@ -242,6 +326,7 @@ package final class FocusModel {
     package func confirmSwitch() async {
         guard let next = switchTarget else { return }
         switchTarget = nil
+        await plan.ensureStateLoaded()
         if let active { await logAndClear(active) }
         await begin(next)
     }
@@ -273,14 +358,12 @@ package final class FocusModel {
     /// the kind of task (mark watched, QBank score, mark done).
     package func finish() async {
         await ensureLoaded()
-        guard let active else { return }
-        let logged = await logAndClear(active)
-        if showSheet {
-            showSheet = false
-            // Let the sheet finish closing, or the prompt can't present.
-            try? await Task.sleep(for: .milliseconds(500))
-        }
-        askFollowUp(for: active, logged: logged)
+        await plan.ensureStateLoaded()
+        guard let current = active else { return }
+        let focus = resolvedFocus(current)
+        let logged = await logAndClear(focus)
+        await dismissSheetAndWait()
+        askFollowUp(for: focus, logged: logged)
     }
 
     private func askFollowUp(for focus: ActiveFocus, logged: TimeInterval) {
@@ -304,28 +387,41 @@ package final class FocusModel {
         return session.activeSeconds
     }
 
-    /// Answers the finish prompt.
+    /// Answers the finish prompt or Closed Marrow "Mark Watched".
     package func markDone(_ focus: ActiveFocus) async {
-        if let chapterID = focus.chapterID, let kind = focus.kind {
-            if plan.loaded {
-                await plan.set(kind, chapterID: chapterID, done: true, result: nil)
-            } else {
-                _ = try? await PlanRepository.setDone(kind, chapterID: chapterID, done: true)
+        await plan.ensureStateLoaded()
+        let resolved = resolvedFocus(focus)
+        let storedTask = plan.tasks.tasks.first { $0.id == resolved.taskID }
+
+        if let chapterID = resolved.chapterID {
+            let kind = resolved.kind ?? .video
+            if kind == .qbank, plan.progress(chapterID).video == nil {
+                await plan.set(.video, chapterID: chapterID, done: true, result: nil)
             }
-        } else if let task = plan.tasks.tasks.first(where: { $0.id == focus.taskID }) {
+            await plan.set(kind, chapterID: chapterID, done: true, result: nil)
+            if var task = storedTask, task.chapterID == nil {
+                task.chapterID = chapterID
+                task.kind = kind
+                await plan.editTask(task)
+            } else if storedTask == nil {
+                _ = try? await PlanTaskRepository.setCustomDone(id: resolved.taskID, done: true)
+            }
+        } else if let task = storedTask {
             if !plan.isDone(task) { await plan.toggleTask(task) }
-        } else {
-            _ = try? await PlanTaskRepository.setCustomDone(id: focus.taskID, done: true)
+        } else if let updatedTasks = try? await PlanTaskRepository.setCustomDone(id: resolved.taskID, done: true) {
+            plan.tasks = updatedTasks
+            plan.afterChange()
         }
         PlanSyncHook.request(after: .seconds(1))
     }
 
     private func isAlreadyDone(_ focus: ActiveFocus) -> Bool {
         guard plan.loaded else { return false }
-        if let chapterID = focus.chapterID, let kind = focus.kind {
+        let resolved = resolvedFocus(focus)
+        if let chapterID = resolved.chapterID, let kind = resolved.kind {
             return plan.progress(chapterID).isDone(kind)
         }
-        if let task = plan.tasks.tasks.first(where: { $0.id == focus.taskID }) {
+        if let task = plan.tasks.tasks.first(where: { $0.id == resolved.taskID }) {
             return plan.isDone(task)
         }
         return false
@@ -350,31 +446,34 @@ package final class FocusModel {
             FocusLocalStore.pendingAsk = nil
             await FocusLiveActivities.sync(active)
         }
-        guard finished, let active, active.id == asked.id else { return }
-        await logAndClear(active)
-        if active.kind == .qbank, let chapterID = active.chapterID {
+        guard finished, let current = active, current.id == asked.id else { return }
+        await plan.ensureStateLoaded()
+        let focus = resolvedFocus(current)
+        await logAndClear(focus)
+        if focus.kind == .qbank, let chapterID = focus.chapterID {
             qbankTarget = FocusQBankTarget(chapterID: chapterID)
         } else {
-            await markDone(active)
+            await markDone(focus)
         }
     }
 
     /// Marks a QBank done with an optional score, and its video watched if
     /// it wasn't, as the score sheet does.
     private func markQBank(_ focus: ActiveFocus, result: QBankResult?) async {
-        guard let chapterID = focus.chapterID else {
-            await markDone(focus)
+        await plan.ensureStateLoaded()
+        let resolved = resolvedFocus(focus)
+        guard let chapterID = resolved.chapterID else {
+            await markDone(resolved)
             return
         }
-        if plan.loaded {
-            if plan.progress(chapterID).video == nil {
-                await plan.set(.video, chapterID: chapterID, done: true, result: nil)
-            }
-            await plan.set(.qbank, chapterID: chapterID, done: true, result: result)
-        } else {
-            let watched = (try? await PlanRepository.load())?.progress[chapterID].video != nil
-            if !watched { _ = try? await PlanRepository.setDone(.video, chapterID: chapterID, done: true) }
-            _ = try? await PlanRepository.setDone(.qbank, chapterID: chapterID, done: true, result: result)
+        if plan.progress(chapterID).video == nil {
+            await plan.set(.video, chapterID: chapterID, done: true, result: nil)
+        }
+        await plan.set(.qbank, chapterID: chapterID, done: true, result: result)
+        if var task = plan.tasks.tasks.first(where: { $0.id == resolved.taskID }), task.chapterID == nil {
+            task.chapterID = chapterID
+            task.kind = .qbank
+            await plan.editTask(task)
         }
         PlanSyncHook.request(after: .seconds(1))
     }
@@ -395,11 +494,15 @@ package final class FocusModel {
                 await FocusLiveActivities.sync(active)
             }
         case FocusNotifications.Action.markWatched:
-            await logAndClear(active)
-            await markDone(active)
+            await plan.ensureStateLoaded()
+            let focus = resolvedFocus(active)
+            await logAndClear(focus)
+            await markDone(focus)
         case FocusNotifications.Action.logScore:
-            await logAndClear(active)
-            await markQBank(active, result: FocusNotifications.parseScore(text))
+            await plan.ensureStateLoaded()
+            let focus = resolvedFocus(active)
+            await logAndClear(focus)
+            await markQBank(focus, result: FocusNotifications.parseScore(text))
         case FocusNotifications.Action.finish:
             await finish()
         default:

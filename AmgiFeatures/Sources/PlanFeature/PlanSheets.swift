@@ -408,12 +408,7 @@ struct MarrowPromptHelpView: View {
             Section {
                 Text("Start a timer on a video or QBank task and Vitals offers to open Marrow. When you close Marrow, the timer's Live Activity asks \"Closed Marrow?\" with Mark Watched (or Log Score) and Not Now buttons. On iPad, where there's no Live Activity, a notification asks instead: hold it for the buttons.")
             }
-            Section("1. Only if Open Marrow doesn't open it") {
-                step(1, "In the Shortcuts app, tap + to make a new shortcut.")
-                step(2, "Add the action \"Open App\" and choose Marrow.")
-                step(3, "Name the shortcut exactly \"\(FocusMarrow.shortcutName)\".")
-            }
-            Section("2. Ask when Marrow closes") {
+            Section("Ask when Marrow closes") {
                 step(1, "In Shortcuts, tap Automation, then New Automation.")
                 step(2, "Choose App, pick Marrow, select \"Is Closed\" and \"Run Immediately\".")
                 step(3, "Tap New Blank Automation and add \"Marrow Closed\" from Vitals, then tap Done.")

@@ -22,12 +22,14 @@ public struct FocusLiveActivityWidget: Widget {
 
     public var body: some WidgetConfiguration {
         ActivityConfiguration(for: FocusActivityAttributes.self) { context in
-            FocusLockScreenView(attributes: context.attributes, state: context.state)
+            FocusLockScreenView(attributes: context.attributes, state: context.state, isStale: context.isStale)
                 .activityBackgroundTint(FocusLiveStyle.background)
                 .activitySystemActionForegroundColor(FocusLiveStyle.text)
                 .widgetURL(FocusLink.open)
         } dynamicIsland: { context in
             let color = FocusLiveStyle.color(context.attributes.colorHex)
+            let stopped = context.state.isEffectivelyStopped(isStale: context.isStale)
+            let capped = context.state.isCapped(isStale: context.isStale)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     FocusLiveGlyph(color: color, size: 44)
@@ -64,13 +66,18 @@ public struct FocusLiveActivityWidget: Widget {
                         }
                         .padding(.horizontal, 4)
                     } else {
-                        VStack(spacing: 10) {
-                            FocusLiveClock(state: context.state)
+                        VStack(spacing: 8) {
+                            FocusLiveClock(state: context.state, isStale: context.isStale)
                                 .font(.system(size: 44, weight: .semibold))
-                                .foregroundStyle(FocusLiveStyle.text)
+                                .foregroundStyle(stopped ? FocusLiveStyle.secondaryText : FocusLiveStyle.text)
                                 .frame(maxWidth: .infinity)
-                            FocusLiveProgress(state: context.state, color: color)
-                            FocusLiveButtons(state: context.state)
+                            if capped {
+                                Text("Paused at 2× planned")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(FocusLiveStyle.amber)
+                            }
+                            FocusLiveProgress(state: context.state, isStale: context.isStale, color: color)
+                            FocusLiveButtons(state: context.state, isStale: context.isStale)
                         }
                         .padding(.horizontal, 4)
                     }
@@ -78,14 +85,14 @@ public struct FocusLiveActivityWidget: Widget {
             } compactLeading: {
                 FocusLiveGlyph(color: color, size: 24)
             } compactTrailing: {
-                FocusLiveClock(state: context.state)
+                FocusLiveClock(state: context.state, isStale: context.isStale)
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(FocusLiveStyle.text)
+                    .foregroundStyle(stopped ? FocusLiveStyle.secondaryText : FocusLiveStyle.text)
                     .frame(maxWidth: 64)
             } minimal: {
-                Image(systemName: FocusLiveStyle.symbol)
+                Image(systemName: stopped ? "pause.fill" : FocusLiveStyle.symbol)
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(color)
+                    .foregroundStyle(stopped ? FocusLiveStyle.secondaryText : color)
             }
             .widgetURL(FocusLink.open)
             .keylineTint(color)
@@ -98,6 +105,7 @@ public struct FocusLiveActivityWidget: Widget {
 struct FocusLockScreenView: View {
     let attributes: FocusActivityAttributes
     let state: FocusActivityAttributes.ContentState
+    var isStale: Bool = false
 
     var body: some View {
         if state.askFinished {
@@ -110,6 +118,8 @@ struct FocusLockScreenView: View {
 
     private var timer: some View {
         let color = FocusLiveStyle.color(attributes.colorHex)
+        let stopped = state.isEffectivelyStopped(isStale: isStale)
+        let capped = state.isCapped(isStale: isStale)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Text(attributes.title)
@@ -127,11 +137,19 @@ struct FocusLockScreenView: View {
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(color)
             }
-            FocusLiveClock(state: state)
-                .font(.system(size: 40, weight: .semibold))
-                .foregroundStyle(FocusLiveStyle.text)
-            FocusLiveProgress(state: state, color: color)
-            FocusLiveButtons(state: state)
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                FocusLiveClock(state: state, isStale: isStale)
+                    .font(.system(size: 40, weight: .semibold))
+                    .foregroundStyle(stopped ? FocusLiveStyle.secondaryText : FocusLiveStyle.text)
+                if capped {
+                    Text("Paused at 2× planned")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(FocusLiveStyle.amber)
+                        .lineLimit(1)
+                }
+            }
+            FocusLiveProgress(state: state, isStale: isStale, color: color)
+            FocusLiveButtons(state: state, isStale: isStale)
         }
         .padding(16)
     }
@@ -208,16 +226,17 @@ struct FocusAskButtons: View {
 
 // MARK: - Pieces
 
-/// Counts up on its own while running; shows the paused time otherwise.
+/// Counts up on its own while running; shows the paused or capped time otherwise.
 struct FocusLiveClock: View {
     let state: FocusActivityAttributes.ContentState
+    var isStale: Bool = false
 
     var body: some View {
         Group {
-            if !state.isPaused, let start = state.countStart, let cap = state.capDate, cap > start {
+            if !state.isEffectivelyStopped(isStale: isStale), let start = state.countStart, let cap = state.capDate, cap > start {
                 Text(timerInterval: start...cap, pauseTime: nil, countsDown: false, showsHours: true)
             } else {
-                Text(FocusFormat.clock(state.pausedElapsed))
+                Text(FocusFormat.clock(state.displayedElapsed(isStale: isStale)))
             }
         }
         .monospacedDigit()
@@ -230,11 +249,12 @@ struct FocusLiveClock: View {
 /// Elapsed against planned; fills on its own while running.
 struct FocusLiveProgress: View {
     let state: FocusActivityAttributes.ContentState
+    var isStale: Bool = false
     let color: Color
 
     var body: some View {
         Group {
-            if !state.isPaused, let start = state.countStart, state.plannedSeconds > 0 {
+            if !state.isEffectivelyStopped(isStale: isStale), let start = state.countStart, state.plannedSeconds > 0 {
                 ProgressView(
                     timerInterval: start...start.addingTimeInterval(state.plannedSeconds),
                     countsDown: false,
@@ -242,7 +262,7 @@ struct FocusLiveProgress: View {
                     currentValueLabel: { EmptyView() }
                 )
             } else {
-                ProgressView(value: state.fraction())
+                ProgressView(value: state.fraction(isStale: isStale))
             }
         }
         .progressViewStyle(.linear)
@@ -253,17 +273,22 @@ struct FocusLiveProgress: View {
 
 struct FocusLiveButtons: View {
     let state: FocusActivityAttributes.ContentState
+    var isStale: Bool = false
 
     var body: some View {
+        let capped = state.isCapped(isStale: isStale)
+        let stopped = state.isEffectivelyStopped(isStale: isStale)
         HStack(spacing: 10) {
-            Button(intent: FocusPauseResumeIntent()) {
-                Label(state.isPaused ? "Resume" : "Pause", systemImage: state.isPaused ? "play.fill" : "pause.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(FocusLiveStyle.text)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(Capsule().fill(FocusLiveStyle.buttonFill))
+            if !capped {
+                Button(intent: FocusPauseResumeIntent()) {
+                    Label(stopped ? "Resume" : "Pause", systemImage: stopped ? "play.fill" : "pause.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(FocusLiveStyle.text)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(Capsule().fill(FocusLiveStyle.buttonFill))
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
             if let url = FocusLink.finish {
                 Link(destination: url) {
                     Label("Finish & Log", systemImage: "checkmark.circle")
@@ -299,6 +324,7 @@ enum FocusLiveStyle {
     static let blue = hex("#8AB4F8") ?? Color(red: 0.54, green: 0.71, blue: 0.97)
     static let onBlue = hex("#0B1F3A") ?? Color(red: 0.04, green: 0.12, blue: 0.23)
     static let red = hex("#FF453A") ?? Color(red: 1, green: 0.27, blue: 0.23)
+    static let amber = hex("#FFB74D") ?? Color(red: 1, green: 0.72, blue: 0.30)
 
     static func hex(_ value: String) -> Color? {
         UIColor(amgiHex: value).map { Color(uiColor: $0) }

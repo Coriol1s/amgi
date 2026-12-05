@@ -71,6 +71,9 @@ public enum FocusNotifications {
     /// Replaces the timer's scheduled notifications with ones for `active`.
     /// Nothing is scheduled for a paused or finished timer.
     public static func schedule(for active: ActiveFocus?, now: Date = Date()) {
+        #if os(iOS)
+        FocusTimerNotifications.schedule(for: active, now: now)
+        #else
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [timesUpID, cappedID])
         guard let active, !active.isStopped(at: now) else { return }
@@ -93,6 +96,7 @@ public enum FocusNotifications {
             content.categoryIdentifier = Category.capped
             add(id: cappedID, content: content, after: active.cap - elapsed)
         }
+        #endif
     }
 
     /// "Closed Marrow?" for a running video or QBank timer.
@@ -123,13 +127,19 @@ public enum FocusNotifications {
 
     /// Removes the "Closed Marrow?" prompt once it's been answered elsewhere.
     public static func clearDelivered() {
+        #if os(iOS)
+        FocusTimerNotifications.clearDelivered()
+        #else
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [timesUpID, cappedID, marrowID])
+        #endif
     }
 
+    #if !os(iOS)
     private static func add(id: String, content: UNNotificationContent, after seconds: TimeInterval) {
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, seconds), repeats: false)
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: trigger), withCompletionHandler: nil)
     }
+    #endif
 }
 
 /// What the "Marrow Closed" Shortcuts action does: asks about the timer

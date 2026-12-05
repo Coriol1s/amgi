@@ -133,7 +133,7 @@ jobs:
 
       - name: Build Debug Simulator (Compatibility Smoke Check)
         # The Rust engine has no x86_64 simulator slice, so skip on Intel runners.
-        if: ${{ !contains(inputs.runner || 'macos-26', 'intel') }}
+        if: ${{ runner.arch != 'X64' }}
         run: |
           set -o pipefail
           DERIVED_DATA_PATH="$RUNNER_TEMP/DerivedData"
@@ -233,7 +233,7 @@ jobs:
           # What AltStore's source needs to match this IPA exactly.
           INFO="$APP_PATH/Info.plist"
           plutil -convert json -o /tmp/info.json "$INFO"
-          plutil -convert json -o /tmp/entitlements.json AmgiApp/AmgiApp.entitlements
+          plutil -convert json -o /tmp/entitlements.json "$ENT"
           python3 - <<'PY'
           import json
           info = json.load(open("/tmp/info.json"))

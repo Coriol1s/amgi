@@ -61,7 +61,9 @@ public struct RootView: View {
             .onChange(of: scenePhase) { oldPhase, newPhase in
                 if newPhase == .active {
                     Task {
-                        if await PlanRepository.applyPendingMarks() { refreshID = UUID() }
+                        let applied = await PlanRepository.applyPendingMarks()
+                        await PlanModel.shared.refreshOnForeground(forceWidgetUpdate: applied)
+                        if applied { refreshID = UUID() }
                         // The timer may have changed on the Live Activity or
                         // the other device.
                         await FocusModel.shared.load()

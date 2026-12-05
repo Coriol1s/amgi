@@ -180,13 +180,7 @@ struct TickTaskFromWidgetIntent: AppIntent {
             snapshot.applyMark(chapterID: chapterID, kind: kind)
         } else {
             PlanPendingTasks.append(PlanPendingTaskDone(taskID: taskID))
-            if var list = snapshot.tasks, let i = list.firstIndex(where: { $0.id == taskID }) {
-                list[i].done = true
-                snapshot.tasks = list
-                let today = list.forDay(Date())
-                snapshot.tasksDone = today.filter(\.done).count
-                snapshot.tasksTotal = today.count
-            }
+            snapshot.applyTaskTick(taskID: taskID)
         }
         try? PlanWidgetSnapshotStore.write(snapshot)
         return .result()

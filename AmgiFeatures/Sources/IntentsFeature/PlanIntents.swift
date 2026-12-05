@@ -7,10 +7,10 @@
 //  next chapter without opening Vitals.
 //
 
-import AppCore
+public import AppCore
 import AppShared
 public import AppIntents
-import Foundation
+public import Foundation
 
 /// "Mark video watched in Vitals" — ticks the next unwatched chapter.
 public struct MarkVideoWatchedIntent: AppIntent {
@@ -74,18 +74,26 @@ public struct LogQBankIntent: AppIntent {
         Summary("Log QBank with \(\.$correct) out of \(\.$total)")
     }
 
+    public static func validatedResult(correct: Int?, total: Int?) -> QBankResult? {
+        guard let correct, let total, total > 0, correct >= 0, correct <= total else { return nil }
+        return QBankResult(correct: correct, total: total)
+    }
+
+    public static func applyResult(to state: PlanState, chapterID: String, result: QBankResult?, at date: Date = Date()) -> PlanState {
+        var updated = state
+        updated.progress[chapterID].set(.qbank, done: true, at: date)
+        updated.progress[chapterID].qbankResult = result
+        return updated
+    }
+
     public func perform() async throws -> some IntentResult & ProvidesDialog {
         let state = try await PlanRepository.load()
         guard let next = PlanMath.next(in: state, preferring: .qbank) else {
             return .result(dialog: "No QBank is waiting: mark a video watched first.")
         }
-        var result: QBankResult?
-        if let correct, let total, total > 0, correct <= total {
-            result = QBankResult(correct: correct, total: total)
-        }
+        let result = Self.validatedResult(correct: correct, total: total)
         _ = try await PlanRepository.setDone(.qbank, chapterID: next.chapterID, done: true, result: result)
-        var updated = state
-        updated.progress[next.chapterID].set(.qbank, done: true)
+        let updated = Self.applyResult(to: state, chapterID: next.chapterID, result: result)
         PlanRepository.writeWidgetSnapshot(updated)
         if let result {
             return .result(dialog: "Logged \(next.chapterName): \(result.correct) of \(result.total).")

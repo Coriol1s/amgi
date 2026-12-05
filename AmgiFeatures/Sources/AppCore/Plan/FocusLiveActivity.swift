@@ -13,6 +13,8 @@ public import ActivityKit
 public import AppIntents
 public import Foundation
 import OSLog
+import Synchronization
+import UserNotifications
 
 public struct FocusActivityAttributes: ActivityAttributes {
     public struct ContentState: Codable, Hashable, Sendable {
@@ -36,9 +38,32 @@ public struct FocusActivityAttributes: ActivityAttributes {
             self.askFinished = askFinished
         }
 
+        /// Maximum seconds counted before auto-pausing (2× planned).
+        public var capSeconds: TimeInterval {
+            plannedSeconds * ActiveFocus.capMultiplier
+        }
+
+        /// Paused by hand, settled at the cap, or past `staleDate` (`capDate`).
+        public func isEffectivelyStopped(isStale: Bool) -> Bool {
+            isPaused || isStale
+        }
+
+        /// Stopped because it reached twice the planned time.
+        public func isCapped(isStale: Bool) -> Bool {
+            isStale || (isPaused && capSeconds > 0 && pausedElapsed >= capSeconds)
+        }
+
+        /// Static elapsed seconds to render when stopped: `capSeconds` when
+        /// `isStale` fired on a running timer, otherwise `pausedElapsed`.
+        public func displayedElapsed(isStale: Bool) -> TimeInterval {
+            if isPaused { return pausedElapsed }
+            return isStale ? capSeconds : pausedElapsed
+        }
+
         /// Elapsed against planned at `now`, 0…1.
-        public func fraction(at now: Date = Date()) -> Double {
+        public func fraction(at now: Date = Date(), isStale: Bool = false) -> Double {
             guard plannedSeconds > 0 else { return 0 }
+            if isStale && !isPaused { return 1 }
             if let countStart, !isPaused {
                 return min(1, max(0, now.timeIntervalSince(countStart)) / plannedSeconds)
             }
@@ -91,6 +116,105 @@ public extension ActiveFocus {
     }
 }
 
+/// Schedules and cancels the timer's local "Time's up" and "Timer paused (2×)"
+/// notifications. Kept in `AppCore` so `LiveActivityIntent`s can update
+/// notifications directly even on a cold launch or in the widget extension
+/// when `FocusHooks.localChange` is nil.
+public enum FocusTimerNotifications {
+    public enum Category {
+        public static let timesUp = "vitals.focus.timesUp"
+        public static let capped = "vitals.focus.capped"
+        public static let marrowVideo = "vitals.focus.marrow.video"
+        public static let marrowQBank = "vitals.focus.marrow.qbank"
+    }
+
+    public struct ScheduledSpec: Equatable, Sendable {
+        public var id: String
+        public var title: String
+        public var body: String
+        public var categoryIdentifier: String
+        public var delay: TimeInterval
+        public var isTimeSensitive: Bool
+
+        public init(id: String, title: String, body: String, categoryIdentifier: String, delay: TimeInterval, isTimeSensitive: Bool) {
+            self.id = id
+            self.title = title
+            self.body = body
+            self.categoryIdentifier = categoryIdentifier
+            self.delay = delay
+            self.isTimeSensitive = isTimeSensitive
+        }
+    }
+
+    public enum Event: Equatable, Sendable {
+        case scheduled([ScheduledSpec])
+        case clearedDelivered
+    }
+
+    public static let timesUpID = "vitals.focus.timesUp"
+    public static let cappedID = "vitals.focus.capped"
+    public static let marrowID = "vitals.focus.marrow"
+
+    private static let observerStorage = Mutex<(@Sendable (Event) -> Void)?>(nil)
+
+    package static func setTestObserver(_ observer: (@Sendable (Event) -> Void)?) {
+        observerStorage.withLock { $0 = observer }
+    }
+
+    public static func specs(for active: ActiveFocus?, now: Date = Date()) -> [ScheduledSpec] {
+        guard let active, !active.isStopped(at: now) else { return [] }
+        let elapsed = active.elapsed(at: now)
+        var result: [ScheduledSpec] = []
+        if active.plannedSeconds - elapsed > 1 {
+            result.append(ScheduledSpec(
+                id: timesUpID,
+                title: "Time's up: \(active.title)",
+                body: "You planned \(FocusFormat.duration(active.plannedSeconds)). Finish and log it, or keep going.",
+                categoryIdentifier: Category.timesUp,
+                delay: active.plannedSeconds - elapsed,
+                isTimeSensitive: true
+            ))
+        }
+        if active.cap - elapsed > 1 {
+            result.append(ScheduledSpec(
+                id: cappedID,
+                title: "Timer paused: \(active.title)",
+                body: "It ran to twice the planned time, so Vitals stopped it at \(FocusFormat.duration(active.cap)). Still studying? Open Vitals to resume or finish.",
+                categoryIdentifier: Category.capped,
+                delay: active.cap - elapsed,
+                isTimeSensitive: false
+            ))
+        }
+        return result
+    }
+
+    public static func schedule(for active: ActiveFocus?, now: Date = Date()) {
+        let planned = specs(for: active, now: now)
+        let observer = observerStorage.withLock { $0 }
+        observer?(.scheduled(planned))
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return }
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [timesUpID, cappedID])
+        for spec in planned {
+            let content = UNMutableNotificationContent()
+            content.title = spec.title
+            content.body = spec.body
+            content.sound = .default
+            content.categoryIdentifier = spec.categoryIdentifier
+            if spec.isTimeSensitive { content.interruptionLevel = .timeSensitive }
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, spec.delay), repeats: false)
+            center.add(UNNotificationRequest(identifier: spec.id, content: content, trigger: trigger), withCompletionHandler: nil)
+        }
+    }
+
+    public static func clearDelivered() {
+        let observer = observerStorage.withLock { $0 }
+        observer?(.clearedDelivered)
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return }
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [timesUpID, cappedID, marrowID])
+    }
+}
+
 /// Starts, updates and ends the timer's Live Activity.
 public enum FocusLiveActivities {
     /// Makes the Live Activity show `active`: updates the one for this
@@ -107,7 +231,8 @@ public enum FocusLiveActivities {
             }
         }
         guard let active else { return }
-        let content = ActivityContent(state: active.activityState(at: now), staleDate: nil)
+        let s = active.settled(at: now)
+        let content = ActivityContent(state: s.activityState(at: now), staleDate: s.capDate)
         if let current {
             await current.update(content)
             return
@@ -131,7 +256,9 @@ public extension FocusLiveActivities {
         guard let activity = Activity<FocusActivityAttributes>.activities.first(where: { $0.attributes.sessionID == active.id }) else {
             return false
         }
-        let content = ActivityContent(state: active.activityState(), staleDate: nil)
+        let now = Date()
+        let s = active.settled(at: now)
+        let content = ActivityContent(state: s.activityState(at: now), staleDate: s.capDate)
         let alert = AlertConfiguration(
             title: "Closed Marrow?",
             body: "Did you finish \(active.title)?",
@@ -151,7 +278,18 @@ public struct FocusMarkWatchedIntent: LiveActivityIntent {
     public init() {}
 
     public func perform() async throws -> some IntentResult {
-        FocusLocalStore.finishLocally(markDone: true)
+        let now = Date()
+        let finished = FocusLocalStore.finishLocally(markDone: true, now: now)
+        FocusTimerNotifications.schedule(for: nil, now: now)
+        FocusTimerNotifications.clearDelivered()
+        if let finished, var snapshot = PlanWidgetSnapshotStore.read() {
+            if let chapterID = finished.chapterID, let kind = finished.kind {
+                snapshot.applyMark(chapterID: chapterID, kind: kind, now: now)
+            } else {
+                snapshot.applyTaskTick(taskID: finished.taskID, now: now)
+            }
+            try? PlanWidgetSnapshotStore.write(snapshot)
+        }
         await FocusLiveActivities.sync(nil)
         await FocusHooks.runLocalChange()
         return .result()
@@ -166,8 +304,12 @@ public struct FocusNotNowIntent: LiveActivityIntent {
     public init() {}
 
     public func perform() async throws -> some IntentResult {
+        let now = Date()
         FocusLocalStore.pendingAsk = nil
-        await FocusLiveActivities.sync(FocusLocalStore.loadRecord()?.active)
+        let active = FocusLocalStore.loadRecord()?.active
+        FocusTimerNotifications.schedule(for: active, now: now)
+        FocusTimerNotifications.clearDelivered()
+        await FocusLiveActivities.sync(active)
         await FocusHooks.runLocalChange()
         return .result()
     }
@@ -185,11 +327,14 @@ public struct FocusPauseResumeIntent: LiveActivityIntent {
     public func perform() async throws -> some IntentResult {
         let now = Date()
         guard let record = FocusLocalStore.loadRecord(), let active = record.active else {
+            FocusTimerNotifications.schedule(for: nil, now: now)
+            FocusTimerNotifications.clearDelivered()
             await FocusLiveActivities.sync(nil)
             return .result()
         }
         let changed = active.isStopped(at: now) ? active.settled(at: now).resumed(at: now) : active.paused(at: now)
         FocusLocalStore.saveRecord(ActiveFocusRecord(active: changed, updatedAt: now))
+        FocusTimerNotifications.schedule(for: changed, now: now)
         await FocusLiveActivities.sync(changed)
         await FocusHooks.runLocalChange()
         return .result()

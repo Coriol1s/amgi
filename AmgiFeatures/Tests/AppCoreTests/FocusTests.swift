@@ -3,18 +3,23 @@
 //  AppCoreTests
 //
 
+#if os(iOS)
+import AppIntents
+#endif
 import Foundation
+import Synchronization
 import Testing
 @testable import AppCore
 
-@Suite struct FocusTests {
+@Suite(.serialized)
+struct FocusTests {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
-    private func focus(planned: TimeInterval = 3600) -> ActiveFocus {
+    private func focus(planned: TimeInterval = 3600, chapterID: String? = "c1", kind: PlanItemKind? = .video) -> ActiveFocus {
         ActiveFocus(
             id: "s1", taskID: "t1", taskDay: nil, title: "01 Diarrhea",
-            subjectName: "Medicine", colorHex: "#EF5350", kind: .video,
-            chapterID: "c1", subjectTagID: "Medicine", plannedSeconds: planned, now: t0
+            subjectName: "Medicine", colorHex: "#EF5350", kind: kind,
+            chapterID: chapterID, subjectTagID: "Medicine", plannedSeconds: planned, now: t0
         )
     }
 
@@ -90,4 +95,116 @@ import Testing
         #expect(FocusLink.parse(URL(string: "amgi://focus/marrow-closed")!) == .marrowClosed)
         #expect(FocusLink.parse(URL(string: "amgi://plan")!) == nil)
     }
+
+    @Test func finishLocally_markDoneQueuesBothChapterMarkAndTaskTick() {
+        FocusLocalStore.clearAll()
+        PlanPendingMarks.clear()
+        PlanPendingTasks.clear()
+        defer {
+            FocusLocalStore.clearAll()
+            PlanPendingMarks.clear()
+            PlanPendingTasks.clear()
+        }
+
+        let end = t0.addingTimeInterval(1200)
+        FocusLocalStore.saveRecord(ActiveFocusRecord(active: focus(), updatedAt: t0))
+        FocusLocalStore.pendingAsk = "s1"
+
+        let finished = FocusLocalStore.finishLocally(markDone: true, now: end)
+        #expect(finished?.id == "s1")
+        #expect(FocusLocalStore.loadRecord()?.active == nil)
+        #expect(FocusLocalStore.pendingAsk == nil)
+        #expect(PlanPendingMarks.load() == [PlanPendingMark(chapterID: "c1", kind: .video, date: end)])
+        #expect(PlanPendingTasks.load() == [PlanPendingTaskDone(taskID: "t1", date: end)])
+    }
+
+    @Test func finishLocally_customTaskQueuesTaskTickOnly() {
+        FocusLocalStore.clearAll()
+        PlanPendingMarks.clear()
+        PlanPendingTasks.clear()
+        defer {
+            FocusLocalStore.clearAll()
+            PlanPendingMarks.clear()
+            PlanPendingTasks.clear()
+        }
+
+        let end = t0.addingTimeInterval(900)
+        FocusLocalStore.saveRecord(ActiveFocusRecord(active: focus(chapterID: nil, kind: nil), updatedAt: t0))
+        _ = FocusLocalStore.finishLocally(markDone: true, now: end)
+        #expect(PlanPendingMarks.load().isEmpty)
+        #expect(PlanPendingTasks.load() == [PlanPendingTaskDone(taskID: "t1", date: end)])
+    }
+
+    #if os(iOS)
+    @Test func liveActivityContentState_reportsStoppedAndCappedWhenStale() {
+        let running = focus(planned: 1800).activityState(at: t0)
+        #expect(!running.isEffectivelyStopped(isStale: false))
+        #expect(!running.isCapped(isStale: false))
+        #expect(running.capDate == t0.addingTimeInterval(3600))
+
+        // When ActivityKit marks the Live Activity stale at capDate without the app running:
+        #expect(running.isEffectivelyStopped(isStale: true))
+        #expect(running.isCapped(isStale: true))
+        #expect(running.displayedElapsed(isStale: true) == 3600)
+        #expect(running.fraction(at: t0, isStale: true) == 1)
+
+        // Manually paused before cap is stopped, not capped, and keeps its paused elapsed time.
+        let paused = focus(planned: 1800).paused(at: t0.addingTimeInterval(600)).activityState(at: t0.addingTimeInterval(600))
+        #expect(paused.isEffectivelyStopped(isStale: false))
+        #expect(!paused.isCapped(isStale: false))
+        #expect(paused.displayedElapsed(isStale: false) == 600)
+    }
+
+    @Test @MainActor
+    func liveActivityIntents_cancelAndRescheduleNotificationsWhenLocalChangeHookIsNil() async throws {
+        FocusLocalStore.clearAll()
+        PlanPendingMarks.clear()
+        PlanPendingTasks.clear()
+        let previousHook = FocusHooks.localChange
+        FocusHooks.localChange = nil
+        let events = Mutex<[FocusTimerNotifications.Event]>([])
+        FocusTimerNotifications.setTestObserver { event in
+            events.withLock { $0.append(event) }
+        }
+        defer {
+            FocusTimerNotifications.setTestObserver(nil)
+            FocusHooks.localChange = previousHook
+            FocusLocalStore.clearAll()
+            PlanPendingMarks.clear()
+            PlanPendingTasks.clear()
+        }
+
+        let now = Date()
+        let running = ActiveFocus(
+            id: "s-live", taskID: "t-live", taskDay: nil, title: "01 Diarrhea",
+            subjectName: "Medicine", colorHex: nil, kind: .video,
+            chapterID: "c1", subjectTagID: "Medicine", plannedSeconds: 1800, now: now
+        )
+        FocusLocalStore.saveRecord(ActiveFocusRecord(active: running, updatedAt: now))
+
+        // Pause via intent while FocusHooks.localChange is nil -> cancels pending notifications.
+        _ = try await FocusPauseResumeIntent().perform()
+        #expect(FocusLocalStore.loadRecord()?.active?.isPaused == true)
+        #expect(events.withLock { $0 } == [.scheduled([])])
+
+        // Resume via intent while FocusHooks.localChange is nil -> reschedules timesUp + capped.
+        events.withLock { $0.removeAll() }
+        _ = try await FocusPauseResumeIntent().perform()
+        #expect(FocusLocalStore.loadRecord()?.active?.isPaused == false)
+        let resumedEvents = events.withLock { $0 }
+        #expect(resumedEvents.count == 1)
+        if case .scheduled(let specs) = resumedEvents.first {
+            #expect(specs.map(\.id) == [FocusTimerNotifications.timesUpID, FocusTimerNotifications.cappedID])
+        } else {
+            Issue.record("Expected scheduled notification specs on resume")
+        }
+
+        // Mark Watched via intent while FocusHooks.localChange is nil -> cancels pending & delivered, queues marks.
+        events.withLock { $0.removeAll() }
+        _ = try await FocusMarkWatchedIntent().perform()
+        #expect(events.withLock { $0 } == [.scheduled([]), .clearedDelivered])
+        #expect(PlanPendingMarks.load().map(\.chapterID) == ["c1"])
+        #expect(PlanPendingTasks.load().map(\.taskID) == ["t-live"])
+    }
+    #endif
 }

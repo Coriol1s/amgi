@@ -177,6 +177,51 @@ public struct PlanPendingMark: Codable, Sendable, Equatable {
     }
 }
 
+public extension PlanWidgetSnapshot {
+    /// Counts belong to the snapshot's day; a new day starts at zero.
+    func isSameDay(as date: Date) -> Bool {
+        Calendar.current.isDate(snapshotDate, inSameDayAs: date)
+    }
+
+    /// What the app will do with a pending mark, done to the snapshot now so
+    /// every widget shows it at once.
+    mutating func applyMark(chapterID: String, kind: PlanItemKind, now: Date = Date()) {
+        if !isSameDay(as: now) {
+            videosToday = 0
+            qbanksToday = 0
+            snapshotDate = now
+        }
+        if kind == .video { videosToday += 1 } else if kind == .qbank { qbanksToday += 1 }
+        if kind == .video || next?.chapterID == chapterID {
+            let remaining = (upcoming ?? []).filter { $0.chapterID != chapterID }
+            next = remaining.first
+            upcoming = remaining
+        }
+        // A QBank mark also marks the video, as the app does.
+        let kinds: Set<PlanItemKind> = kind == .qbank ? [.qbank, .video] : [kind]
+        if var list = tasks {
+            for i in list.indices {
+                guard list[i].chapterID == chapterID, let k = list[i].kind, kinds.contains(k) else { continue }
+                list[i].done = true
+            }
+            tasks = list
+            let today = list.forDay(now)
+            tasksDone = today.filter(\.done).count
+            tasksTotal = today.count
+        }
+    }
+
+    /// Marks a custom or unlinked planner task done in the snapshot immediately.
+    mutating func applyTaskTick(taskID: String, now: Date = Date()) {
+        guard var list = tasks, let i = list.firstIndex(where: { $0.id == taskID }) else { return }
+        list[i].done = true
+        tasks = list
+        let today = list.forDay(now)
+        tasksDone = today.filter(\.done).count
+        tasksTotal = today.count
+    }
+}
+
 public enum PlanPendingMarks {
     private static let key = "vitals.plan.pendingMarks"
 
@@ -189,6 +234,15 @@ public enum PlanPendingMarks {
         var marks = load()
         marks.append(mark)
         if let data = try? JSONEncoder().encode(marks) { AppGroup.defaults.set(data, forKey: key) }
+    }
+
+    public static func remove(_ settled: [PlanPendingMark]) {
+        let remaining = load().filter { !settled.contains($0) }
+        if remaining.isEmpty {
+            clear()
+        } else if let data = try? JSONEncoder().encode(remaining) {
+            AppGroup.defaults.set(data, forKey: key)
+        }
     }
 
     public static func clear() {

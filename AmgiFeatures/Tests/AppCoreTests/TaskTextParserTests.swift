@@ -136,4 +136,45 @@ import Testing
         let high = ChapterWeakness(seen: 0, reviewed30: 0, failed30: 0, forgotten: 0, trouble: 0, qbank: QBankResult(correct: 17, total: 20))
         #expect(high.level == .strong)
     }
+
+    @Test func fallbackPickerContext_narrowsChapterNumberAndWords() {
+        let withSystem = TaskTextParser.parse(
+            "01 video today",
+            syllabus: syllabus,
+            tags: SubjectTagList(),
+            defaultSubjectID: "tags::Medicine",
+            defaultSystemID: "tags::Medicine::Gastroenterology",
+            now: now,
+            calendar: calendar
+        )
+        #expect(chapterName(withSystem) == "01 Diarrhea")
+
+        let withKind = TaskTextParser.parse(
+            "infectious diarrhoea today 8am",
+            syllabus: syllabus,
+            tags: SubjectTagList(),
+            defaultKind: .video,
+            now: now,
+            calendar: calendar
+        )
+        #expect(chapterName(withKind) == "07 Infectious diarrhoea")
+    }
+
+    @Test func resolveChapter_linksManualAndFormattedTitlesSafely() {
+        let formatted = syllabus.resolveChapter(title: "01 Diarrhea — Video")
+        #expect(formatted?.chapterID == "Marrow_ED8::Medicine::Gastroenterology::01_Diarrhea")
+        #expect(formatted?.kind == .video)
+
+        let manualName = syllabus.resolveChapter(title: "Aortic stenosis", tagID: "Medicine", kind: .video)
+        #expect(manualName?.chapterID == "Marrow_ED8::Medicine::Cardiology::03_Aortic_stenosis")
+        #expect(manualName?.kind == .video)
+
+        // Ambiguous across systems: never guess.
+        let ambiguous = syllabus.resolveChapter(title: "Medicine 01", tagID: "Medicine", kind: .video)
+        #expect(ambiguous == nil)
+
+        // Plain custom task without syllabus context stays unlinked.
+        let custom = syllabus.resolveChapter(title: "Buy groceries")
+        #expect(custom == nil)
+    }
 }

@@ -237,49 +237,182 @@ public enum SyllabusBuilder {
         return subject
     }
 
-    /// Replaces tag-derived subjects with a fresh build, keeping manual ones
-    /// and the existing order of subjects already present. A pasted subject
-    /// and the tags of cards made for it later stay one subject: chapters
-    /// found only in tags join the pasted subject instead of a duplicate.
+    /// Strips a leading chapter/module index such as `"08 "`, `"09_"`, `"12. "`, `"12 - "`.
+    public static func stripLeadingNumber(_ s: String) -> String {
+        s.replacingOccurrences(
+            of: #"^\s*\d+\s*[-_.:)]*\s+"#,
+            with: "",
+            options: .regularExpression
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Canonical key for matching chapter titles regardless of leading chapter numbers.
+    public static func normalizedTitleKey(_ s: String) -> String {
+        normalise(stripLeadingNumber(displayName(s)))
+    }
+
+    /// Counts how many duplicate-title chapter groups exist within `subject`.
+    public static func duplicateGroupCount(in subject: PlanSubject) -> Int {
+        var count = 0
+        for system in subject.systems {
+            var freq: [String: Int] = [:]
+            for ch in system.chapters {
+                let key = normalizedTitleKey(ch.name)
+                if !key.isEmpty { freq[key, default: 0] += 1 }
+            }
+            count += freq.values.filter { $0 > 1 }.count
+        }
+        return count
+    }
+
+    /// Merges chapters in each system that share the same title (ignoring shifted chapter numbers,
+    /// e.g. `08 Breast 1` [55m] + `09 Breast 1` [tag]), combining their linked Anki tags, video
+    /// durations, and completion dates while pinning `customEdited = true`.
+    public static func deduplicateChapters(
+        in subject: PlanSubject,
+        progress: inout PlanProgress,
+        videoDurations: inout [String: Int]
+    ) -> (subject: PlanSubject, mergedCount: Int) {
+        var result = subject
+        var mergedCount = 0
+
+        for sIdx in result.systems.indices {
+            let chapters = result.systems[sIdx].chapters
+            var groups: [(key: String, items: [PlanChapter])] = []
+            var keyToIndex: [String: Int] = [:]
+
+            for ch in chapters {
+                let rawKey = normalizedTitleKey(ch.name)
+                let key = rawKey.isEmpty ? ch.id : rawKey
+                if let gIdx = keyToIndex[key] {
+                    groups[gIdx].items.append(ch)
+                } else {
+                    keyToIndex[key] = groups.count
+                    groups.append((key, [ch]))
+                }
+            }
+
+            var cleaned: [PlanChapter] = []
+            for group in groups {
+                guard group.items.count > 1 else {
+                    if let single = group.items.first { cleaned.append(single) }
+                    continue
+                }
+                mergedCount += group.items.count - 1
+                // Prefer a chapter that already carries a synced video duration, otherwise earliest.
+                let sorted = group.items.sorted { a, b in
+                    let hasDurA = (videoDurations[a.id] ?? 0) > 0
+                    let hasDurB = (videoDurations[b.id] ?? 0) > 0
+                    if hasDurA != hasDurB { return hasDurA }
+                    return false
+                }
+                var keeper = sorted[0]
+                var combinedTags = keeper.allTags
+                var keeperProg = progress[keeper.id]
+
+                for dup in sorted.dropFirst() {
+                    for tag in dup.allTags where !combinedTags.contains(tag) {
+                        combinedTags.append(tag)
+                    }
+                    if (videoDurations[keeper.id] ?? 0) <= 0, let dur = videoDurations[dup.id], dur > 0 {
+                        videoDurations[keeper.id] = dur
+                    }
+                    let dp = progress[dup.id]
+                    if keeperProg.video == nil, let v = dp.video { keeperProg.video = v }
+                    if keeperProg.qbank == nil, let q = dp.qbank { keeperProg.qbank = q }
+                    if keeperProg.qbankResult == nil, let r = dp.qbankResult { keeperProg.qbankResult = r }
+                    if keeperProg.notes == nil, let n = dp.notes { keeperProg.notes = n }
+                    if keeperProg.flashcards == nil, let f = dp.flashcards { keeperProg.flashcards = f }
+                    keeperProg.revisionCount = max(keeperProg.revisionCount, dp.revisionCount)
+                    if let lr = dp.lastRevisedAt {
+                        if let cur = keeperProg.lastRevisedAt {
+                            if lr > cur { keeperProg.lastRevisedAt = lr }
+                        } else {
+                            keeperProg.lastRevisedAt = lr
+                        }
+                    }
+                    keeperProg.updatedAt = max(keeperProg.updatedAt, dp.updatedAt)
+                    progress[dup.id] = ChapterProgress(updatedAt: .distantPast)
+                }
+                keeper.setLinkedTags(combinedTags)
+                progress[keeper.id] = keeperProg
+                cleaned.append(keeper)
+            }
+            result.systems[sIdx].chapters = cleaned
+        }
+
+        if mergedCount > 0 {
+            result.customEdited = true
+        }
+        return (result, mergedCount)
+    }
+
+    /// Replaces tag-derived subjects with a fresh build, keeping manual or custom-edited
+    /// subjects untouched, preserving QBank modules, and merging Anki tags into existing
+    /// title matches rather than creating duplicate chapters with shifted numbers.
     public static func merge(existing: PlanSyllabus, rebuiltFromTags: [PlanSubject]) -> PlanSyllabus {
-        var manual: [String: Int] = [:]  // normalised name → index in result
+        var pinnedByNormName: [String: Int] = [:]
         var result: [PlanSubject] = []
         var fresh = Dictionary(rebuiltFromTags.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+
         for subject in existing.subjects {
-            if subject.source == .manual {
-                manual[normalise(subject.name)] = result.count
-                result.append(withChapterTags(subject))
-            } else if let rebuilt = fresh.removeValue(forKey: subject.id) {
+            if subject.source == .manual || subject.customEdited {
+                pinnedByNormName[normalise(subject.name)] = result.count
+                result.append(subject.source == .manual && !subject.customEdited ? withChapterTags(subject) : subject)
+            } else if var rebuilt = fresh.removeValue(forKey: subject.id) {
+                rebuilt.qbankModules = subject.qbankModules
                 result.append(rebuilt)
             }
         }
         result.append(contentsOf: rebuiltFromTags.filter { fresh[$0.id] != nil })
 
-        // Fold tag subjects into the pasted subject of the same name.
+        // Fold tag subjects into any existing pinned subject of the same name.
         var merged: [PlanSubject] = []
         for subject in result {
-            guard subject.source == .tags, let target = manual[normalise(subject.name)] else {
+            guard subject.source == .tags && !subject.customEdited,
+                  let targetIdx = pinnedByNormName[normalise(subject.name)] else {
                 merged.append(subject)
                 continue
             }
-            let index = result.firstIndex { $0.source == .manual && normalise($0.name) == normalise(subject.name) } ?? target
-            var host = result[index]
-            let known = Set(host.chapters.compactMap(\.tag))
+            var host = result[targetIdx]
+            let knownTags = Set(host.chapters.flatMap(\.allTags))
+
             for system in subject.systems {
-                let extra = system.chapters.filter { !known.contains($0.tag ?? $0.id) }
-                guard !extra.isEmpty else { continue }
-                if let s = host.systems.firstIndex(where: { normalise($0.name) == normalise(system.name) }) {
-                    host.systems[s].chapters.append(contentsOf: extra)
-                } else {
-                    host.systems.append(PlanSystem(id: system.id, name: system.name, chapters: extra))
+                let sysIdx = host.systems.firstIndex { normalise($0.name) == normalise(system.name) }
+                var toAppend: [PlanChapter] = []
+
+                for tagChapter in system.chapters {
+                    let candidateTags = tagChapter.allTags
+                    if !candidateTags.isEmpty && candidateTags.allSatisfy({ knownTags.contains($0) }) {
+                        continue
+                    }
+                    let titleKey = normalizedTitleKey(tagChapter.name)
+                    if let sIdx = sysIdx,
+                       !titleKey.isEmpty,
+                       let cIdx = host.systems[sIdx].chapters.firstIndex(where: { normalizedTitleKey($0.name) == titleKey }) {
+                        var existingTags = host.systems[sIdx].chapters[cIdx].allTags
+                        for t in candidateTags where !existingTags.contains(t) { existingTags.append(t) }
+                        host.systems[sIdx].chapters[cIdx].setLinkedTags(existingTags)
+                    } else if !host.customEdited {
+                        toAppend.append(tagChapter)
+                    }
+                }
+
+                if !toAppend.isEmpty {
+                    if let sIdx = sysIdx {
+                        host.systems[sIdx].chapters.append(contentsOf: toAppend)
+                    } else if !host.customEdited {
+                        host.systems.append(PlanSystem(id: system.id, name: system.name, chapters: toAppend))
+                    }
                 }
             }
-            result[index] = host
+            result[targetIdx] = host
             if let m = merged.firstIndex(where: { $0.id == host.id }) { merged[m] = host }
         }
-        // Hosts appear in `merged` in their own position; refresh them there.
         merged = merged.map { subject in
-            subject.source == .manual ? (result.first { $0.id == subject.id } ?? subject) : subject
+            (subject.source == .manual || subject.customEdited)
+                ? (result.first { $0.id == subject.id } ?? subject)
+                : subject
         }
         return PlanSyllabus(subjects: merged)
     }

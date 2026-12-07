@@ -33,7 +33,19 @@ public enum AmgiFont: Sendable {
         case (.serifTitle, _):
             design = .serif
         default:
-            design = (appFont == .serif) ? .serif : .default
+            switch appFont {
+            case .serif:
+                design = .serif
+            case .editorial:
+                switch self {
+                case .displayHero, .sectionHeading, .cardTitle, .serifTitle:
+                    design = .serif
+                case .body, .bodyEmphasis, .caption, .captionBold, .micro:
+                    design = .default
+                }
+            case .system:
+                design = .default
+            }
         }
         let font = Font.system(size: size, weight: weight, design: design)
         return variant == .monospacedDigits ? font.monospacedDigit() : font
@@ -184,11 +196,16 @@ private struct AmgiCustomFontModifier: ViewModifier {
         let scaled = ScaledType(
             designSize: size, scaledSize: scaledSize, tracking: tracking
         )
+        let design: Font.Design = switch appFont {
+        case .serif: .serif
+        case .editorial: size >= 22 ? .serif : .default
+        case .system: .default
+        }
         content
             .font(.system(
                 size: scaled.size,
                 weight: weight,
-                design: appFont == .serif ? .serif : .default
+                design: design
             ))
             .tracking(scaled.tracking)
     }

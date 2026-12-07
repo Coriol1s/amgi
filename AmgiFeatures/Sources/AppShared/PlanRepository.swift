@@ -154,6 +154,48 @@ public enum PlanRepository {
         }
     }
 
+    @discardableResult
+    public static func setQBankModuleDone(
+        moduleID: String,
+        done: Bool,
+        result: QBankResult? = nil,
+        linkedChapterIDs: [String] = []
+    ) async throws -> PlanProgress {
+        let now = Date()
+        return try await updateProgress { progress in
+            progress[qbankModule: moduleID] = QBankModuleProgress(
+                completedAt: done ? now : nil,
+                result: done ? result : nil,
+                updatedAt: now
+            )
+            if done {
+                for chapterID in linkedChapterIDs {
+                    var cp = progress[chapterID]
+                    if cp.qbank == nil { cp.set(.qbank, done: true, at: now) }
+                    if let result { cp.qbankResult = result }
+                    cp.updatedAt = now
+                    progress[chapterID] = cp
+                }
+            }
+        }
+    }
+
+    public static func allCollectionTags() async -> [String] {
+        @Dependency(\.planDataClient) var client
+        return (try? await client.allTags()) ?? []
+    }
+
+    public static func saveSyllabusAndProgress(
+        _ syllabus: PlanSyllabus,
+        progress: PlanProgress,
+        videoDurations: [String: Int]
+    ) async throws {
+        try await write(syllabus, key: PlanKeys.syllabus)
+        let round = try await currentRound()
+        try await write(progress, key: PlanKeys.progress(round: round))
+        try await write(videoDurations, key: PlanKeys.videoDurations)
+    }
+
     // MARK: - Subject tags
 
     /// The subject tags and their colours; built-ins fill any gaps.
@@ -186,7 +228,7 @@ public enum PlanRepository {
 
     // MARK: - Cards
 
-    /// Cards seen / total / due for a chapter's tag.
+    /// Cards seen / total / due for a chapter's linked tags.
     public struct CardCounts: Sendable, Equatable {
         public var total: Int
         public var seen: Int
@@ -209,7 +251,7 @@ public enum PlanRepository {
     }
 
     public static func tagQuery(for chapter: PlanChapter) -> String? {
-        chapter.tag.map { "\"tag:\($0)\"" }
+        chapter.cardQuery
     }
 
     // MARK: - Widgets

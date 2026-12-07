@@ -560,6 +560,82 @@ public enum PlanMath {
         return max(1, Int((Double(calDays) * Double(clamped) / 7.0).rounded(.up)))
     }
 
+    public struct QBankSubjectTally: Sendable, Equatable {
+        public var modulesDone: Int
+        public var modulesTotal: Int
+        public var questionsDone: Int
+        public var questionsTotal: Int
+        public var usesIndependentModules: Bool
+
+        public var fraction: Double {
+            modulesTotal > 0 ? Double(modulesDone) / Double(modulesTotal) : 0
+        }
+    }
+
+    public static func qbankTally(for subject: PlanSubject, progress: PlanProgress) -> QBankSubjectTally {
+        if !subject.qbankModules.isEmpty {
+            var done = 0
+            var qDone = 0
+            var qTotal = 0
+            for mod in subject.qbankModules {
+                qTotal += max(0, mod.questionCount)
+                let mp = progress[qbankModule: mod.id]
+                let linkedDone = !mod.linkedChapterIDs.isEmpty
+                    && mod.linkedChapterIDs.allSatisfy { progress[$0].qbank != nil }
+                if mp.isDone || linkedDone {
+                    done += 1
+                    qDone += max(0, mp.result?.total ?? mod.questionCount)
+                }
+            }
+            return QBankSubjectTally(
+                modulesDone: done,
+                modulesTotal: subject.qbankModules.count,
+                questionsDone: min(qTotal, qDone),
+                questionsTotal: qTotal,
+                usesIndependentModules: true
+            )
+        }
+        let chapters = subject.chapters
+        let done = chapters.filter { progress[$0.id].qbank != nil }.count
+        return QBankSubjectTally(
+            modulesDone: done,
+            modulesTotal: chapters.count,
+            questionsDone: 0,
+            questionsTotal: 0,
+            usesIndependentModules: false
+        )
+    }
+
+    public static func remainingQBankWorkload(
+        in state: PlanState,
+        minutesPerChapter: Int
+    ) -> (units: Int, minutes: Int) {
+        let perCh = max(5, minutesPerChapter)
+        var units = 0
+        var minutes = 0
+        for subject in state.syllabus.subjects {
+            if !subject.qbankModules.isEmpty {
+                for mod in subject.qbankModules {
+                    let mp = state.progress[qbankModule: mod.id]
+                    let linkedDone = !mod.linkedChapterIDs.isEmpty
+                        && mod.linkedChapterIDs.allSatisfy { state.progress[$0].qbank != nil }
+                    guard !(mp.isDone || linkedDone) else { continue }
+                    units += 1
+                    if mod.questionCount > 0 {
+                        minutes += max(5, Int((Double(mod.questionCount) * 1.25).rounded()))
+                    } else {
+                        minutes += perCh
+                    }
+                }
+            } else {
+                let undone = subject.chapters.filter { state.progress[$0.id].qbank == nil }.count
+                units += undone
+                minutes += undone * perCh
+            }
+        }
+        return (units, minutes)
+    }
+
     public static func timeframeProjection(
         state: PlanState,
         targetDate: Date,
@@ -578,8 +654,8 @@ public enum PlanMath {
         let studyDaysLeft = studyDaysCount(from: todayStart, to: targetStart, studyDaysPerWeek: studyDaysPerWeek, calendar: calendar)
 
         let videoMinutes = remainingVideoWorkload(in: state).totalAdjustedMinutes
-        let qbankChapters = state.syllabus.allChapters.filter { state.progress[$0.id].qbank == nil }.count
-        let qbankMinutes = includeQBank ? qbankChapters * max(5, qbankMinutesPerChapter) : 0
+        let qbankWorkload = remainingQBankWorkload(in: state, minutesPerChapter: qbankMinutesPerChapter)
+        let qbankMinutes = includeQBank ? qbankWorkload.minutes : 0
         let totalSyllabusMinutes = videoMinutes + qbankMinutes
 
         let syllabusPerDay = totalSyllabusMinutes == 0
@@ -595,7 +671,7 @@ public enum PlanMath {
             calendarDaysLeft: calDaysLeft,
             studyDaysLeft: studyDaysLeft,
             remainingVideoMinutes: videoMinutes,
-            remainingQBankChapters: qbankChapters,
+            remainingQBankChapters: qbankWorkload.units,
             remainingQBankMinutes: qbankMinutes,
             flashcardsDailyMinutes: flashcardsDaily,
             syllabusPerStudyDayMinutes: syllabusPerDay,
@@ -618,8 +694,8 @@ public enum PlanMath {
     ) -> Date {
         let todayStart = calendar.startOfDay(for: now)
         let videoMinutes = remainingVideoWorkload(in: state).totalAdjustedMinutes
-        let qbankChapters = state.syllabus.allChapters.filter { state.progress[$0.id].qbank == nil }.count
-        let qbankMinutes = includeQBank ? qbankChapters * max(5, qbankMinutesPerChapter) : 0
+        let qbankWorkload = remainingQBankWorkload(in: state, minutesPerChapter: qbankMinutesPerChapter)
+        let qbankMinutes = includeQBank ? qbankWorkload.minutes : 0
         let totalSyllabus = videoMinutes + qbankMinutes
         guard totalSyllabus > 0 else { return todayStart }
 
@@ -801,7 +877,7 @@ public enum PlanMath {
         tasks: PlanTaskList,
         tags: SubjectTagList,
         cardsDue: Int,
-        chapterHasCards: (PlanChapter) -> Bool = { $0.tag != nil },
+        chapterHasCards: (PlanChapter) -> Bool = { !$0.allTags.isEmpty },
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> [PlanDayDraftItem] {

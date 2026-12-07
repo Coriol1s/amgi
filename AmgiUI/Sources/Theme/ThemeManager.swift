@@ -26,22 +26,42 @@ public final class ThemeManager {
         didSet { defaults.set(appearance.rawValue, forKey: Keys.appearance) }
     }
 
+    public var cardFraming: CardFraming {
+        didSet { defaults.set(cardFraming.rawValue, forKey: Keys.cardFraming) }
+    }
+
     private let defaults: UserDefaults
     private let registry: ThemeRegistry
 
     public init(defaults: UserDefaults = .amgiAppGroup, registry: ThemeRegistry = .shared) {
         self.defaults = defaults
         self.registry = registry
-        // First-upgrade backfill: read the legacy "theme.selection" key when
-        // the new "theme.id" key isn't present yet. The didSet on themeID
-        // will write the new key on the next change, so this only fires once.
         let storedRaw = defaults.string(forKey: Keys.themeID)
             ?? defaults.string(forKey: Keys.legacyTheme)
-        let stored = storedRaw.map(ThemeID.init(rawValue:))
+        var resolvedTheme = storedRaw.map(ThemeID.init(rawValue:)) ?? .midnightStudy
         let storedAppearance = defaults.string(forKey: Keys.appearance).flatMap(Appearance.init(rawValue:))
-        // Unknown IDs are fine — registry.palette(id:scheme:) falls back to Minimal.
-        self.themeID = stored ?? .minimal
+        var resolvedFraming = defaults.string(forKey: Keys.cardFraming).flatMap(CardFraming.init(rawValue:)) ?? .hairline
+
+        // One-time upgrade on the live app group container: move users off the old
+        // Minimal/System defaults onto Midnight Study + Hairline + Editorial serif headings.
+        if defaults === UserDefaults.amgiAppGroup,
+           !defaults.bool(forKey: Keys.midnightStudyMigrationV1) {
+            resolvedTheme = .midnightStudy
+            defaults.set(resolvedTheme.rawValue, forKey: Keys.themeID)
+            if defaults.string(forKey: Keys.cardFraming) == nil {
+                resolvedFraming = .hairline
+                defaults.set(resolvedFraming.rawValue, forKey: Keys.cardFraming)
+            }
+            let fontRaw = UserDefaults.standard.string(forKey: "appFont")
+            if fontRaw == nil || fontRaw == AppFont.system.rawValue {
+                UserDefaults.standard.set(AppFont.editorial.rawValue, forKey: "appFont")
+            }
+            defaults.set(true, forKey: Keys.midnightStudyMigrationV1)
+        }
+
+        self.themeID = resolvedTheme
         self.appearance = storedAppearance ?? .system
+        self.cardFraming = resolvedFraming
     }
 
     public func palette(for systemScheme: ColorScheme) -> Palette {
@@ -58,5 +78,7 @@ public final class ThemeManager {
         static let themeID = "theme.id"
         static let legacyTheme = "theme.selection"
         static let appearance = "theme.appearance"
+        static let cardFraming = "theme.cardFraming"
+        static let midnightStudyMigrationV1 = "theme.midnightStudyDefaultAppliedV1"
     }
 }

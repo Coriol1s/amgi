@@ -32,6 +32,7 @@ public struct AmgiCard<Content: View>: View {
 
     @Environment(\.palette) private var palette
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.cardFraming) private var cardFraming
 
     public init(
         background: AmgiCardBackground = .surface,
@@ -49,13 +50,18 @@ public struct AmgiCard<Content: View>: View {
     }
 
     public var body: some View {
+        let strokeColor: Color = if cardFraming == .hairline {
+            colorScheme == .dark ? palette.border : palette.separator
+        } else {
+            .clear
+        }
         content()
             .padding(contentInsets)
             .background { backgroundView }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(colorScheme == .dark ? Color.clear : palette.separator, lineWidth: 1)
+                    .strokeBorder(strokeColor, lineWidth: 1)
             }
     }
 

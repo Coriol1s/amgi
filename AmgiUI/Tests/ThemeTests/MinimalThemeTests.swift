@@ -12,9 +12,14 @@ import SwiftUI
 @Suite("Minimal theme")
 struct MinimalThemeTests {
 
-    @Test func bundleShipsFourThemes() {
-        let ids = ThemeRegistry.shared.allThemes().map(\.id).sorted()
-        #expect(ids == ["minimal", "muted", "sepia", "vivid"])
+    @Test func bundleShipsTenThemes() {
+        let ids = Set(ThemeRegistry.shared.allThemes().map(\.id))
+        let expected: Set<String> = [
+            "midnight_study", "abyssal_ink", "nocturne_velvet",
+            "candlelit_study", "nocturnal_cloister", "oxblood_folio",
+            "minimal", "muted", "sepia", "vivid",
+        ]
+        #expect(ids == expected)
     }
 
     @Test func minimalUsesRingAndMonogram() {
@@ -23,17 +28,18 @@ struct MinimalThemeTests {
         #expect(light.deckGlyph == .monogram)
     }
 
-    @Test func unknownIDFallsBackToMinimal() {
+    @Test func unknownIDFallsBackToMidnightStudy() {
         let fallback = ThemeRegistry.shared.palette(id: ThemeID(rawValue: "nope"), scheme: .light)
-        let minimal = ThemeRegistry.shared.palette(id: .minimal, scheme: .light)
-        #expect(fallback == minimal)
+        let midnight = ThemeRegistry.shared.palette(id: .midnightStudy, scheme: .light)
+        #expect(fallback == midnight)
     }
 
     @MainActor
-    @Test func managerDefaultsToMinimalWhenNothingStored() {
+    @Test func managerDefaultsToMidnightStudyWhenNothingStored() {
         let suite = UserDefaults(suiteName: "MinimalThemeTests-\(UUID().uuidString)")!
         let manager = ThemeManager(defaults: suite)
-        #expect(manager.themeID == .minimal)
+        #expect(manager.themeID == .midnightStudy)
+        #expect(manager.cardFraming == .hairline)
     }
 
     @Test func minimalShadowsAreZeroed() {

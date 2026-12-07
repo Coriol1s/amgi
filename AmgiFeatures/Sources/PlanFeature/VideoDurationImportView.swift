@@ -58,8 +58,8 @@ private enum LectureDurationScanner {
         let totalSeconds = CMTimeGetSeconds(durationTime)
         guard totalSeconds.isFinite, totalSeconds > 0 else { return [] }
 
-        let maxFrames = 60
-        let stepSeconds = max(0.65, totalSeconds / Double(maxFrames))
+        let maxFrames = 120
+        let stepSeconds = max(0.5, totalSeconds / Double(maxFrames))
         var times: [CMTime] = []
         var t = 0.2
         while t <= totalSeconds {
@@ -110,6 +110,13 @@ private enum LectureDurationScanner {
 }
 
 struct VideoDurationImportView: View {
+    enum ImportAction: String, CaseIterable, Identifiable {
+        case durationsOnly = "Update Lengths"
+        case rebuildLectures = "Rebuild Lecture List"
+
+        var id: String { rawValue }
+    }
+
     private enum SourceMode: String, CaseIterable, Identifiable {
         case screenshots = "Screenshots"
         case recording = "Screen Recording"
@@ -132,10 +139,12 @@ struct VideoDurationImportView: View {
 
     let model: PlanModel
     var initialSubjectID: String? = nil
+    var initialAction: ImportAction = .durationsOnly
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.palette) private var palette
 
+    @State private var importAction: ImportAction = .durationsOnly
     @State private var mode: SourceMode = .screenshots
     @State private var selectedSubjectID: String?
     @State private var selectedSystemID: String?
@@ -168,32 +177,46 @@ struct VideoDurationImportView: View {
         return result
     }
 
+    private var canSaveRebuild: Bool {
+        importAction == .rebuildLectures && selectedSubjectID != nil && !extractedEntries.isEmpty
+    }
+
     var body: some View {
         List {
             scopeSection
             inputSection
             if hasScanned {
-                reviewSection
-                if !unmatched.isEmpty {
-                    unmatchedSection
+                if importAction == .rebuildLectures {
+                    rebuildPreviewSection
+                } else {
+                    reviewSection
+                    if !unmatched.isEmpty {
+                        unmatchedSection
+                    }
                 }
             }
         }
-        .navigationTitle("Import Video Lengths")
+        .navigationTitle(importAction == .rebuildLectures ? "Rebuild Lecture List" : "Import Video Lengths")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { dismiss() }
             }
             ToolbarItem(placement: .confirmationAction) {
-                Button("Save \(selectedUpdates.count)") { saveAndClose() }
-                    .disabled(selectedUpdates.isEmpty || scanning)
+                Button(importAction == .rebuildLectures ? "Rebuild \(extractedEntries.count)" : "Save \(selectedUpdates.count)") {
+                    saveAndClose()
+                }
+                .disabled(scanning || (importAction == .rebuildLectures ? !canSaveRebuild : selectedUpdates.isEmpty))
             }
         }
         .onAppear {
             guard !didInitScope else { return }
             didInitScope = true
             selectedSubjectID = initialSubjectID
+            importAction = initialAction
+            if initialAction == .rebuildLectures {
+                mode = .recording
+            }
         }
         .onChange(of: selectedSubjectID) { _, newValue in
             if let sysID = selectedSystemID,
@@ -234,13 +257,27 @@ struct VideoDurationImportView: View {
 
     private var scopeSection: some View {
         Section {
+            Picker("Action", selection: $importAction) {
+                ForEach(ImportAction.allCases) { act in
+                    Text(act.rawValue).tag(act)
+                }
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: importAction) { _, newValue in
+                if newValue == .rebuildLectures && selectedSubjectID == nil {
+                    selectedSubjectID = subjects.first?.id
+                }
+            }
+
             Picker("Subject", selection: $selectedSubjectID) {
-                Text("All Subjects").tag(String?.none)
+                if importAction == .durationsOnly {
+                    Text("All Subjects").tag(String?.none)
+                }
                 ForEach(subjects) { subject in
                     Text(subject.name).tag(Optional(subject.id))
                 }
             }
-            if !systems.isEmpty {
+            if !systems.isEmpty, importAction == .durationsOnly {
                 Picker("System", selection: $selectedSystemID) {
                     Text("All Systems").tag(String?.none)
                     ForEach(systems) { system in
@@ -251,7 +288,9 @@ struct VideoDurationImportView: View {
         } header: {
             Text("Syllabus scope")
         } footer: {
-            Text("Optional: narrow matching to one Subject or System when titles overlap.")
+            Text(importAction == .rebuildLectures
+                ? "Rebuilds the chosen subject's clean lecture order from your recording while preserving progress, durations, and flashcard links."
+                : "Optional: narrow matching to one Subject or System when titles overlap.")
         }
     }
 
@@ -268,11 +307,12 @@ struct VideoDurationImportView: View {
 
             switch mode {
             case .screenshots:
+                let photoLabel = hasScanned ? "Choose More Screenshots…" : "Choose Screenshots…"
                 Text("Select screenshots of Marrow's lecture index. Vitals pairs each video duration with its title above and matches by topic name.")
                     .amgiFont(.caption)
                     .foregroundStyle(palette.textSecondary)
                 PhotosPicker(selection: $pickedPhotos, maxSelectionCount: 30, matching: .images) {
-                    Label(hasScanned ? "Choose More Screenshots…" : "Choose Screenshots…", systemImage: "photo.on.rectangle")
+                    Label(photoLabel, systemImage: "photo.on.rectangle")
                         .frame(minHeight: 44)
                 }
                 .disabled(scanning)
@@ -518,7 +558,49 @@ struct VideoDurationImportView: View {
         unmatched = report.unmatched
     }
 
+    private var rebuildPreviewSection: some View {
+        Section {
+            if extractedEntries.isEmpty {
+                Text("No lectures extracted yet.")
+                    .amgiFont(.caption)
+                    .foregroundStyle(palette.textSecondary)
+            }
+            ForEach($extractedEntries) { $entry in
+                HStack(spacing: AmgiSpacing.sm) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        TextField("Lecture title", text: $entry.title)
+                            .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(palette.textPrimary)
+                        if !entry.contextHints.isEmpty {
+                            Text(entry.contextHints.joined(separator: " › "))
+                                .amgiFont(.micro)
+                                .foregroundStyle(palette.textSecondary)
+                        }
+                    }
+                    Spacer()
+                    Text("\(entry.minutes)m")
+                        .amgiFont(.captionBold, .monospacedDigits)
+                        .foregroundStyle(palette.accent)
+                }
+                .padding(.vertical, 2)
+            }
+            .onDelete { offsets in
+                extractedEntries.remove(atOffsets: offsets)
+            }
+        } header: {
+            Text("\(extractedEntries.count) clean lecture\(extractedEntries.count == 1 ? "" : "s") extracted")
+        } footer: {
+            Text("Swipe to drop intro videos before rebuilding. Matching progress, durations, and flashcard links migrate automatically.")
+        }
+    }
+
     private func saveAndClose() {
+        if importAction == .rebuildLectures, let subjectID = selectedSubjectID {
+            let entries = extractedEntries
+            Task { await model.rebuildSubjectLectures(subjectID: subjectID, entries: entries) }
+            dismiss()
+            return
+        }
         let updates = selectedUpdates
         Task { await model.saveVideoDurations(updates) }
         dismiss()

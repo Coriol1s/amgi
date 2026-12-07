@@ -21,10 +21,28 @@ public struct ThemeID: Hashable, Codable, Sendable, RawRepresentable {
     public static let muted = ThemeID(rawValue: "muted")
     public static let sepia = ThemeID(rawValue: "sepia")
     public static let minimal = ThemeID(rawValue: "minimal")
+    public static let midnightStudy = ThemeID(rawValue: "midnight_study")
+    public static let abyssalInk = ThemeID(rawValue: "abyssal_ink")
+    public static let nocturneVelvet = ThemeID(rawValue: "nocturne_velvet")
+    public static let candlelitStudy = ThemeID(rawValue: "candlelit_study")
+    public static let nocturnalCloister = ThemeID(rawValue: "nocturnal_cloister")
+    public static let oxbloodFolio = ThemeID(rawValue: "oxblood_folio")
 }
 
 public enum Appearance: String, CaseIterable, Sendable {
     case system
     case light
     case dark
+}
+
+public enum CardFraming: String, CaseIterable, Sendable, Codable {
+    case hairline
+    case borderless
+
+    public var displayName: String {
+        switch self {
+        case .hairline: "Hairline"
+        case .borderless: "Borderless"
+        }
+    }
 }

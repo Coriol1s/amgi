@@ -79,7 +79,7 @@ package final class PlanModel {
     var nextVideo: PlanNextItem? { PlanMath.next(in: state, preferring: .video) }
     var nextPerSystem: [PlanMath.SystemNextItem] {
         PlanMath.nextPerSystem(in: state) { chapter in
-            self.hasCards(chapter) ?? (chapter.tag != nil)
+            self.hasCards(chapter) ?? (!chapter.allTags.isEmpty)
         }
     }
     var missedTodayTasks: [PlanTask] {
@@ -364,18 +364,18 @@ package final class PlanModel {
         }
         afterChange()
         if done, kind == .video, state.settings.unsuspendOnWatched,
-           let tag = state.syllabus.location(of: chapterID)?.chapter.tag {
-            await unsuspendCards(tag: tag)
+           let query = state.syllabus.location(of: chapterID)?.chapter.cardQuery {
+            await unsuspendCards(query: query)
         }
         if done, !wasComplete, state.progress[chapterID].isComplete, state.settings.celebrations {
             celebrate(chapterID)
         }
     }
 
-    private func unsuspendCards(tag: String) async {
+    private func unsuspendCards(query: String) async {
         @Dependency(\.planDataClient) var client
         do {
-            let count = try await client.unsuspend("\"tag:\(tag)\"")
+            let count = try await client.unsuspend(query)
             if count > 0 {
                 toast = "Unsuspended \(count) card\(count == 1 ? "" : "s") for this chapter"
                 store.invalidateAll()
@@ -770,17 +770,17 @@ extension PlanModel {
 
     /// Whether a chapter has flashcards: nil until its counts are loaded.
     func hasCards(_ chapter: PlanChapter) -> Bool? {
-        guard chapter.tag != nil else { return false }
+        guard !chapter.allTags.isEmpty else { return false }
         return chapterCards[chapter.id].map { $0.total > 0 }
     }
 
-    /// Builds a filtered deck of all of a chapter's cards to revise it.
+    /// Builds a filtered deck of all of a chapter's linked cards to revise it.
     func chapterDeck(chapterID: String) async -> DeckID? {
         @Dependency(\.planDataClient) var client
-        guard let location = state.syllabus.location(of: chapterID), let tag = location.chapter.tag else { return nil }
+        guard let location = state.syllabus.location(of: chapterID), let query = location.chapter.cardQuery else { return nil }
         let title = "\(location.subject.name) – \(location.chapter.name)".replacingOccurrences(of: "::", with: " ")
         do {
-            let id = try await client.buildFilteredDeck("Chapter revision::\(title)", "\"tag:\(tag)\" -is:suspended", 9999)
+            let id = try await client.buildFilteredDeck("Chapter revision::\(title)", "\(query) -is:suspended", 9999)
             openedChapterByDeckID[id] = chapterID
             store.invalidateAll()
             return id
@@ -829,8 +829,11 @@ extension PlanModel {
             let subjectMatch = !subjectKey.isEmpty && fullNorm.contains(subjectKey)
             for chapter in subject.chapters {
                 let nameKey = norm(chapter.name)
-                let tagLeafKey = chapter.tag.flatMap { $0.components(separatedBy: "::").last }.map(norm) ?? ""
-                if nameKey == leafKey || (!tagLeafKey.isEmpty && tagLeafKey == leafKey) {
+                let anyTagMatch = chapter.allTags.contains { tag in
+                    guard let leaf = tag.components(separatedBy: "::").last else { return false }
+                    return norm(leaf) == leafKey
+                }
+                if nameKey == leafKey || anyTagMatch {
                     exact.append((chapter.id, chapter.name, subjectMatch))
                 }
             }
@@ -1041,6 +1044,241 @@ extension PlanModel {
             syllabus: state.syllabus,
             tags: subjectTags
         )
+    }
+
+    // MARK: - Decoupled Lectures, QBank Modules & Syllabus Repair
+
+    func qbankProgress(_ moduleID: String) -> QBankModuleProgress {
+        state.progress[qbankModule: moduleID]
+    }
+
+    func isQBankModuleDone(_ module: PlanQBankModule) -> Bool {
+        if state.progress[qbankModule: module.id].isDone { return true }
+        return !module.linkedChapterIDs.isEmpty
+            && module.linkedChapterIDs.allSatisfy { state.progress[$0].qbank != nil }
+    }
+
+    func setQBankModule(_ module: PlanQBankModule, done: Bool, result: QBankResult?) async {
+        mutationGeneration += 1
+        let now = Date()
+        state.progress[qbankModule: module.id] = QBankModuleProgress(
+            completedAt: done ? now : nil,
+            result: done ? result : nil,
+            updatedAt: now
+        )
+        if done {
+            for chapterID in module.linkedChapterIDs {
+                var cp = state.progress[chapterID]
+                if cp.qbank == nil { cp.set(.qbank, done: true, at: now) }
+                if let result { cp.qbankResult = result }
+                cp.updatedAt = now
+                state.progress[chapterID] = cp
+            }
+        }
+        do {
+            state.progress = try await PlanRepository.setQBankModuleDone(
+                moduleID: module.id,
+                done: done,
+                result: result,
+                linkedChapterIDs: module.linkedChapterIDs
+            )
+        } catch {
+            Log.plan.error("Saving QBank module progress failed: \(error)")
+            errorMessage = "Couldn't save QBank module update."
+        }
+        afterChange()
+    }
+
+    func updateSubject(_ updated: PlanSubject) async {
+        guard let idx = state.syllabus.subjects.firstIndex(where: { $0.id == updated.id }) else { return }
+        mutationGeneration += 1
+        state.syllabus.subjects[idx] = updated
+        subjectCards[updated.id] = nil
+        for ch in updated.chapters { chapterCards[ch.id] = nil }
+        do {
+            try await PlanRepository.saveSyllabus(state.syllabus)
+        } catch {
+            Log.plan.error("Saving syllabus edit failed: \(error)")
+            errorMessage = "Couldn't save syllabus changes."
+        }
+        afterChange()
+        await loadCardCounts(for: updated)
+    }
+
+    @discardableResult
+    func deduplicateSubject(subjectID: String) async -> Int {
+        guard let idx = state.syllabus.subjects.firstIndex(where: { $0.id == subjectID }) else { return 0 }
+        mutationGeneration += 1
+        var prog = state.progress
+        var durations = state.videoDurations
+        let outcome = SyllabusBuilder.deduplicateChapters(
+            in: state.syllabus.subjects[idx],
+            progress: &prog,
+            videoDurations: &durations
+        )
+        guard outcome.mergedCount > 0 else { return 0 }
+        state.syllabus.subjects[idx] = outcome.subject
+        state.progress = prog
+        state.videoDurations = durations
+        subjectCards[subjectID] = nil
+        for ch in outcome.subject.chapters { chapterCards[ch.id] = nil }
+        do {
+            try await PlanRepository.saveSyllabusAndProgress(
+                state.syllabus,
+                progress: state.progress,
+                videoDurations: state.videoDurations
+            )
+            toast = "Merged \(outcome.mergedCount) duplicate chapter\(outcome.mergedCount == 1 ? "" : "s")"
+        } catch {
+            Log.plan.error("Deduplicating subject failed: \(error)")
+            errorMessage = "Couldn't save repaired syllabus."
+        }
+        afterChange()
+        await loadCardCounts(for: outcome.subject)
+        return outcome.mergedCount
+    }
+
+    func saveQBankModules(subjectID: String, modules newModules: [PlanQBankModule], replace: Bool) async {
+        guard let idx = state.syllabus.subjects.firstIndex(where: { $0.id == subjectID }) else { return }
+        mutationGeneration += 1
+        if replace {
+            state.syllabus.subjects[idx].qbankModules = newModules
+        } else {
+            var existing = state.syllabus.subjects[idx].qbankModules
+            for item in newModules {
+                let key = SyllabusBuilder.normalizedTitleKey(item.title)
+                if let eIdx = existing.firstIndex(where: { SyllabusBuilder.normalizedTitleKey($0.title) == key && !key.isEmpty }) {
+                    existing[eIdx].number = item.number ?? existing[eIdx].number
+                    if item.questionCount > 0 { existing[eIdx].questionCount = item.questionCount }
+                    if item.systemName != nil { existing[eIdx].systemName = item.systemName }
+                    var mergedLinks = existing[eIdx].linkedChapterIDs
+                    for cid in item.linkedChapterIDs where !mergedLinks.contains(cid) {
+                        mergedLinks.append(cid)
+                    }
+                    existing[eIdx].linkedChapterIDs = mergedLinks
+                } else {
+                    existing.append(item)
+                }
+            }
+            state.syllabus.subjects[idx].qbankModules = existing
+        }
+        do {
+            try await PlanRepository.saveSyllabus(state.syllabus)
+            toast = "Saved \(newModules.count) QBank module\(newModules.count == 1 ? "" : "s")"
+        } catch {
+            Log.plan.error("Saving QBank modules failed: \(error)")
+            errorMessage = "Couldn't save QBank modules."
+        }
+        afterChange()
+    }
+
+    func rebuildSubjectLectures(subjectID: String, entries: [ExtractedLectureEntry]) async {
+        guard let idx = state.syllabus.subjects.firstIndex(where: { $0.id == subjectID }),
+              !entries.isEmpty else { return }
+        mutationGeneration += 1
+        var subject = state.syllabus.subjects[idx]
+        let oldChapters = subject.chapters
+        var usedOldIDs = Set<String>()
+
+        func findMatchingOld(for title: String) -> PlanChapter? {
+            let targetKey = SyllabusBuilder.normalizedTitleKey(title)
+            guard !targetKey.isEmpty else { return nil }
+            if let exact = oldChapters.first(where: { !usedOldIDs.contains($0.id) && SyllabusBuilder.normalizedTitleKey($0.name) == targetKey }) {
+                return exact
+            }
+            return oldChapters.first(where: {
+                guard !usedOldIDs.contains($0.id) else { return false }
+                let k = SyllabusBuilder.normalizedTitleKey($0.name)
+                return k.count >= 5 && (k.contains(targetKey) || targetKey.contains(k))
+            })
+        }
+
+        // Deduplicate entries by normalized title while preserving scroll order.
+        var dedupEntries: [ExtractedLectureEntry] = []
+        var seenKeys = Set<String>()
+        for e in entries {
+            let key = SyllabusBuilder.normalizedTitleKey(e.title)
+            if !key.isEmpty && seenKeys.insert(key).inserted {
+                dedupEntries.append(e)
+            }
+        }
+
+        var systemsOrder: [String] = []
+        var chaptersBySystem: [String: [PlanChapter]] = [:]
+        var updatedDurations = state.videoDurations
+
+        for (index, entry) in dedupEntries.enumerated() {
+            let sysName = (entry.contextHints.last?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? subject.name
+            if chaptersBySystem[sysName] == nil {
+                systemsOrder.append(sysName)
+                chaptersBySystem[sysName] = []
+            }
+            let numPrefix = String(format: "%02d ", index + 1)
+            let stripped = SyllabusBuilder.stripLeadingNumber(entry.title)
+            let displayName = stripped.isEmpty ? entry.title : "\(numPrefix)\(stripped)"
+
+            if let match = findMatchingOld(for: entry.title) {
+                usedOldIDs.insert(match.id)
+                let updatedChapter = PlanChapter(
+                    id: match.id,
+                    name: displayName,
+                    tag: match.allTags.first,
+                    linkedTags: match.allTags
+                )
+                chaptersBySystem[sysName]?.append(updatedChapter)
+                updatedDurations[match.id] = entry.minutes
+            } else {
+                let newID = "\(subject.id)::lec::\(UUID().uuidString)"
+                let newChapter = PlanChapter(id: newID, name: displayName)
+                chaptersBySystem[sysName]?.append(newChapter)
+                updatedDurations[newID] = entry.minutes
+            }
+        }
+
+        subject.systems = systemsOrder.enumerated().map { sIdx, sysName in
+            let existingSys = subject.systems.first { SyllabusBuilder.normalise($0.name) == SyllabusBuilder.normalise(sysName) }
+            return PlanSystem(
+                id: existingSys?.id ?? "\(subject.id)::sys::\(sIdx)::\(SyllabusBuilder.tagComponent(sysName))",
+                name: sysName,
+                chapters: chaptersBySystem[sysName] ?? []
+            )
+        }
+        subject.customEdited = true
+
+        state.syllabus.subjects[idx] = subject
+        state.videoDurations = updatedDurations
+        subjectCards[subjectID] = nil
+        for ch in subject.chapters { chapterCards[ch.id] = nil }
+
+        do {
+            try await PlanRepository.saveSyllabusAndProgress(
+                state.syllabus,
+                progress: state.progress,
+                videoDurations: state.videoDurations
+            )
+            toast = "Rebuilt \(dedupEntries.count) lecture\(dedupEntries.count == 1 ? "" : "s") from recording"
+        } catch {
+            Log.plan.error("Rebuilding subject lectures failed: \(error)")
+            errorMessage = "Couldn't save rebuilt lecture list."
+        }
+        afterChange()
+        await loadCardCounts(for: subject)
+    }
+
+    func fetchAvailableTags(for subjectName: String) async -> [String] {
+        let all = await PlanRepository.allCollectionTags()
+        let partsSet = Set(all.flatMap { tag -> [String] in
+            let comps = tag.components(separatedBy: "::")
+            return comps.count > 1 ? (1..<comps.count).map { comps.prefix($0).joined(separator: "::") } : []
+        })
+        let leaves = all.filter { !partsSet.contains($0) }
+        let subjKey = SyllabusBuilder.normalise(subjectName)
+        return leaves.sorted { a, b in
+            let am = !subjKey.isEmpty && SyllabusBuilder.normalise(a).contains(subjKey)
+            let bm = !subjKey.isEmpty && SyllabusBuilder.normalise(b).contains(subjKey)
+            if am != bm { return am }
+            return a.localizedStandardCompare(b) == .orderedAscending
+        }
     }
 }
 

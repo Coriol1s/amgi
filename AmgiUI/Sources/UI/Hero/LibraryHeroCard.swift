@@ -57,8 +57,8 @@ public struct LibraryHeroCard: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
-                    .tint(colorScheme == .dark ? palette.accent.opacity(0.26) : .white.opacity(0.22))
-                    .foregroundStyle(.white)
+                    .tint(colorScheme == .dark ? palette.accent : palette.textPrimary.opacity(0.22))
+                    .foregroundStyle(colorScheme == .dark ? palette.background : palette.surfaceElevated)
                     .disabled(data.totalDue == 0)
 
                     SparklineBars(values: data.last14Days)
@@ -76,8 +76,8 @@ public struct LibraryHeroCard: View {
     private var heroGradient: AmgiCardBackground {
         if colorScheme == .dark {
             return .gradient(
-                start: Color(red: 0.071, green: 0.094, blue: 0.157),
-                end: Color(red: 0.051, green: 0.067, blue: 0.114),
+                start: palette.surfaceElevated,
+                end: palette.surface,
                 angle: .degrees(155)
             )
         }
@@ -93,6 +93,8 @@ public struct LibraryHeroCard: View {
 
 private struct StreakBadge: View {
     let days: Int
+    @Environment(\.palette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         if days > 0 {
@@ -101,8 +103,11 @@ private struct StreakBadge: View {
                 .monospacedDigit()
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .foregroundStyle(.white)
-                .background(.white.opacity(0.16), in: Capsule())
+                .foregroundStyle(colorScheme == .dark ? palette.accent : palette.surfaceElevated)
+                .background(
+                    colorScheme == .dark ? palette.accentSoft : palette.textPrimary.opacity(0.16),
+                    in: Capsule()
+                )
         }
     }
 }
@@ -111,6 +116,8 @@ private struct StreakBadge: View {
 
 private struct SparklineBars: View {
     let values: [Int]
+    @Environment(\.palette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let maxValue = max(values.max() ?? 0, 1)
@@ -120,8 +127,13 @@ private struct SparklineBars: View {
                     // A zero day is a faint baseline tick, not a short bar —
                     // the 4pt floor otherwise renders 0 and 1 identically, and
                     // an all-zero series as 14 stubs that read as real data.
+                    let fill = if colorScheme == .dark {
+                        value == 0 ? palette.separator : palette.accent.opacity(0.75)
+                    } else {
+                        palette.surfaceElevated.opacity(value == 0 ? 0.18 : 0.55)
+                    }
                     RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(.white.opacity(value == 0 ? 0.18 : 0.55))
+                        .fill(fill)
                         .frame(height: value == 0
                                ? 2
                                : max(4, geo.size.height * CGFloat(value) / CGFloat(maxValue)))

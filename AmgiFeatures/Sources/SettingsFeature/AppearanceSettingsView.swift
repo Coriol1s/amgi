@@ -14,12 +14,24 @@ import Sharing
 struct AppearanceSettingsView: View {
     @Bindable var manager: ThemeManager
     @Shared(.appStorage(AppearancePreferences.Keys.appFont))
-    private var appFontRaw: String = AppFont.system.rawValue
+    private var appFontRaw: String = AppFont.editorial.rawValue
 
     var body: some View {
         SettingsPage {
             SettingsSectionHeader(title: "Theme")
             themePickerRow
+
+            SettingsSectionHeader(title: "Framing")
+            SettingsGroup {
+                Picker("Card Framing", selection: $manager.cardFraming) {
+                    ForEach(CardFraming.allCases, id: \.self) { framing in
+                        Text(framing.displayName).tag(framing)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(AmgiSpacing.md)
+            }
+            SettingsFootnote("Hairline adds fine architectural borders around cards; Borderless blends surfaces straight into the canvas.")
 
             #if os(iOS)
             SettingsSectionHeader(title: "App Icon")
@@ -37,19 +49,20 @@ struct AppearanceSettingsView: View {
                 .padding(AmgiSpacing.md)
             }
 
-            SettingsSectionHeader(title: "App Font")
+            SettingsSectionHeader(title: "Type")
             SettingsGroup {
                 SettingsPickerRow(
-                    title: "Font",
+                    title: "Font Style",
                     systemImage: "textformat",
                     tone: .accent,
                     selection: Binding($appFontRaw)
                 ) {
-                    Text("System").tag(AppFont.system.rawValue)
-                    Text("Serif").tag(AppFont.serif.rawValue)
+                    ForEach(AppFont.allCases, id: \.self) { option in
+                        Text(option.displayName).tag(option.rawValue)
+                    }
                 }
             }
-            SettingsFootnote("Changes the font used throughout the app. Card-template content and hero numbers stay in their own typeface.")
+            SettingsFootnote("Serif Headings pairs Apple New York serif titles and display numbers with clean sans-serif body text.")
 
             SettingsSectionHeader(title: "Preview")
             PreviewCard()
@@ -71,6 +84,7 @@ struct AppearanceSettingsView: View {
                 ThemeCard(
                     themeID: id,
                     label: data.displayName,
+                    subtitle: subtitle(for: data.id),
                     isSelected: manager.themeID == id
                 ) {
                     manager.themeID = id
@@ -79,15 +93,29 @@ struct AppearanceSettingsView: View {
         }
         .padding(.horizontal, AmgiSpacing.lg)
     }
+
+    private func subtitle(for id: String) -> String? {
+        switch id {
+        case "midnight_study": "Black & midnight blue · Dark Academia"
+        case "abyssal_ink": "Deep black & Prussian blue"
+        case "nocturne_velvet": "Obsidian ink & tarnished silver"
+        case "candlelit_study": "Mahogany, parchment & brass"
+        case "nocturnal_cloister": "Oxford pine, stone & gold"
+        case "oxblood_folio": "Walnut, burgundy & bronze"
+        default: nil
+        }
+    }
 }
 
 private struct ThemeCard: View {
     let themeID: ThemeID
     let label: String
+    let subtitle: String?
     let isSelected: Bool
     let onTap: () -> Void
 
     @Environment(\.colorScheme) private var systemScheme
+    @Environment(\.palette) private var palette
 
     var body: some View {
         let preview = ThemeRegistry.shared.palette(id: themeID, scheme: systemScheme)
@@ -104,9 +132,19 @@ private struct ThemeCard: View {
 
                 if isSelected {
                     Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(preview.accent)
                 }
-                Text(label).bold()
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(label)
+                        .amgiFont(.bodyEmphasis)
+                        .foregroundStyle(palette.textPrimary)
+                    if let subtitle {
+                        Text(subtitle)
+                            .amgiFont(.micro)
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(AmgiSpacing.md)
             .frame(maxWidth: .infinity)

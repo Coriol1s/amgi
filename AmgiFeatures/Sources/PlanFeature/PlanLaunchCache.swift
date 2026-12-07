@@ -13,7 +13,7 @@ import OSLog
 
 struct PlanLaunchCache: Codable {
     /// Bump when the shape changes; an old file is then ignored.
-    static let version = 3
+    static let version = 4
 
     var version = Self.version
     var settings: PlanSettings

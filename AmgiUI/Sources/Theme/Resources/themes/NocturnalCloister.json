@@ -1,0 +1,62 @@
+{
+  "id": "nocturnal_cloister",
+  "displayName": "Nocturnal Cloister",
+  "elevation": "ring",
+  "deckGlyph": "monogram",
+  "light": {
+    "background": "#EFF3EE",
+    "surface": "#F7FAF6",
+    "surfaceElevated": "#FFFFFF",
+    "border": "#1620191F",
+    "textPrimary": "#162019",
+    "textSecondary": "#3B4A40",
+    "textTertiary": "#55665B",
+    "accent": "#3A6347",
+    "link": "#31573D",
+    "positive": "#286944",
+    "warning": "#7F5618",
+    "danger": "#A14238",
+    "info": "#2C5F7A",
+    "customStudyBadge": "#7A5216",
+    "accentSoft": "#3A634722",
+    "separator": "#16201917",
+    "cardStateNew": "#2C5F7A",
+    "cardStateLearning": "#7F5618",
+    "cardStateReview": "#286944",
+    "cardStateMature": "#674E80",
+    "cardStateSuspended": "#57655C",
+    "cardStateRelearn": "#A14238",
+    "shadows": {
+      "sm": { "radius": 0, "dx": 0, "dy": 0, "opacity": 0 },
+      "md": { "radius": 0, "dx": 0, "dy": 0, "opacity": 0 }
+    }
+  },
+  "dark": {
+    "background": "#0A0E0C",
+    "surface": "#111814",
+    "surfaceElevated": "#1A231E",
+    "border": "#CEAE6E29",
+    "textPrimary": "#EAE5DA",
+    "textSecondary": "#B7B9AC",
+    "textTertiary": "#8D9285",
+    "accent": "#CEAE6E",
+    "link": "#D8BC82",
+    "positive": "#83B091",
+    "warning": "#D4A768",
+    "danger": "#D18373",
+    "info": "#83A3BC",
+    "customStudyBadge": "#CEAE6E",
+    "accentSoft": "#CEAE6E29",
+    "separator": "#EAE5DA17",
+    "cardStateNew": "#83A3BC",
+    "cardStateLearning": "#D4A768",
+    "cardStateReview": "#83B091",
+    "cardStateMature": "#AA97BC",
+    "cardStateSuspended": "#8E9386",
+    "cardStateRelearn": "#D18373",
+    "shadows": {
+      "sm": { "radius": 0, "dx": 0, "dy": 0, "opacity": 0 },
+      "md": { "radius": 0, "dx": 0, "dy": 0, "opacity": 0 }
+    }
+  }
+}

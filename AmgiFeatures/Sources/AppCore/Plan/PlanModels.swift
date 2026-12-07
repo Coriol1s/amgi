@@ -195,16 +195,90 @@ public struct PlanSettings: Codable, Sendable, Equatable {
 }
 
 public struct PlanChapter: Codable, Sendable, Hashable, Identifiable {
-    /// The chapter's Anki tag for tag-derived chapters, else a generated id.
+    /// Stable chapter id (previously derived from tag or manual uuid).
     public var id: String
     public var name: String
-    /// Anki tag whose cards belong to this chapter, when there is one.
+    /// Primary Anki tag whose cards belong to this chapter, kept for legacy callers.
     public var tag: String?
+    /// Independent Anki tags attached to this lecture (0, 1, or multiple).
+    public var linkedTags: [String]
 
-    public init(id: String, name: String, tag: String? = nil) {
+    public init(id: String, name: String, tag: String? = nil, linkedTags: [String] = []) {
         self.id = id
         self.name = name
-        self.tag = tag
+        var seen = Set<String>()
+        var combined: [String] = []
+        if let tag, !tag.isEmpty, seen.insert(tag).inserted { combined.append(tag) }
+        for t in linkedTags where !t.isEmpty && seen.insert(t).inserted { combined.append(t) }
+        self.tag = combined.first
+        self.linkedTags = combined
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        let rawTag = try c.decodeIfPresent(String.self, forKey: .tag)
+        let rawLinked = try c.decodeIfPresent([String].self, forKey: .linkedTags) ?? []
+        self.init(id: id, name: name, tag: rawTag, linkedTags: rawLinked)
+    }
+
+    public var allTags: [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        if let tag, !tag.isEmpty, seen.insert(tag).inserted { out.append(tag) }
+        for t in linkedTags where !t.isEmpty && seen.insert(t).inserted { out.append(t) }
+        return out
+    }
+
+    public var cardQuery: String? {
+        let tags = allTags
+        guard !tags.isEmpty else { return nil }
+        if tags.count == 1 { return "\"tag:\(tags[0])\"" }
+        return "(" + tags.map { "\"tag:\($0)\"" }.joined(separator: " OR ") + ")"
+    }
+
+    public mutating func setLinkedTags(_ tags: [String]) {
+        var seen = Set<String>()
+        let cleaned = tags.filter { !$0.isEmpty && seen.insert($0).inserted }
+        self.linkedTags = cleaned
+        self.tag = cleaned.first
+    }
+}
+
+public struct PlanQBankModule: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var number: Int?
+    public var title: String
+    public var systemName: String?
+    public var questionCount: Int
+    /// Lectures (0, 1, or multiple) associated with this QBank module.
+    public var linkedChapterIDs: [String]
+
+    public init(
+        id: String = "qbank::\(UUID().uuidString)",
+        number: Int? = nil,
+        title: String,
+        systemName: String? = nil,
+        questionCount: Int = 0,
+        linkedChapterIDs: [String] = []
+    ) {
+        self.id = id
+        self.number = number
+        self.title = title
+        self.systemName = systemName
+        self.questionCount = max(0, questionCount)
+        self.linkedChapterIDs = linkedChapterIDs
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        number = try c.decodeIfPresent(Int.self, forKey: .number)
+        title = try c.decode(String.self, forKey: .title)
+        systemName = try c.decodeIfPresent(String.self, forKey: .systemName)
+        questionCount = max(0, try c.decodeIfPresent(Int.self, forKey: .questionCount) ?? 0)
+        linkedChapterIDs = try c.decodeIfPresent([String].self, forKey: .linkedChapterIDs) ?? []
     }
 }
 
@@ -232,19 +306,42 @@ public struct PlanSubject: Codable, Sendable, Hashable, Identifiable {
     public var name: String
     public var source: Source
     public var systems: [PlanSystem]
+    /// Independent QBank module list imported from screen recordings or added manually.
+    public var qbankModules: [PlanQBankModule]
+    /// When true, Anki tag refreshes will not inject or overwrite lecture chapters.
+    public var customEdited: Bool
 
-    public init(id: String, name: String, source: Source, systems: [PlanSystem]) {
+    public init(
+        id: String,
+        name: String,
+        source: Source,
+        systems: [PlanSystem],
+        qbankModules: [PlanQBankModule] = [],
+        customEdited: Bool = false
+    ) {
         self.id = id
         self.name = name
         self.source = source
         self.systems = systems
+        self.qbankModules = qbankModules
+        self.customEdited = customEdited
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        source = try c.decode(Source.self, forKey: .source)
+        systems = try c.decode([PlanSystem].self, forKey: .systems)
+        qbankModules = try c.decodeIfPresent([PlanQBankModule].self, forKey: .qbankModules) ?? []
+        customEdited = try c.decodeIfPresent(Bool.self, forKey: .customEdited) ?? false
     }
 
     public var chapters: [PlanChapter] { systems.flatMap(\.chapters) }
 
-    /// Anki search for every card in this subject, when it is tag-backed.
+    /// Anki search for every card in this subject, derived from linked chapter tags.
     public var cardQuery: String? {
-        let tags = chapters.compactMap(\.tag)
+        let tags = chapters.flatMap(\.allTags)
         guard let first = tags.first else { return nil }
         let parts = first.components(separatedBy: "::")
         guard parts.count >= 2 else { return nil }
@@ -404,11 +501,44 @@ public struct ChapterProgress: Codable, Sendable, Equatable {
     }
 }
 
+public struct QBankModuleProgress: Codable, Sendable, Equatable {
+    public var completedAt: Date?
+    public var result: QBankResult?
+    public var updatedAt: Date
+
+    public init(completedAt: Date? = nil, result: QBankResult? = nil, updatedAt: Date = Date()) {
+        self.completedAt = completedAt
+        self.result = result
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        completedAt = try c.decodeIfPresent(Date.self, forKey: .completedAt)
+        result = try c.decodeIfPresent(QBankResult.self, forKey: .result)
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .distantPast
+    }
+
+    public var isDone: Bool { completedAt != nil }
+    public var isEmpty: Bool { completedAt == nil && result == nil }
+}
+
 public struct PlanProgress: Codable, Sendable, Equatable {
     public var chapters: [String: ChapterProgress]
+    public var qbankModules: [String: QBankModuleProgress]
 
-    public init(chapters: [String: ChapterProgress] = [:]) {
+    public init(
+        chapters: [String: ChapterProgress] = [:],
+        qbankModules: [String: QBankModuleProgress] = [:]
+    ) {
         self.chapters = chapters
+        self.qbankModules = qbankModules
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        chapters = try c.decodeIfPresent([String: ChapterProgress].self, forKey: .chapters) ?? [:]
+        qbankModules = try c.decodeIfPresent([String: QBankModuleProgress].self, forKey: .qbankModules) ?? [:]
     }
 
     public subscript(chapterID: String) -> ChapterProgress {
@@ -416,12 +546,21 @@ public struct PlanProgress: Codable, Sendable, Equatable {
         set { chapters[chapterID] = newValue.isEmpty ? nil : newValue }
     }
 
-    /// Merges another device's progress: per chapter, the newer edit wins.
+    public subscript(qbankModule moduleID: String) -> QBankModuleProgress {
+        get { qbankModules[moduleID] ?? QBankModuleProgress(updatedAt: .distantPast) }
+        set { qbankModules[moduleID] = newValue.isEmpty ? nil : newValue }
+    }
+
+    /// Merges another device's progress: per chapter and QBank module, the newer edit wins.
     public func merged(with other: PlanProgress) -> PlanProgress {
         var result = self
         for (id, theirs) in other.chapters {
             if let mine = result.chapters[id], mine.updatedAt >= theirs.updatedAt { continue }
             result.chapters[id] = theirs
+        }
+        for (id, theirs) in other.qbankModules {
+            if let mine = result.qbankModules[id], mine.updatedAt >= theirs.updatedAt { continue }
+            result.qbankModules[id] = theirs
         }
         return result
     }

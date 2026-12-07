@@ -9,6 +9,7 @@ public import SwiftUI
 
 public extension EnvironmentValues {
     @Entry var palette: Palette = .vividLight
+    @Entry var cardFraming: CardFraming = .hairline
 }
 
 public extension View {
@@ -27,6 +28,7 @@ private struct ThemedRootModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.palette, manager.palette(for: systemScheme))
+            .environment(\.cardFraming, manager.cardFraming)
             .preferredColorScheme(preferredScheme)
     }
 

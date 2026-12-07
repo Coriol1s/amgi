@@ -30,6 +30,7 @@ package struct PlanView: View {
     @Dependency(\.collectionStore) private var store
     @Environment(\.palette) private var palette
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.cardFraming) private var cardFraming
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var model = PlanModel.shared
     @State private var sheet: PlanSheet?
@@ -994,10 +995,15 @@ package struct PlanView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                     .frame(height: 84)
-                    .overlay(
+                    .overlay {
+                        let strokeColor: Color = if cardFraming == .hairline {
+                            colorScheme == .dark ? palette.border : palette.separator
+                        } else {
+                            .clear
+                        }
                         RoundedRectangle(cornerRadius: AmgiRadius.hero, style: .continuous)
-                            .strokeBorder(colorScheme == .dark ? Color.clear : palette.separator)
-                    )
+                            .strokeBorder(strokeColor)
+                    }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(subject.name), \(tally.fraction.percentText) done")

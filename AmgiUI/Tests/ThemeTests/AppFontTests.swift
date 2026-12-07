@@ -12,15 +12,16 @@ import SwiftUI
 @Suite("AppFont")
 struct AppFontTests {
     @Test func rawValues() {
-        #expect(AppFont.system.rawValue == "system")
+        #expect(AppFont.editorial.rawValue == "editorial")
         #expect(AppFont.serif.rawValue == "serif")
+        #expect(AppFont.system.rawValue == "system")
     }
 
     @Test func allCases() {
-        #expect(AppFont.allCases == [.system, .serif])
+        #expect(AppFont.allCases == [.editorial, .serif, .system])
     }
 
     @Test func environmentDefault() {
-        #expect(EnvironmentValues().appFont == .system)
+        #expect(EnvironmentValues().appFont == .editorial)
     }
 }

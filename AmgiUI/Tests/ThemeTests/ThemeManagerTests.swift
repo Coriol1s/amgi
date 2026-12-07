@@ -33,18 +33,21 @@ final class ThemeManagerTests {
 
     @Test func defaultValuesOnEmptyStore() {
         let manager = ThemeManager(defaults: defaults)
-        #expect(manager.themeID == .minimal)
+        #expect(manager.themeID == .midnightStudy)
         #expect(manager.appearance == .system)
+        #expect(manager.cardFraming == .hairline)
     }
 
     @Test func settingThemeIDPersists() {
         let m1 = ThemeManager(defaults: defaults)
         m1.themeID = .sepia
         m1.appearance = .dark
+        m1.cardFraming = .borderless
 
         let m2 = ThemeManager(defaults: defaults)
         #expect(m2.themeID == .sepia)
         #expect(m2.appearance == .dark)
+        #expect(m2.cardFraming == .borderless)
     }
 
     @Test func paletteResolvesThroughRegistry() {
@@ -61,7 +64,7 @@ final class ThemeManagerTests {
         manager.appearance = .light
         // Even with systemScheme=.dark, .light appearance should pick the light palette
         let palette = manager.palette(for: .dark)
-        let expected = ThemeRegistry.shared.palette(id: .minimal, scheme: .light)
+        let expected = ThemeRegistry.shared.palette(id: .midnightStudy, scheme: .light)
         #expect(palette.background == expected.background)
     }
 

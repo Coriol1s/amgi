@@ -12,13 +12,14 @@ public import Theme
 
 public struct AmgiPrimaryButtonStyle: ButtonStyle {
     @Environment(\.palette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
 
     public init() {}
 
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .amgiFont(.body)
-            .foregroundStyle(.white)
+            .foregroundStyle(colorScheme == .dark ? palette.background : palette.surfaceElevated)
             .padding(.vertical, AmgiSpacing.sm)
             .padding(.horizontal, 20)
             .background(palette.accent, in: Capsule())

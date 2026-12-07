@@ -19,6 +19,9 @@ import ReviewFeature
 import Sharing
 import SyncFeature
 import SettingsFeature
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// The app's whole view composition. The host target supplies only `@main`.
 ///
@@ -32,7 +35,7 @@ public struct RootView: View {
     @Shared(.onboardingCompleted) private var onboardingCompleted
     @Environment(\.scenePhase) private var scenePhase
     @Shared(.appStorage(AppearancePreferences.Keys.appFont))
-    private var appFontRaw: String = AppFont.system.rawValue
+    private var appFontRaw: String = AppFont.editorial.rawValue
 
     @Dependency(\.collectionStore) private var store
     @Bindable private var accountStore = AccountStore.shared
@@ -124,7 +127,31 @@ public struct RootView: View {
                 pendingReviewDeckId = DeckID(deckId)
             }
             .themedRoot()
-            .environment(\.appFont, AppFont(rawValue: appFontRaw) ?? .system)
+            .environment(\.appFont, AppFont(rawValue: appFontRaw) ?? .editorial)
+            .onAppear { applyNavigationBarFont(AppFont(rawValue: appFontRaw) ?? .editorial) }
+            .onChange(of: appFontRaw) { _, raw in
+                applyNavigationBarFont(AppFont(rawValue: raw) ?? .editorial)
+            }
+    }
+
+    private func applyNavigationBarFont(_ font: AppFont) {
+        #if canImport(UIKit)
+        let usesSerif = (font == .editorial || font == .serif)
+        let appearance = UINavigationBar.appearance()
+        if usesSerif {
+            let largeBase = UIFont.preferredFont(forTextStyle: .largeTitle)
+            let inlineBase = UIFont.preferredFont(forTextStyle: .headline)
+            let largeDesc = largeBase.fontDescriptor.withDesign(.serif)?.withSymbolicTraits(.traitBold)
+                ?? largeBase.fontDescriptor
+            let inlineDesc = inlineBase.fontDescriptor.withDesign(.serif)?.withSymbolicTraits(.traitBold)
+                ?? inlineBase.fontDescriptor
+            appearance.largeTitleTextAttributes = [.font: UIFont(descriptor: largeDesc, size: largeBase.pointSize)]
+            appearance.titleTextAttributes = [.font: UIFont(descriptor: inlineDesc, size: inlineBase.pointSize)]
+        } else {
+            appearance.largeTitleTextAttributes = [:]
+            appearance.titleTextAttributes = [:]
+        }
+        #endif
     }
 
     @ViewBuilder

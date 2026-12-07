@@ -27,13 +27,34 @@ public final class ThemeRegistry: Sendable {
             byID[data.id] = data
         }
         self.themesByID = byID
-        // The fallback is whichever-one-of-minimal-or-first exists; minimal is
-        // always bundled, so this is safe for the shipped app.
-        self.fallback = byID["minimal"] ?? loaded.first ?? Self.emergencyFallback()
+        // The fallback is midnight_study, minimal, or the first bundled theme.
+        self.fallback = byID["midnight_study"] ?? byID["minimal"] ?? loaded.first ?? Self.emergencyFallback()
     }
 
+    private static let displayOrder: [String] = [
+        "midnight_study",
+        "abyssal_ink",
+        "nocturne_velvet",
+        "candlelit_study",
+        "nocturnal_cloister",
+        "oxblood_folio",
+        "minimal",
+        "muted",
+        "sepia",
+        "vivid",
+    ]
+
     public func allThemes() -> [PaletteData] {
-        themesByID.values.sorted { $0.id < $1.id }
+        themesByID.values.sorted { a, b in
+            let ia = Self.displayOrder.firstIndex(of: a.id)
+            let ib = Self.displayOrder.firstIndex(of: b.id)
+            switch (ia, ib) {
+            case let (x?, y?): return x < y
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return a.id < b.id
+            }
+        }
     }
 
     public func palette(id: ThemeID, scheme: ColorScheme) -> Palette {

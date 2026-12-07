@@ -1,0 +1,62 @@
+{
+  "id": "nocturne_velvet",
+  "displayName": "Nocturne Velvet",
+  "elevation": "ring",
+  "deckGlyph": "monogram",
+  "light": {
+    "background": "#F4F3F9",
+    "surface": "#FAF9FD",
+    "surfaceElevated": "#FFFFFF",
+    "border": "#18192A1F",
+    "textPrimary": "#18192A",
+    "textSecondary": "#3F415B",
+    "textTertiary": "#585A77",
+    "accent": "#3E4A9E",
+    "link": "#354091",
+    "positive": "#226B50",
+    "warning": "#815516",
+    "danger": "#A53C46",
+    "info": "#256388",
+    "customStudyBadge": "#7B5014",
+    "accentSoft": "#3E4A9E22",
+    "separator": "#18192A17",
+    "cardStateNew": "#3E4A9E",
+    "cardStateLearning": "#815516",
+    "cardStateReview": "#226B50",
+    "cardStateMature": "#68489A",
+    "cardStateSuspended": "#595B75",
+    "cardStateRelearn": "#A53C46",
+    "shadows": {
+      "sm": { "radius": 0, "dx": 0, "dy": 0, "opacity": 0 },
+      "md": { "radius": 0, "dx": 0, "dy": 0, "opacity": 0 }
+    }
+  },
+  "dark": {
+    "background": "#06070C",
+    "surface": "#0E1120",
+    "surfaceElevated": "#161B31",
+    "border": "#8E9FE02E",
+    "textPrimary": "#EFECE6",
+    "textSecondary": "#B9BCCB",
+    "textTertiary": "#9094A8",
+    "accent": "#8E9FE0",
+    "link": "#A2B1EC",
+    "positive": "#78B39A",
+    "warning": "#D6B07A",
+    "danger": "#D6878B",
+    "info": "#78B0D6",
+    "customStudyBadge": "#D6B07A",
+    "accentSoft": "#8E9FE029",
+    "separator": "#EFECE617",
+    "cardStateNew": "#8E9FE0",
+    "cardStateLearning": "#D6B07A",
+    "cardStateReview": "#78B39A",
+    "cardStateMature": "#B49CE0",
+    "cardStateSuspended": "#9195A8",
+    "cardStateRelearn": "#D6878B",
+    "shadows": {
+      "sm": { "radius": 0, "dx": 0, "dy": 0, "opacity": 0 },
+      "md": { "radius": 0, "dx": 0, "dy": 0, "opacity": 0 }
+    }
+  }
+}

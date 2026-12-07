@@ -433,7 +433,7 @@ private struct FocusFullscreenView: View {
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled else { return }
             if !isPausedNow {
-                withAnimation(AmgiMotion.gentle) { chromeVisible = false }
+                withAnimation(AmgiMotion.standard) { chromeVisible = false }
             }
         }
         .onChange(of: focus.active == nil && focus.activeBreak == nil) { _, ended in

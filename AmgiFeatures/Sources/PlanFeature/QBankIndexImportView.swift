@@ -208,14 +208,18 @@ struct QBankIndexImportView: View {
             set: { linkingDraftID = $0?.id }
         )) { ref in
             if let subject = selectedSubject,
-               let idx = drafts.firstIndex(where: { $0.id == ref.id }) {
+               let draft = drafts.first(where: { $0.id == ref.id }) {
                 NavigationStack {
                     LectureLinkPickerView(
-                        moduleTitle: drafts[idx].title,
+                        moduleTitle: draft.title,
                         subject: subject,
                         selection: Binding(
-                            get: { drafts[idx].linkedChapterIDs },
-                            set: { drafts[idx].linkedChapterIDs = $0 }
+                            get: { drafts.first(where: { $0.id == ref.id })?.linkedChapterIDs ?? [] },
+                            set: { newLinks in
+                                if let i = drafts.firstIndex(where: { $0.id == ref.id }) {
+                                    drafts[i].linkedChapterIDs = newLinks
+                                }
+                            }
                         )
                     )
                 }

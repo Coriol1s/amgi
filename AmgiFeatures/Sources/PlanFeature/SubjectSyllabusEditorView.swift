@@ -10,6 +10,7 @@
 
 import AppCore
 import AppShared
+import Foundation
 import SwiftUI
 import Theme
 import UI

@@ -9,6 +9,7 @@
 
 import AppCore
 import AppShared
+import Foundation
 import SwiftUI
 import Theme
 import UI
@@ -147,16 +148,19 @@ struct SubjectView: View {
             set: { linkingQBankModuleID = $0?.id }
         )) { ref in
             if let subject,
-               let modIdx = subject.qbankModules.firstIndex(where: { $0.id == ref.id }) {
+               let mod = subject.qbankModules.first(where: { $0.id == ref.id }) {
                 NavigationStack {
                     LectureLinkPickerView(
-                        moduleTitle: subject.qbankModules[modIdx].title,
+                        moduleTitle: mod.title,
                         subject: subject,
                         selection: Binding(
-                            get: { subject.qbankModules[modIdx].linkedChapterIDs },
+                            get: {
+                                self.subject?.qbankModules.first(where: { $0.id == ref.id })?.linkedChapterIDs ?? []
+                            },
                             set: { newLinks in
-                                var copy = subject
-                                copy.qbankModules[modIdx].linkedChapterIDs = newLinks
+                                guard var copy = self.subject,
+                                      let i = copy.qbankModules.firstIndex(where: { $0.id == ref.id }) else { return }
+                                copy.qbankModules[i].linkedChapterIDs = newLinks
                                 Task { await model.updateSubject(copy) }
                             }
                         )
@@ -188,6 +192,11 @@ struct SubjectView: View {
 
     private struct ChapterRef: Identifiable { let id: String }
     private struct ModuleRef: Identifiable { let id: String }
+    private struct QBankModuleGroup: Identifiable {
+        let system: String
+        let modules: [PlanQBankModule]
+        var id: String { system }
+    }
 
     private func binding(for id: String) -> Binding<Bool> {
         Binding(
@@ -353,7 +362,7 @@ struct SubjectView: View {
             }
         } else {
             let grouped = groupedQBankModules(subject.qbankModules)
-            ForEach(grouped, id: \.system) { group in
+            ForEach(grouped) { group in
                 Section {
                     ForEach(group.modules) { mod in
                         qbankRow(mod, in: subject)
@@ -378,7 +387,7 @@ struct SubjectView: View {
         }
     }
 
-    private func groupedQBankModules(_ modules: [PlanQBankModule]) -> [(system: String, modules: [PlanQBankModule])] {
+    private func groupedQBankModules(_ modules: [PlanQBankModule]) -> [QBankModuleGroup] {
         var order: [String] = []
         var bySys: [String: [PlanQBankModule]] = [:]
         for mod in modules {
@@ -390,7 +399,7 @@ struct SubjectView: View {
             }
             bySys[key]?.append(mod)
         }
-        return order.map { ($0, bySys[$0] ?? []) }
+        return order.map { QBankModuleGroup(system: $0, modules: bySys[$0] ?? []) }
     }
 
     private func qbankRow(_ mod: PlanQBankModule, in subject: PlanSubject) -> some View {

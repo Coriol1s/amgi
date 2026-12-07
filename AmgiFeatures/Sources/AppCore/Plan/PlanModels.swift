@@ -216,8 +216,8 @@ public struct PlanChapter: Codable, Sendable, Hashable, Identifiable {
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        name = try c.decode(String.self, forKey: .name)
+        let id = try c.decode(String.self, forKey: .id)
+        let name = try c.decode(String.self, forKey: .name)
         let rawTag = try c.decodeIfPresent(String.self, forKey: .tag)
         let rawLinked = try c.decodeIfPresent([String].self, forKey: .linkedTags) ?? []
         self.init(id: id, name: name, tag: rawTag, linkedTags: rawLinked)

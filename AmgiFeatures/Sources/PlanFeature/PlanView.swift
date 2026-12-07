@@ -996,11 +996,9 @@ package struct PlanView: View {
                     }
                     .frame(height: 84)
                     .overlay {
-                        let strokeColor: Color = if cardFraming == .hairline {
-                            colorScheme == .dark ? palette.border : palette.separator
-                        } else {
-                            .clear
-                        }
+                        let strokeColor: Color = cardFraming == .hairline
+                            ? (colorScheme == .dark ? palette.border : palette.separator)
+                            : .clear
                         RoundedRectangle(cornerRadius: AmgiRadius.hero, style: .continuous)
                             .strokeBorder(strokeColor)
                     }

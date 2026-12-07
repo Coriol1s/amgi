@@ -86,7 +86,7 @@ public enum SyllabusBuilder {
         }
     }
 
-    static func normalise(_ s: String) -> String {
+    public static func normalise(_ s: String) -> String {
         s.lowercased().filter { $0.isLetter || $0.isNumber }
     }
 

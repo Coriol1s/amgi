@@ -99,9 +99,9 @@ public enum PlanTaskRepository {
 public enum PlanNotifications {
     private static let prefix = "vitals.plan."
     private static let scheduledKey = "vitals.plan.scheduledNotificationIDs"
-    public static let planPromptCategory = "vitals.plan.prompt"
-    public static let planPromptTargetKey = "vitalsPlanTarget"
-    public static let didOpenPlanPrompt = Notification.Name("vitals.plan.didOpenPlanPrompt")
+    nonisolated public static let planPromptCategory = "vitals.plan.prompt"
+    nonisolated public static let planPromptTargetKey = "vitalsPlanTarget"
+    nonisolated public static let didOpenPlanPrompt = Notification.Name("vitals.plan.didOpenPlanPrompt")
 
     public static func requestAuthorization() async -> Bool {
         (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false

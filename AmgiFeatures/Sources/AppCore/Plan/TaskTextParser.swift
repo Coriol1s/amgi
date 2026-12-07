@@ -36,6 +36,7 @@ public struct TaskTextParse: Equatable, Sendable {
     /// The words nothing else claimed, in the user's spelling.
     public var leftover: String = ""
     public var highlights: [Highlight] = []
+    public var wantsNextFreeSlot: Bool = false
 
     public init() {}
 
@@ -56,6 +57,7 @@ public enum TaskTextParser {
     ) -> TaskTextParse {
         var p = Parsing(text: text, now: now, calendar: calendar)
         p.times()
+        p.freeSlot()
         p.durations()
         p.dates()
         p.kinds()
@@ -250,6 +252,50 @@ private struct Parsing {
             claim(i...(i + start.count - 1), .time)
             claimConnector(before: i, ["at", "from", "@", "by"], .time)
             i += start.count - 1
+        }
+    }
+
+    mutating func freeSlot() {
+        let threeWordPhrases: [[String]] = [
+            ["next", "free", "time"],
+            ["next", "free", "slot"],
+            ["next", "available", "slot"],
+            ["next", "available", "time"],
+            ["next", "open", "slot"],
+            ["next", "open", "time"],
+            ["in", "free", "time"],
+            ["in", "free", "slot"],
+            ["at", "free", "time"],
+            ["at", "free", "slot"],
+        ]
+        for phrase in threeWordPhrases {
+            for i in tokens.indices where free(i) && free(i + 1) && free(i + 2) {
+                if word(i) == phrase[0], word(i + 1) == phrase[1], word(i + 2) == phrase[2] {
+                    out.wantsNextFreeSlot = true
+                    claim(i...(i + 2), .time)
+                    claimConnector(before: i, ["at", "in", "during", "for", "on"], .time)
+                    return
+                }
+            }
+        }
+        let twoWordPhrases: [[String]] = [
+            ["free", "time"],
+            ["free", "slot"],
+            ["available", "slot"],
+            ["available", "time"],
+            ["open", "slot"],
+            ["whenever", "free"],
+            ["when", "free"],
+        ]
+        for phrase in twoWordPhrases {
+            for i in tokens.indices where free(i) && free(i + 1) {
+                if word(i) == phrase[0], word(i + 1) == phrase[1] {
+                    out.wantsNextFreeSlot = true
+                    claim(i...(i + 1), .time)
+                    claimConnector(before: i, ["at", "in", "during", "for", "on"], .time)
+                    return
+                }
+            }
         }
     }
 

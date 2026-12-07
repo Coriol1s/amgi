@@ -99,6 +99,9 @@ public enum PlanTaskRepository {
 public enum PlanNotifications {
     private static let prefix = "vitals.plan."
     private static let scheduledKey = "vitals.plan.scheduledNotificationIDs"
+    public static let planPromptCategory = "vitals.plan.prompt"
+    public static let planPromptTargetKey = "vitalsPlanTarget"
+    public static let didOpenPlanPrompt = Notification.Name("vitals.plan.didOpenPlanPrompt")
 
     public static func requestAuthorization() async -> Bool {
         (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
@@ -142,6 +145,22 @@ public enum PlanNotifications {
                 }
                 content.sound = .default
                 requests.append(request(id: "\(prefix)morning.\(offset)", content: content, at: fire, calendar: calendar))
+            }
+        }
+
+        // Optional planning prompt ("Plan Today" or "Plan Tomorrow") for the next 7 days.
+        if reminders.planPromptEnabled {
+            for offset in 0..<7 {
+                guard let day = calendar.date(byAdding: .day, value: offset, to: today),
+                      let fire = calendar.date(byAdding: .minute, value: reminders.planPromptMinutes, to: day),
+                      fire > now else { continue }
+                let content = UNMutableNotificationContent()
+                content.title = reminders.planPromptTarget == .tomorrow ? "Time to plan tomorrow" : "Time to plan today"
+                content.body = "Take 10 seconds to slot your chapters, revisions, and flashcards."
+                content.categoryIdentifier = planPromptCategory
+                content.userInfo = [planPromptTargetKey: reminders.planPromptTarget.rawValue]
+                content.sound = .default
+                requests.append(request(id: "\(prefix)prompt.\(offset)", content: content, at: fire, calendar: calendar))
             }
         }
 

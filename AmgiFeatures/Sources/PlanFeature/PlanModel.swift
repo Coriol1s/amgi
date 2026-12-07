@@ -63,6 +63,8 @@ package final class PlanModel {
     var toast: String?
     /// Total focused seconds logged today across completed, non-deleted tasks.
     var todayStudySeconds: TimeInterval = 0
+    /// Deep-linked target when tapping the Planning Reminder notification.
+    package var pendingPlanDayTarget: PlanReminderTargetDay?
 
     @ObservationIgnored @Dependency(\.collectionStore) private var store
     @ObservationIgnored private var mutationGeneration = 0
@@ -89,6 +91,35 @@ package final class PlanModel {
         PlanMath.streak(activeDays: PlanMath.activeDays(state.progress).union(PlanRepository.reviewActiveDays()))
     }
     var needsSetup: Bool { loaded && state.settings.examDate == nil }
+
+    var videoWorkload: VideoWorkload {
+        PlanMath.remainingVideoWorkload(in: state)
+    }
+
+    func videoWorkload(for chapters: [PlanChapter]) -> VideoWorkload {
+        PlanMath.remainingVideoWorkload(in: state, chapters: chapters)
+    }
+
+    var dueRevisions: [SpacedRevisionItem] {
+        PlanMath.dueSpacedRevisions(in: state)
+    }
+
+    var currentProjection: TimeframeProjection? {
+        guard !state.syllabus.allChapters.isEmpty else { return nil }
+        let targetDate = state.settings.effectiveTargetDate
+            ?? Calendar.current.date(byAdding: .month, value: 3, to: Date())
+            ?? Date()
+        return PlanMath.timeframeProjection(
+            state: state,
+            targetDate: targetDate,
+            studyDaysPerWeek: state.settings.studyDaysPerWeek,
+            includeQBank: state.settings.calculatorIncludeQBank,
+            includeFlashcards: state.settings.calculatorIncludeFlashcards,
+            qbankMinutesPerChapter: state.settings.calculatorQBankMinutesPerChapter,
+            flashcardsMinutesPerDay: state.settings.calculatorFlashcardsMinutesPerDay,
+            studiedTodaySeconds: todayStudySeconds
+        )
+    }
 
     func progress(_ chapterID: String) -> ChapterProgress { state.progress[chapterID] }
 
@@ -537,9 +568,13 @@ extension PlanModel {
         return nil
     }
 
-    func color(for tag: SubjectTag?) -> Color? {
-        guard let tag, let ui = UIColor(amgiHex: tag.colorHex) else { return nil }
+    func color(hex: String?) -> Color? {
+        guard let hex, let ui = UIColor(amgiHex: hex) else { return nil }
         return Color(uiColor: ui)
+    }
+
+    func color(for tag: SubjectTag?) -> Color? {
+        color(hex: tag?.colorHex)
     }
 
     func color(for task: PlanTask) -> Color? { color(for: tag(for: task)) }
@@ -815,6 +850,206 @@ extension PlanModel {
         }
         afterChange()
     }
+
+    // MARK: - Spaced revisions, Rebalance, Plan Day & Evening Wrap-Up
+
+    func markRevised(chapterID: String) async {
+        mutationGeneration += 1
+        let now = Date()
+        var p = state.progress[chapterID]
+        p.markRevised(at: now)
+        state.progress[chapterID] = p
+        do {
+            state.progress = try await PlanRepository.markRevised(chapterID: chapterID, at: now)
+            toast = "Marked revised"
+        } catch {
+            Log.plan.error("Marking chapter revised failed: \(error)")
+            errorMessage = "Couldn't save revision."
+        }
+        afterChange()
+    }
+
+    @discardableResult
+    func rebalanceRestOfDay() async -> (movedToday: Int, rolledTomorrow: Int) {
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: Date())
+        let slots = PlanSchedule.rebalanceToday(
+            in: tasks,
+            progress: state.progress,
+            studyStartMinutes: state.settings.studyStartMinutes,
+            studyEndMinutes: state.settings.studyEndMinutes
+        )
+        guard !slots.isEmpty else {
+            toast = "Nothing left to rebalance today"
+            return (0, 0)
+        }
+        mutationGeneration += 1
+        let now = Date()
+        for i in tasks.tasks.indices {
+            guard let slot = slots[tasks.tasks[i].id] else { continue }
+            tasks.tasks[i].day = slot.day
+            tasks.tasks[i].reminderMinutes = slot.startMinutes
+            if tasks.tasks[i].durationMinutes == nil {
+                tasks.tasks[i].durationMinutes = slot.durationMinutes
+            }
+            tasks.tasks[i].updatedAt = now
+        }
+        await saveTasksChange {
+            try await PlanTaskRepository.update { list in
+                for i in list.tasks.indices {
+                    guard let slot = slots[list.tasks[i].id] else { continue }
+                    list.tasks[i].day = slot.day
+                    list.tasks[i].reminderMinutes = slot.startMinutes
+                    if list.tasks[i].durationMinutes == nil {
+                        list.tasks[i].durationMinutes = slot.durationMinutes
+                    }
+                    list.tasks[i].updatedAt = now
+                }
+            }
+        }
+        let movedToday = slots.values.filter { cal.isDate($0.day, inSameDayAs: todayStart) }.count
+        let rolledTomorrow = slots.count - movedToday
+        if rolledTomorrow > 0 {
+            toast = "Rebalanced \(movedToday) today · \(rolledTomorrow) rolled to tomorrow"
+        } else {
+            toast = "Rebalanced \(movedToday) task\(movedToday == 1 ? "" : "s") from now"
+        }
+        return (movedToday, rolledTomorrow)
+    }
+
+    func moveTasksToTomorrowFreeTime(_ targets: [PlanTask]) async {
+        guard !targets.isEmpty else { return }
+        let cal = Calendar.current
+        let tomorrow = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: Date())) ?? Date()
+        let slots = PlanSchedule.rescheduleToDay(
+            targets,
+            day: tomorrow,
+            allTasks: tasks.tasks,
+            studyStartMinutes: state.settings.studyStartMinutes,
+            studyEndMinutes: state.settings.studyEndMinutes
+        )
+        guard !slots.isEmpty else { return }
+        mutationGeneration += 1
+        let now = Date()
+        for i in tasks.tasks.indices {
+            guard let slot = slots[tasks.tasks[i].id] else { continue }
+            tasks.tasks[i].day = slot.day
+            tasks.tasks[i].reminderMinutes = slot.startMinutes
+            if tasks.tasks[i].durationMinutes == nil {
+                tasks.tasks[i].durationMinutes = slot.durationMinutes
+            }
+            tasks.tasks[i].updatedAt = now
+        }
+        await saveTasksChange {
+            try await PlanTaskRepository.update { list in
+                for i in list.tasks.indices {
+                    guard let slot = slots[list.tasks[i].id] else { continue }
+                    list.tasks[i].day = slot.day
+                    list.tasks[i].reminderMinutes = slot.startMinutes
+                    if list.tasks[i].durationMinutes == nil {
+                        list.tasks[i].durationMinutes = slot.durationMinutes
+                    }
+                    list.tasks[i].updatedAt = now
+                }
+            }
+        }
+        toast = "Moved \(slots.count) task\(slots.count == 1 ? "" : "s") to tomorrow's free time"
+    }
+
+    func commitPlanDay(
+        targetDay: Date,
+        carryOvers: [PlanTask],
+        newItems: [PlanDayNewTaskInput]
+    ) async {
+        let cal = Calendar.current
+        let dayStart = cal.startOfDay(for: targetDay)
+        let now = Date()
+        let createdRaw: [PlanTask] = newItems.map { item in
+            PlanTask(
+                title: item.title,
+                day: dayStart,
+                reminderMinutes: nil,
+                durationMinutes: max(5, item.durationMinutes),
+                subjectTagID: item.subjectTagID,
+                chapterID: item.chapterID,
+                kind: item.kind,
+                createdAt: now
+            )
+        }
+        let targets = carryOvers + createdRaw
+        guard !targets.isEmpty else { return }
+
+        let slots = PlanSchedule.rescheduleToDay(
+            targets,
+            day: dayStart,
+            allTasks: tasks.tasks + createdRaw,
+            studyStartMinutes: state.settings.studyStartMinutes,
+            studyEndMinutes: state.settings.studyEndMinutes,
+            now: now,
+            calendar: cal
+        )
+
+        let createdSlotted: [PlanTask] = createdRaw.map { task in
+            var copy = task
+            if let slot = slots[task.id] {
+                copy.day = slot.day
+                copy.reminderMinutes = slot.startMinutes
+                copy.durationMinutes = slot.durationMinutes
+            }
+            return copy
+        }
+
+        mutationGeneration += 1
+        for i in tasks.tasks.indices {
+            guard let slot = slots[tasks.tasks[i].id] else { continue }
+            tasks.tasks[i].day = slot.day
+            tasks.tasks[i].reminderMinutes = slot.startMinutes
+            if tasks.tasks[i].durationMinutes == nil {
+                tasks.tasks[i].durationMinutes = slot.durationMinutes
+            }
+            tasks.tasks[i].updatedAt = now
+        }
+        tasks.tasks.append(contentsOf: createdSlotted)
+
+        _ = await PlanNotifications.requestAuthorization()
+        await saveTasksChange {
+            try await PlanTaskRepository.update { list in
+                for i in list.tasks.indices {
+                    guard let slot = slots[list.tasks[i].id] else { continue }
+                    list.tasks[i].day = slot.day
+                    list.tasks[i].reminderMinutes = slot.startMinutes
+                    if list.tasks[i].durationMinutes == nil {
+                        list.tasks[i].durationMinutes = slot.durationMinutes
+                    }
+                    list.tasks[i].updatedAt = now
+                }
+                list.tasks.append(contentsOf: createdSlotted)
+            }
+        }
+
+        let total = carryOvers.count + createdSlotted.count
+        let label = cal.isDateInToday(dayStart) ? "Today" : (cal.isDateInTomorrow(dayStart) ? "Tomorrow" : dayStart.formatted(.dateTime.weekday(.abbreviated)))
+        toast = "Planned \(total) task\(total == 1 ? "" : "s") for \(label)"
+    }
+
+    func todayStudyTotals() async -> FocusStudyTotals {
+        let sessions = await FocusRepository.sessions(on: Date())
+        return FocusStudyTotals.compute(
+            sessions: sessions,
+            tasks: tasks,
+            progress: state.progress,
+            syllabus: state.syllabus,
+            tags: subjectTags
+        )
+    }
+}
+
+struct PlanDayNewTaskInput: Sendable {
+    var title: String
+    var durationMinutes: Int
+    var subjectTagID: String?
+    var chapterID: String?
+    var kind: PlanItemKind?
 }
 
 struct PlanDayGroup: Identifiable {

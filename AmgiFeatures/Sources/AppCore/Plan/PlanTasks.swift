@@ -159,21 +159,64 @@ public struct PlanTaskList: Codable, Sendable, Equatable {
     }
 }
 
-/// Settings for the planner's notifications. Device-local: each device
-/// schedules its own.
+/// Whether the optional daily planning reminder invites planning Today or Tomorrow.
+public enum PlanReminderTargetDay: String, Codable, Sendable, CaseIterable, Identifiable {
+    case today
+    case tomorrow
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .today: "Plan Today"
+        case .tomorrow: "Plan Tomorrow"
+        }
+    }
+}
+
+/// Settings for the planner's notifications. Synced via `PlanRepository`
+/// into local AppGroup defaults so each device schedules cleanly.
 public struct PlanReminderSettings: Codable, Sendable, Equatable {
     public var morningEnabled: Bool
     public var morningMinutes: Int
     public var eveningEnabled: Bool
     public var eveningMinutes: Int
+    public var planPromptEnabled: Bool
+    public var planPromptMinutes: Int
+    public var planPromptTarget: PlanReminderTargetDay
     public var autoSync: Bool
 
-    public init(morningEnabled: Bool = true, morningMinutes: Int = 7 * 60, eveningEnabled: Bool = true, eveningMinutes: Int = 20 * 60 + 30, autoSync: Bool = true) {
+    public init(
+        morningEnabled: Bool = true,
+        morningMinutes: Int = 7 * 60,
+        eveningEnabled: Bool = true,
+        eveningMinutes: Int = 20 * 60 + 30,
+        planPromptEnabled: Bool = false,
+        planPromptMinutes: Int = 21 * 60,
+        planPromptTarget: PlanReminderTargetDay = .tomorrow,
+        autoSync: Bool = true
+    ) {
         self.morningEnabled = morningEnabled
         self.morningMinutes = morningMinutes
         self.eveningEnabled = eveningEnabled
         self.eveningMinutes = eveningMinutes
+        self.planPromptEnabled = planPromptEnabled
+        self.planPromptMinutes = planPromptMinutes
+        self.planPromptTarget = planPromptTarget
         self.autoSync = autoSync
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = PlanReminderSettings()
+        morningEnabled = try c.decodeIfPresent(Bool.self, forKey: .morningEnabled) ?? d.morningEnabled
+        morningMinutes = try c.decodeIfPresent(Int.self, forKey: .morningMinutes) ?? d.morningMinutes
+        eveningEnabled = try c.decodeIfPresent(Bool.self, forKey: .eveningEnabled) ?? d.eveningEnabled
+        eveningMinutes = try c.decodeIfPresent(Int.self, forKey: .eveningMinutes) ?? d.eveningMinutes
+        planPromptEnabled = try c.decodeIfPresent(Bool.self, forKey: .planPromptEnabled) ?? d.planPromptEnabled
+        planPromptMinutes = try c.decodeIfPresent(Int.self, forKey: .planPromptMinutes) ?? d.planPromptMinutes
+        planPromptTarget = try c.decodeIfPresent(PlanReminderTargetDay.self, forKey: .planPromptTarget) ?? d.planPromptTarget
+        autoSync = try c.decodeIfPresent(Bool.self, forKey: .autoSync) ?? d.autoSync
     }
 
     private static let key = "vitals.plan.reminders"
@@ -449,6 +492,69 @@ public enum PlanSchedule {
         }
 
         return assignments
+    }
+
+    /// Assigns `targets` into non-overlapping free slots starting on `day` (or rolling forward
+    /// if `day` is full). When `day` is today, slots never begin before `now`.
+    public static func rescheduleToDay(
+        _ targets: [PlanTask],
+        day: Date,
+        allTasks: [PlanTask],
+        studyStartMinutes: Int = 8 * 60,
+        studyEndMinutes: Int = 24 * 60,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [String: FreeSlot] {
+        let startOfTarget = calendar.startOfDay(for: day)
+        let startMin = max(0, min(23 * 60 + 45, studyStartMinutes))
+        let dayStartBoundary = startOfTarget.addingTimeInterval(TimeInterval(startMin * 60))
+        let effectiveNow = calendar.isDate(startOfTarget, inSameDayAs: now)
+            ? max(now, dayStartBoundary)
+            : dayStartBoundary
+        return rescheduleToFreeTime(
+            targets,
+            allTasks: allTasks,
+            studyStartMinutes: studyStartMinutes,
+            studyEndMinutes: studyEndMinutes,
+            now: effectiveNow,
+            calendar: calendar
+        )
+    }
+
+    /// Cascades all undone timed tasks scheduled for today into non-overlapping free slots
+    /// starting from `now` through `studyEndMinutes`, keeping completed tasks anchored
+    /// and rolling any overflow to tomorrow.
+    public static func rebalanceToday(
+        in list: PlanTaskList,
+        progress: PlanProgress,
+        studyStartMinutes: Int = 8 * 60,
+        studyEndMinutes: Int = 24 * 60,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [String: FreeSlot] {
+        let today = calendar.startOfDay(for: now)
+        let targets = list.tasks
+            .filter { task in
+                guard !task.isDone(in: progress),
+                      let day = task.day,
+                      calendar.isDate(day, inSameDayAs: today),
+                      task.startMinutes != nil
+                else { return false }
+                return true
+            }
+            .sorted {
+                ($0.startMinutes ?? 0, $0.priority, $0.createdAt)
+                    < ($1.startMinutes ?? 0, $1.priority, $1.createdAt)
+            }
+        guard !targets.isEmpty else { return [:] }
+        return rescheduleToFreeTime(
+            targets,
+            allTasks: list.tasks,
+            studyStartMinutes: studyStartMinutes,
+            studyEndMinutes: studyEndMinutes,
+            now: now,
+            calendar: calendar
+        )
     }
 
     /// Monday-based week containing `date`.

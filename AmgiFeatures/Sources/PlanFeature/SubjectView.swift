@@ -20,9 +20,37 @@ struct SubjectView: View {
     @State private var expanded: Set<String> = []
     @State private var qbankChapter: String?
     @State private var showImportDurations = false
+    @State private var filter: ChapterFilter = .all
+
+    private enum ChapterFilter: String, CaseIterable, Identifiable {
+        case all = "All"
+        case unwatched = "Unwatched"
+        case needsQBank = "Needs QBank"
+        case hasCards = "Has Cards"
+        case dueRevision = "Due Revision"
+
+        var id: String { rawValue }
+    }
+
+    private var dueRevisionIDs: Set<String> {
+        Set(model.dueRevisions.map(\.chapterID))
+    }
 
     private var subject: PlanSubject? {
         model.state.syllabus.subjects.first { $0.id == subjectID }
+    }
+
+    private func filteredChapters(in system: PlanSystem) -> [PlanChapter] {
+        system.chapters.filter { chapter in
+            let p = model.progress(chapter.id)
+            switch filter {
+            case .all: return true
+            case .unwatched: return p.video == nil
+            case .needsQBank: return p.qbank == nil
+            case .hasCards: return model.hasCards(chapter) ?? (chapter.tag != nil)
+            case .dueRevision: return dueRevisionIDs.contains(chapter.id)
+            }
+        }
     }
 
     var body: some View {
@@ -32,14 +60,44 @@ struct SubjectView: View {
                     Section {
                         summary(subject)
                     }
-                    ForEach(subject.systems) { system in
-                        Section {
-                            DisclosureGroup(isExpanded: binding(for: system.id)) {
-                                ForEach(system.chapters) { chapter in
-                                    chapterRow(chapter)
+                    Section {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: AmgiSpacing.xs) {
+                                ForEach(ChapterFilter.allCases) { item in
+                                    let active = filter == item
+                                    Button {
+                                        withAnimation(AmgiMotion.quick) {
+                                            filter = item
+                                            if item != .all {
+                                                expanded.formUnion(subject.systems.map(\.id))
+                                            }
+                                        }
+                                    } label: {
+                                        Text(item.rawValue)
+                                            .amgiFont(.captionBold)
+                                            .foregroundStyle(active ? palette.background : palette.textPrimary)
+                                            .padding(.horizontal, AmgiSpacing.md)
+                                            .padding(.vertical, 6)
+                                            .background(Capsule().fill(active ? palette.accent : palette.surfaceElevated))
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                            } label: {
-                                systemLabel(system)
+                            }
+                        }
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
+                    }
+                    ForEach(subject.systems) { system in
+                        let rows = filteredChapters(in: system)
+                        if !rows.isEmpty {
+                            Section {
+                                DisclosureGroup(isExpanded: binding(for: system.id)) {
+                                    ForEach(rows) { chapter in
+                                        chapterRow(chapter)
+                                    }
+                                } label: {
+                                    systemLabel(system)
+                                }
                             }
                         }
                     }
@@ -100,13 +158,19 @@ struct SubjectView: View {
     private func summary(_ subject: PlanSubject) -> some View {
         let tally = PlanMath.tally(subject.chapters, progress: model.state.progress)
         let cards = model.subjectCards[subject.id]
-        return VStack(spacing: AmgiSpacing.md) {
+        let workload = model.videoWorkload(for: subject.chapters)
+        return VStack(alignment: .leading, spacing: AmgiSpacing.md) {
             HStack(alignment: .top, spacing: AmgiSpacing.md) {
                 stat("Videos", "\(tally.videos)", "/\(tally.chapters)", Double(tally.videos) / Double(max(1, tally.chapters)), palette.accent)
                 stat("QBanks", "\(tally.qbanks)", "/\(tally.chapters)", Double(tally.qbanks) / Double(max(1, tally.chapters)), palette.warning)
                 if let cards, cards.total > 0 {
                     stat("Cards seen", "\(cards.seen)", "/\(cards.total)", cards.fraction, palette.cardStateMature)
                 }
+            }
+            if workload.remainingChapters > 0 {
+                Text("Remaining video study: \(hoursLabel(workload.totalAdjustedMinutes)) (\(workload.knownCount) exact · \(workload.estimatedCount) est.)")
+                    .amgiFont(.micro, .monospacedDigits)
+                    .foregroundStyle(palette.textSecondary)
             }
         }
         .padding(.vertical, AmgiSpacing.xs)
@@ -134,6 +198,7 @@ struct SubjectView: View {
 
     private func systemLabel(_ system: PlanSystem) -> some View {
         let tally = PlanMath.tally(system.chapters, progress: model.state.progress)
+        let sysWorkload = model.videoWorkload(for: system.chapters)
         let complete = tally.chapters > 0 && tally.complete == tally.chapters
         return VStack(alignment: .leading, spacing: AmgiSpacing.xs) {
             HStack {
@@ -146,7 +211,7 @@ struct SubjectView: View {
                         .amgiFont(.micro)
                         .foregroundStyle(palette.positive)
                 } else {
-                    Text("\(tally.complete)/\(tally.chapters)")
+                    Text("\(tally.complete)/\(tally.chapters)" + (sysWorkload.totalAdjustedMinutes > 0 ? " · \(hoursLabel(sysWorkload.totalAdjustedMinutes))" : ""))
                         .amgiFont(.caption, .monospacedDigits)
                         .foregroundStyle(palette.textSecondary)
                 }
@@ -154,6 +219,14 @@ struct SubjectView: View {
             PlanBar(value: tally.fraction, color: complete ? palette.positive : palette.accent, height: 5)
         }
         .padding(.vertical, AmgiSpacing.xs)
+    }
+
+    private func hoursLabel(_ minutes: Int) -> String {
+        let h = minutes / 60
+        let m = minutes % 60
+        if h == 0 { return "\(m)m" }
+        if m == 0 { return "\(h)h" }
+        return "\(h)h \(m)m"
     }
 
     private func chapterRow(_ chapter: PlanChapter) -> some View {

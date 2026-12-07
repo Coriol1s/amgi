@@ -443,6 +443,15 @@ package final class FocusModel {
         if active.isStopped(at: Date()) { await resume() } else { await pause() }
     }
 
+    package func extendActive(minutes: Int) async {
+        guard var current = active else { return }
+        let added = TimeInterval(max(1, minutes) * 60)
+        current.plannedSeconds += added
+        chimedIDs.remove(current.id)
+        await save(current, sync: true)
+        toast = "Extended by \(max(1, minutes))m"
+    }
+
     /// Finish & Log: logs the session, then asks the follow-up question for
     /// the kind of task (mark watched, QBank score, mark done).
     package func finish() async {

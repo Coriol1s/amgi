@@ -129,9 +129,9 @@ private extension HeatmapChartOptimized {
                     #endif
 
                     if currentStreak > 0 {
-                        Label("\(currentStreak)-day streak", systemImage: "flame.fill")
+                        Text("\(currentStreak)-day streak")
                             .amgiFont(.micro)
-                            .foregroundStyle(palette.warning)
+                            .foregroundStyle(palette.textSecondary)
                     }
                 }
             }

@@ -89,6 +89,9 @@ public struct RootView: View {
                 store.invalidateAll()
                 refreshID = UUID()
             }
+            .onReceive(NotificationCenter.default.publisher(for: PlanNotifications.didOpenPlanPrompt)) { _ in
+                selectedTab = .plan
+            }
             .onOpenURL { url in
                 if let action = FocusLink.parse(url) {
                     selectedTab = .calendar

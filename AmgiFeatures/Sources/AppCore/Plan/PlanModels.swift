@@ -57,6 +57,18 @@ public struct PlanSettings: Codable, Sendable, Equatable {
     public var currentRound: Int
     /// Show a celebration when a chapter, system or subject is finished.
     public var celebrations: Bool
+    /// Planned study days per week (1...7, default 7) used in Pace & Timeframe calculations.
+    public var studyDaysPerWeek: Int
+    /// Whether Pace & Timeframe estimates include remaining QBank work.
+    public var calculatorIncludeQBank: Bool
+    /// Whether Pace & Timeframe estimates reserve daily flashcard time.
+    public var calculatorIncludeFlashcards: Bool
+    /// Estimated minutes per chapter QBank in Pace & Timeframe calculations.
+    public var calculatorQBankMinutesPerChapter: Int
+    /// Daily minutes reserved for flashcards in Pace & Timeframe calculations.
+    public var calculatorFlashcardsMinutesPerDay: Int
+    /// Intervals in days after chapter completion for spaced revision reminders (empty = off).
+    public var spacedRevisionIntervals: [Int]
 
     public init(
         examName: String = "NEET PG",
@@ -75,7 +87,13 @@ public struct PlanSettings: Codable, Sendable, Equatable {
         videoRoundMinutes: Int = 5,
         unsuspendOnWatched: Bool = false,
         currentRound: Int = 1,
-        celebrations: Bool = true
+        celebrations: Bool = true,
+        studyDaysPerWeek: Int = 7,
+        calculatorIncludeQBank: Bool = true,
+        calculatorIncludeFlashcards: Bool = true,
+        calculatorQBankMinutesPerChapter: Int = 25,
+        calculatorFlashcardsMinutesPerDay: Int = 30,
+        spacedRevisionIntervals: [Int] = [7, 21, 45]
     ) {
         self.examName = examName
         self.examDate = examDate
@@ -94,6 +112,12 @@ public struct PlanSettings: Codable, Sendable, Equatable {
         self.unsuspendOnWatched = unsuspendOnWatched
         self.currentRound = currentRound
         self.celebrations = celebrations
+        self.studyDaysPerWeek = max(1, min(7, studyDaysPerWeek))
+        self.calculatorIncludeQBank = calculatorIncludeQBank
+        self.calculatorIncludeFlashcards = calculatorIncludeFlashcards
+        self.calculatorQBankMinutesPerChapter = max(5, min(120, calculatorQBankMinutesPerChapter))
+        self.calculatorFlashcardsMinutesPerDay = max(0, min(240, calculatorFlashcardsMinutesPerDay))
+        self.spacedRevisionIntervals = spacedRevisionIntervals
     }
 
     // Decodes settings saved by older versions, which lack newer keys.
@@ -120,6 +144,15 @@ public struct PlanSettings: Codable, Sendable, Equatable {
         unsuspendOnWatched = try c.decodeIfPresent(Bool.self, forKey: .unsuspendOnWatched) ?? d.unsuspendOnWatched
         currentRound = max(1, try c.decodeIfPresent(Int.self, forKey: .currentRound) ?? 1)
         celebrations = try c.decodeIfPresent(Bool.self, forKey: .celebrations) ?? d.celebrations
+        let days = try c.decodeIfPresent(Int.self, forKey: .studyDaysPerWeek) ?? d.studyDaysPerWeek
+        studyDaysPerWeek = max(1, min(7, days))
+        calculatorIncludeQBank = try c.decodeIfPresent(Bool.self, forKey: .calculatorIncludeQBank) ?? d.calculatorIncludeQBank
+        calculatorIncludeFlashcards = try c.decodeIfPresent(Bool.self, forKey: .calculatorIncludeFlashcards) ?? d.calculatorIncludeFlashcards
+        let qMins = try c.decodeIfPresent(Int.self, forKey: .calculatorQBankMinutesPerChapter) ?? d.calculatorQBankMinutesPerChapter
+        calculatorQBankMinutesPerChapter = max(5, min(120, qMins))
+        let fMins = try c.decodeIfPresent(Int.self, forKey: .calculatorFlashcardsMinutesPerDay) ?? d.calculatorFlashcardsMinutesPerDay
+        calculatorFlashcardsMinutesPerDay = max(0, min(240, fMins))
+        spacedRevisionIntervals = (try c.decodeIfPresent([Int].self, forKey: .spacedRevisionIntervals) ?? d.spacedRevisionIntervals).filter { $0 > 0 }
     }
 
     /// Converts a raw lecture length (minutes) into a suggested study task duration
@@ -290,6 +323,8 @@ public struct ChapterProgress: Codable, Sendable, Equatable {
     public var notes: Date?
     /// Last time the chapter's flashcards were revised as a planned task.
     public var flashcards: Date?
+    public var revisionCount: Int
+    public var lastRevisedAt: Date?
     public var updatedAt: Date
 
     public init(
@@ -298,6 +333,8 @@ public struct ChapterProgress: Codable, Sendable, Equatable {
         qbankResult: QBankResult? = nil,
         notes: Date? = nil,
         flashcards: Date? = nil,
+        revisionCount: Int = 0,
+        lastRevisedAt: Date? = nil,
         updatedAt: Date = Date()
     ) {
         self.video = video
@@ -305,7 +342,21 @@ public struct ChapterProgress: Codable, Sendable, Equatable {
         self.qbankResult = qbankResult
         self.notes = notes
         self.flashcards = flashcards
+        self.revisionCount = max(0, revisionCount)
+        self.lastRevisedAt = lastRevisedAt
         self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        video = try c.decodeIfPresent(Date.self, forKey: .video)
+        qbank = try c.decodeIfPresent(Date.self, forKey: .qbank)
+        qbankResult = try c.decodeIfPresent(QBankResult.self, forKey: .qbankResult)
+        notes = try c.decodeIfPresent(Date.self, forKey: .notes)
+        flashcards = try c.decodeIfPresent(Date.self, forKey: .flashcards)
+        revisionCount = max(0, try c.decodeIfPresent(Int.self, forKey: .revisionCount) ?? 0)
+        lastRevisedAt = try c.decodeIfPresent(Date.self, forKey: .lastRevisedAt)
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .distantPast
     }
 
     public func date(for kind: PlanItemKind) -> Date? {
@@ -332,6 +383,13 @@ public struct ChapterProgress: Codable, Sendable, Equatable {
         updatedAt = date
     }
 
+    public mutating func markRevised(at date: Date = Date()) {
+        revisionCount += 1
+        lastRevisedAt = date
+        notes = date
+        updatedAt = date
+    }
+
     /// A chapter counts as complete once its video and QBank are done.
     public var isComplete: Bool { video != nil && qbank != nil }
 
@@ -341,7 +399,9 @@ public struct ChapterProgress: Codable, Sendable, Equatable {
         return max(video, qbank)
     }
 
-    public var isEmpty: Bool { video == nil && qbank == nil && notes == nil && flashcards == nil }
+    public var isEmpty: Bool {
+        video == nil && qbank == nil && notes == nil && flashcards == nil && lastRevisedAt == nil && revisionCount == 0
+    }
 }
 
 public struct PlanProgress: Codable, Sendable, Equatable {

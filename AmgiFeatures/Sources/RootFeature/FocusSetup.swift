@@ -48,7 +48,11 @@ final class FocusNotificationDelegate: NSObject, UNUserNotificationCenterDelegat
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        FocusNotifications.isFocus(notification.request.content.categoryIdentifier) ? [.banner, .list, .sound] : []
+        let category = notification.request.content.categoryIdentifier
+        if FocusNotifications.isFocus(category) || category == PlanNotifications.planPromptCategory {
+            return [.banner, .list, .sound]
+        }
+        return []
     }
 
     func userNotificationCenter(
@@ -56,6 +60,15 @@ final class FocusNotificationDelegate: NSObject, UNUserNotificationCenterDelegat
         didReceive response: UNNotificationResponse
     ) async {
         let category = response.notification.request.content.categoryIdentifier
+        if category == PlanNotifications.planPromptCategory {
+            let targetRaw = response.notification.request.content.userInfo[PlanNotifications.planPromptTargetKey] as? String
+            let target = PlanReminderTargetDay(rawValue: targetRaw ?? "") ?? .tomorrow
+            await MainActor.run {
+                PlanModel.shared.pendingPlanDayTarget = target
+                NotificationCenter.default.post(name: PlanNotifications.didOpenPlanPrompt, object: nil)
+            }
+            return
+        }
         guard FocusNotifications.isFocus(category) else { return }
         let action = response.actionIdentifier
         let text = (response as? UNTextInputNotificationResponse)?.userText

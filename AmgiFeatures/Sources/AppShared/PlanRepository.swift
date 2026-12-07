@@ -145,6 +145,15 @@ public enum PlanRepository {
         }
     }
 
+    @discardableResult
+    public static func markRevised(chapterID: String, at date: Date = Date()) async throws -> PlanProgress {
+        try await updateProgress { progress in
+            var p = progress[chapterID]
+            p.markRevised(at: date)
+            progress[chapterID] = p
+        }
+    }
+
     // MARK: - Subject tags
 
     /// The subject tags and their colours; built-ins fill any gaps.

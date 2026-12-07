@@ -14,16 +14,10 @@ struct StreakLabel: View {
 
     var body: some View {
         if days > 0 {
-            HStack(spacing: AmgiSpacing.xs) {
-                Image(systemName: "flame.fill")
-                    .amgiFont(size: 12, weight: .bold, relativeTo: .footnote)
-                    .accessibilityHidden(true)
-                Text("\(days) day streak")
-                    .amgiFont(.captionBold, .monospacedDigits)
-            }
-            .foregroundStyle(palette.warning)
-            .lineLimit(1)
-            .accessibilityElement(children: .combine)
+            Text("\(days) day streak")
+                .amgiFont(.captionBold, .monospacedDigits)
+                .foregroundStyle(palette.textSecondary)
+                .lineLimit(1)
         }
     }
 }

@@ -14,19 +14,63 @@ import UI
 struct PlanRing: View {
     let value: Double
     let color: Color
-    var lineWidth: CGFloat = 8
+    var lineWidth: CGFloat = 5
 
     @Environment(\.palette) private var palette
 
     var body: some View {
         ZStack {
-            Circle().stroke(palette.border, lineWidth: lineWidth)
+            Circle().stroke(palette.surfaceElevated, lineWidth: lineWidth)
             Circle()
                 .trim(from: 0, to: max(0.001, min(1, value)))
                 .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
         .animation(AmgiMotion.quick, value: value)
+    }
+}
+
+/// Circular V / Q / F indicators used in Up Next, Global Search, and Evening Wrap-Up.
+struct ChapterStageCircles: View {
+    let videoDone: Bool
+    let qbankDone: Bool
+    let flashcardsDone: Bool
+    var showFlashcards: Bool = true
+    var size: CGFloat = 24
+
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        HStack(spacing: 5) {
+            circle("V", done: videoDone)
+            circle("Q", done: qbankDone)
+            if showFlashcards {
+                circle("F", done: flashcardsDone)
+            }
+        }
+    }
+
+    private func circle(_ letter: String, done: Bool) -> some View {
+        Text(letter)
+            .amgiFont(.micro)
+            .foregroundStyle(done ? palette.positive : palette.textTertiary)
+            .frame(width: size, height: size)
+            .background(
+                Circle().fill(done ? palette.positive.opacity(0.18) : palette.surfaceElevated)
+            )
+            .overlay(
+                Circle().strokeBorder(done ? palette.positive.opacity(0.55) : palette.border.opacity(0.45), lineWidth: 1)
+            )
+            .accessibilityLabel("\(stageName(letter)): \(done ? "done" : "not done")")
+    }
+
+    private func stageName(_ letter: String) -> String {
+        switch letter {
+        case "V": "Video"
+        case "Q": "QBank"
+        case "F": "Flashcards"
+        default: letter
+        }
     }
 }
 
@@ -77,7 +121,7 @@ struct PlanBar: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Capsule().fill(palette.border)
+                Capsule().fill(palette.surfaceElevated)
                 Capsule().fill(color)
                     .frame(width: geo.size.width * max(0, min(1, value)))
             }

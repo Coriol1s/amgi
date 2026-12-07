@@ -228,10 +228,32 @@ struct PlanSettingsView: View {
                 if reminders.eveningEnabled {
                     DatePicker("Time", selection: minutesBinding(\.eveningMinutes), displayedComponents: .hourAndMinute)
                 }
+                Toggle("Planning reminder", isOn: $reminders.planPromptEnabled)
+                if reminders.planPromptEnabled {
+                    Picker("Remind me to", selection: $reminders.planPromptTarget) {
+                        ForEach(PlanReminderTargetDay.allCases) { target in
+                            Text(target.title).tag(target)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    DatePicker("Time", selection: minutesBinding(\.planPromptMinutes), displayedComponents: .hourAndMinute)
+                }
             } header: {
                 Text("Reminders")
             } footer: {
-                Text("The morning plan lists what's planned for the day. The evening nudge only comes if today's goals or tasks aren't done.")
+                Text("Morning & evening reminders summarise today's plan. The planning reminder opens Plan Day directly for Today or Tomorrow at a time you choose.")
+            }
+            Section {
+                Picker("Intervals after completion", selection: $draft.spacedRevisionIntervals) {
+                    Text("7 · 21 · 45 days").tag([7, 21, 45])
+                    Text("3 · 10 · 30 days").tag([3, 10, 30])
+                    Text("7 · 14 · 30 · 60 days").tag([7, 14, 30, 60])
+                    Text("Off").tag([Int]())
+                }
+            } header: {
+                Text("Spaced chapter revisions")
+            } footer: {
+                Text("Chapters whose video and QBank are finished resurface for quick notes revision after these intervals.")
             }
             Section {
                 Toggle("Unsuspend cards when a video is watched", isOn: $draft.unsuspendOnWatched)
@@ -364,7 +386,7 @@ struct PlanSettingsView: View {
     private func save() {
         reminders.save()
         let savedReminders = reminders
-        let wantsNotifications = savedReminders.morningEnabled || savedReminders.eveningEnabled
+        let wantsNotifications = savedReminders.morningEnabled || savedReminders.eveningEnabled || savedReminders.planPromptEnabled
         var settings = draft
         if !customTarget { settings.syllabusTargetDate = nil }
         if settings.examName.trimmingCharacters(in: .whitespaces).isEmpty { settings.examName = "NEET PG" }

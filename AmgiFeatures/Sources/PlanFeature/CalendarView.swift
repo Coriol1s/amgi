@@ -28,6 +28,7 @@ package struct CalendarView: View {
 
     @Dependency(\.collectionStore) private var store
     @Environment(\.palette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
     @State private var model = PlanModel.shared
     @State private var focus = FocusModel.shared
     @State private var selected = Calendar.current.startOfDay(for: Date())
@@ -35,6 +36,7 @@ package struct CalendarView: View {
     @State private var showMonth = false
     @State private var showPlanner = false
     @State private var showTags = false
+    @State private var showPlanDay = false
     @State private var overdueOpen = true
     @State private var missedOpen = false
     @State private var message: String?
@@ -73,6 +75,14 @@ package struct CalendarView: View {
             }
             .presentationDetents([.large])
         }
+        .sheet(isPresented: $showPlanDay) {
+            NavigationStack {
+                PlanDaySheet(
+                    model: model,
+                    initialTarget: Calendar.current.isDateInTomorrow(selected) ? .tomorrow : .today
+                )
+            }
+        }
         .sheet(isPresented: $showMonth) { monthPicker }
         .navigationDestination(isPresented: $showPlanner) { PlannerView(model: model, onStudyDeck: onStudyDeck) }
         .navigationDestination(isPresented: $showTags) { SubjectTagsView(model: model) }
@@ -88,6 +98,9 @@ package struct CalendarView: View {
 
     private var isToday: Bool { Calendar.current.isDateInToday(selected) }
     private var missedToday: [PlanTask] { isToday ? model.missedTodayTasks : [] }
+    private var hasUndoneTimedToday: Bool {
+        isToday && timed.contains { !model.isDone($0) }
+    }
 
     // MARK: Toolbar
 
@@ -101,6 +114,10 @@ package struct CalendarView: View {
                     Label("List", systemImage: "list.bullet").tag(false)
                 }
                 Divider()
+                Button("Plan Day…", systemImage: "calendar.badge.checkmark") { showPlanDay = true }
+                Button("Rebalance Rest of Day", systemImage: "arrow.triangle.2.circlepath") {
+                    Task { _ = await model.rebalanceRestOfDay() }
+                }
                 Button("Week & Upcoming", systemImage: "calendar") { showPlanner = true }
                 Button("Auto-plan Next 5 Chapters", systemImage: "sparkles") {
                     Task {
@@ -122,7 +139,7 @@ package struct CalendarView: View {
 
     private var header: some View {
         VStack(spacing: AmgiSpacing.sm) {
-            HStack {
+            HStack(spacing: AmgiSpacing.xs) {
                 Button {
                     showMonth = true
                 } label: {
@@ -137,6 +154,26 @@ package struct CalendarView: View {
                 }
                 .accessibilityLabel("Pick a date")
                 Spacer()
+                if hasUndoneTimedToday {
+                    Button("Rebalance") {
+                        Task { _ = await model.rebalanceRestOfDay() }
+                    }
+                    .amgiFont(.captionBold)
+                    .foregroundStyle(palette.textPrimary)
+                    .padding(.horizontal, AmgiSpacing.sm)
+                    .frame(height: 32)
+                    .background(Capsule().fill(palette.surfaceElevated))
+                    .buttonStyle(.plain)
+                }
+                Button("Plan Day") {
+                    showPlanDay = true
+                }
+                .amgiFont(.captionBold)
+                .foregroundStyle(colorScheme == .dark ? palette.link : palette.accent)
+                .padding(.horizontal, AmgiSpacing.sm)
+                .frame(height: 32)
+                .background(Capsule().fill(palette.accent.opacity(0.16)))
+                .buttonStyle(.plain)
                 if !isToday {
                     Button("Today") { select(Date()) }
                         .amgiFont(.bodyEmphasis)
@@ -206,6 +243,8 @@ package struct CalendarView: View {
         let planned = model.plannedTasks(on: day)
         let colors = Array(Set(planned.compactMap { model.tag(for: $0)?.id })).sorted().prefix(3)
         let hasTasks = !planned.isEmpty
+        let selectedFill = colorScheme == .dark ? palette.accent.opacity(0.24) : palette.accent
+        let selectedText = colorScheme == .dark ? palette.textPrimary : Color.white
         return Button {
             withAnimation(AmgiMotion.quick) { selected = cal.startOfDay(for: day) }
         } label: {
@@ -215,9 +254,9 @@ package struct CalendarView: View {
                     .foregroundStyle(palette.textSecondary)
                 Text(day.formatted(.dateTime.day()))
                     .amgiFont(.bodyEmphasis, .monospacedDigits)
-                    .foregroundStyle(isSelected ? Color.white : (isToday ? palette.danger : palette.textPrimary))
+                    .foregroundStyle(isSelected ? selectedText : (isToday ? palette.accent : palette.textPrimary))
                     .frame(width: 38, height: 36)
-                    .background(RoundedRectangle(cornerRadius: AmgiRadius.control, style: .continuous).fill(isSelected ? palette.danger : Color.clear))
+                    .background(RoundedRectangle(cornerRadius: AmgiRadius.control, style: .continuous).fill(isSelected ? selectedFill : Color.clear))
                 HStack(spacing: 3) {
                     if colors.isEmpty, hasTasks {
                         Circle().fill(palette.textTertiary).frame(width: 5, height: 5)
@@ -447,10 +486,14 @@ package struct CalendarView: View {
 
     private var hourGrid: some View {
         let h = Self.hourHeight
+        let startHour = max(0, min(23, model.state.settings.studyStartMinutes / 60))
+        let rawEnd = model.state.settings.studyEndMinutes
+        let endHour = rawEnd >= 24 * 60 ? 24 : max(startHour + 1, min(24, (rawEnd + 59) / 60))
         return ZStack(alignment: .topLeading) {
             // Hour lines; tapping an empty hour adds a task there.
             VStack(spacing: 0) {
                 ForEach(0..<24, id: \.self) { hour in
+                    let isOffHour = hour < startHour || hour >= endHour
                     HStack(alignment: .top, spacing: AmgiSpacing.sm) {
                         Text(hourLabel(hour))
                             .amgiFont(.micro, .monospacedDigits)
@@ -462,6 +505,7 @@ package struct CalendarView: View {
                             .frame(height: 0.5)
                     }
                     .frame(height: h, alignment: .top)
+                    .background(isOffHour ? palette.surface.opacity(colorScheme == .dark ? 0.55 : 0.35) : Color.clear)
                     .contentShape(Rectangle())
                     .onTapGesture { editing = .new(defaultDay: selected, startMinutes: hour * 60) }
                     .id("hour-\(hour)")
@@ -576,11 +620,11 @@ package struct CalendarView: View {
             let c = Calendar.current.dateComponents([.hour, .minute], from: context.date)
             let y = CGFloat((c.hour ?? 0) * 60 + (c.minute ?? 0)) / 60 * Self.hourHeight
             HStack(spacing: 0) {
-                Circle().fill(palette.danger).frame(width: 9, height: 9)
-                Rectangle().fill(palette.danger).frame(height: 1.5)
+                Circle().fill(palette.accent).frame(width: 8, height: 8)
+                Rectangle().fill(palette.accent.opacity(0.85)).frame(height: 1.5)
             }
             .frame(width: width - Self.gutter + 5)
-            .offset(x: Self.gutter - 5, y: y - 4.5)
+            .offset(x: Self.gutter - 5, y: y - 4)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
@@ -668,10 +712,10 @@ package struct CalendarView: View {
             editing = .new(defaultDay: selected)
         } label: {
             Image(systemName: "plus")
-                .font(.system(size: 26, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 60, height: 60)
-                .background(Circle().fill(palette.danger))
+                .font(.system(size: 24, weight: .semibold))
+                .foregroundStyle(colorScheme == .dark ? palette.link : Color.white)
+                .frame(width: 56, height: 56)
+                .background(Circle().fill(colorScheme == .dark ? palette.surfaceElevated : palette.accent))
                 .amgiChromeShadow(Circle())
         }
         .padding(.trailing, AmgiSpacing.lg)
@@ -696,10 +740,13 @@ struct TimelineBlock: View {
     @Environment(\.palette) private var palette
     @Environment(\.colorScheme) private var scheme
 
-    /// Title in the subject's colour, as Todoist and Calendar do; a little
-    /// darker in light mode so it stays readable on the tint.
+    /// Crisp readable title in dark mode; slightly darkened in light mode.
     private var textColor: Color {
-        scheme == .dark ? color : color.mix(with: .black, by: 0.35)
+        scheme == .dark ? palette.textPrimary : color.mix(with: .black, by: 0.35)
+    }
+
+    private var subtitleColor: Color {
+        scheme == .dark ? palette.textSecondary : color.mix(with: .black, by: 0.25)
     }
 
     private var titleFont: AmgiFont {
@@ -725,10 +772,10 @@ struct TimelineBlock: View {
 
     private var ghostBody: some View {
         ZStack {
-            shape.fill(color.opacity(scheme == .dark ? 0.16 : 0.12))
-            HatchPattern(color: color.opacity(scheme == .dark ? 0.32 : 0.28))
+            shape.fill(color.opacity(scheme == .dark ? 0.14 : 0.12))
+            HatchPattern(color: color.opacity(scheme == .dark ? 0.24 : 0.28))
                 .clipShape(shape)
-            shape.strokeBorder(color.opacity(0.9), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+            shape.strokeBorder(color.opacity(0.75), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
         }
         // Another session on a task that isn't done yet.
         .overlay(alignment: .topTrailing) {
@@ -758,14 +805,14 @@ struct TimelineBlock: View {
                         .lineLimit(height >= 90 ? 3 : (height >= 56 ? 2 : 1))
                 }
                 .amgiFont(titleFont)
+                .foregroundStyle(textColor)
                 if height >= 48, let start = task.startMinutes, let end = task.endMinutes {
                     Label("\(time(start)) – \(time(end))", systemImage: "clock")
                         .amgiFont(.micro, .monospacedDigits)
+                        .foregroundStyle(subtitleColor)
                         .lineLimit(1)
-                        .opacity(0.85)
                 }
             }
-            .foregroundStyle(textColor)
             .padding(.horizontal, 6)
             .padding(.vertical, height >= 40 ? 6 : 2)
             Spacer(minLength: 0)
@@ -776,7 +823,7 @@ struct TimelineBlock: View {
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(color.opacity(isDone ? 0.10 : (scheme == .dark ? 0.28 : 0.18)))
+        .background(color.opacity(isDone ? 0.08 : (scheme == .dark ? 0.16 : 0.16)))
         .clipShape(shape)
         .opacity(isDone ? 0.55 : 1)
     }

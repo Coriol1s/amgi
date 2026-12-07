@@ -189,6 +189,13 @@ package struct FocusSheetView: View {
 
                 FocusClockSubtitle(active: active, now: now, mode: mode, darkSurface: false)
 
+                if mode == .countdown {
+                    HStack(spacing: AmgiSpacing.sm) {
+                        extendActivePill(minutes: 5)
+                        extendActivePill(minutes: 15)
+                    }
+                }
+
                 HStack(spacing: AmgiSpacing.md) {
                     if let link = FocusSheetActions.linkTitle(active) {
                         Button {
@@ -232,6 +239,21 @@ package struct FocusSheetView: View {
                 focus.checkCountdownChime(now: now)
             }
         }
+    }
+
+    private func extendActivePill(minutes: Int) -> some View {
+        Button {
+            Task { await focus.extendActive(minutes: minutes) }
+        } label: {
+            Text("+\(minutes)m")
+                .amgiFont(.captionBold, .monospacedDigits)
+                .foregroundStyle(palette.textPrimary)
+                .padding(.horizontal, AmgiSpacing.md)
+                .frame(minHeight: 34)
+                .background(Capsule().fill(palette.surfaceElevated))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Extend countdown by \(minutes) minutes")
     }
 
     private func breakContent(_ brk: FocusBreak) -> some View {
@@ -286,7 +308,7 @@ package struct FocusSheetView: View {
 
                 FocusBreakSubtitle(brk: brk, darkSurface: false)
 
-                HStack(spacing: AmgiSpacing.md) {
+                HStack(spacing: AmgiSpacing.sm) {
                     Button {
                         focus.toggleBreakPause()
                     } label: {
@@ -304,7 +326,19 @@ package struct FocusSheetView: View {
                         Text("+5m")
                             .amgiFont(.bodyEmphasis)
                             .foregroundStyle(palette.textPrimary)
-                            .padding(.horizontal, AmgiSpacing.lg)
+                            .padding(.horizontal, AmgiSpacing.md)
+                            .frame(minHeight: 52)
+                            .background(Capsule().fill(palette.surfaceElevated))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        focus.extendBreak(minutes: 15)
+                    } label: {
+                        Text("+15m")
+                            .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(palette.textPrimary)
+                            .padding(.horizontal, AmgiSpacing.md)
                             .frame(minHeight: 52)
                             .background(Capsule().fill(palette.surfaceElevated))
                     }
@@ -365,22 +399,51 @@ private struct FocusFullscreenView: View {
     let onStudyDeck: (DeckID) -> Void
 
     @State private var focus = FocusModel.shared
+    @State private var chromeVisible = true
+    @State private var chromeResetID = UUID()
     @Environment(\.dismiss) private var dismiss
+
+    private var isPausedNow: Bool {
+        let now = Date()
+        if let active = focus.active { return active.isStopped(at: now) }
+        if let brk = focus.activeBreak { return brk.isPaused }
+        return true
+    }
+
+    private func revealChrome() {
+        withAnimation(AmgiMotion.quick) { chromeVisible = true }
+        chromeResetID = UUID()
+    }
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            Color(white: 0.01).ignoresSafeArea()
             if let active = focus.active {
                 activeFullscreen(active)
             } else if let brk = focus.activeBreak {
                 breakFullscreen(brk)
             }
         }
+        .contentShape(Rectangle())
+        .onTapGesture { revealChrome() }
         .overlay(alignment: .top) { FocusToastBanner(focus: focus) }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
+        .task(id: chromeResetID) {
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            if !isPausedNow {
+                withAnimation(AmgiMotion.gentle) { chromeVisible = false }
+            }
+        }
         .onChange(of: focus.active == nil && focus.activeBreak == nil) { _, ended in
             if ended { dismiss() }
+        }
+        .onAppear {
+            #if canImport(UIKit)
+            UIApplication.shared.isIdleTimerDisabled = true
+            #endif
+            revealChrome()
         }
         .onDisappear {
             #if canImport(UIKit)
@@ -410,12 +473,13 @@ private struct FocusFullscreenView: View {
 
                     if let link = FocusSheetActions.linkTitle(active) {
                         Button {
+                            revealChrome()
                             FocusSheetActions.openLink(active, focus: focus, onStudyDeck: onStudyDeck)
                         } label: {
                             Label(link, systemImage: "arrow.up.right")
                                 .labelStyle(TrailingIconLabelStyle())
                                 .amgiFont(.captionBold)
-                                .foregroundStyle(Color.white)
+                                .foregroundStyle(Color(white: 0.94))
                                 .padding(.horizontal, AmgiSpacing.lg)
                                 .frame(height: 38)
                                 .background(Capsule().fill(color.opacity(0.26)))
@@ -440,6 +504,8 @@ private struct FocusFullscreenView: View {
                 }
                 .padding(.horizontal, AmgiSpacing.lg)
                 .padding(.top, AmgiSpacing.sm)
+                .opacity(chromeVisible ? 1 : 0)
+                .allowsHitTesting(chromeVisible)
 
                 FlipClockTimerCard(
                     displayedSeconds: displayed,
@@ -450,7 +516,7 @@ private struct FocusFullscreenView: View {
                 )
                 .padding(.horizontal, AmgiSpacing.lg)
 
-                HStack(spacing: AmgiSpacing.md) {
+                HStack(spacing: AmgiSpacing.sm) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(active.title)
                             .amgiFont(.captionBold)
@@ -460,14 +526,43 @@ private struct FocusFullscreenView: View {
                         FocusClockSubtitle(active: active, now: now, mode: clockMode, darkSurface: true)
                     }
 
-                    Spacer(minLength: AmgiSpacing.sm)
+                    Spacer(minLength: AmgiSpacing.xs)
+
+                    if clockMode == .countdown {
+                        Button {
+                            revealChrome()
+                            Task { await focus.extendActive(minutes: 5) }
+                        } label: {
+                            Text("+5m")
+                                .amgiFont(.captionBold, .monospacedDigits)
+                                .foregroundStyle(Color(white: 0.94))
+                                .padding(.horizontal, AmgiSpacing.md)
+                                .frame(height: 44)
+                                .background(Capsule().fill(Color(white: 0.14)))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            revealChrome()
+                            Task { await focus.extendActive(minutes: 15) }
+                        } label: {
+                            Text("+15m")
+                                .amgiFont(.captionBold, .monospacedDigits)
+                                .foregroundStyle(Color(white: 0.94))
+                                .padding(.horizontal, AmgiSpacing.md)
+                                .frame(height: 44)
+                                .background(Capsule().fill(Color(white: 0.14)))
+                        }
+                        .buttonStyle(.plain)
+                    }
 
                     Button {
+                        revealChrome()
                         Task { await focus.togglePause() }
                     } label: {
                         Label(stopped ? "Resume" : "Pause", systemImage: stopped ? "play.fill" : "pause.fill")
                             .amgiFont(.bodyEmphasis)
-                            .foregroundStyle(Color.white)
+                            .foregroundStyle(Color(white: 0.94))
                             .padding(.horizontal, AmgiSpacing.lg)
                             .frame(height: 44)
                             .background(Capsule().fill(Color(white: 0.14)))
@@ -489,18 +584,25 @@ private struct FocusFullscreenView: View {
                 }
                 .padding(.horizontal, AmgiSpacing.lg)
                 .padding(.bottom, AmgiSpacing.sm)
+                .opacity(chromeVisible ? 1 : 0)
+                .allowsHitTesting(chromeVisible)
             }
             .onChange(of: stopped) { _, isStopped in
                 #if canImport(UIKit)
-                UIApplication.shared.isIdleTimerDisabled = !isStopped
+                UIApplication.shared.isIdleTimerDisabled = true
                 #endif
+                if isStopped {
+                    withAnimation(AmgiMotion.quick) { chromeVisible = true }
+                } else {
+                    revealChrome()
+                }
             }
             .onChange(of: Int(now.timeIntervalSinceReferenceDate)) { _, _ in
                 focus.checkCountdownChime(now: now)
             }
             .onAppear {
                 #if canImport(UIKit)
-                UIApplication.shared.isIdleTimerDisabled = !stopped
+                UIApplication.shared.isIdleTimerDisabled = true
                 #endif
             }
         }
@@ -536,6 +638,8 @@ private struct FocusFullscreenView: View {
                 }
                 .padding(.horizontal, AmgiSpacing.lg)
                 .padding(.top, AmgiSpacing.sm)
+                .opacity(chromeVisible ? 1 : 0)
+                .allowsHitTesting(chromeVisible)
 
                 FlipClockTimerCard(
                     displayedSeconds: brk.remaining(at: now),
@@ -546,17 +650,18 @@ private struct FocusFullscreenView: View {
                 )
                 .padding(.horizontal, AmgiSpacing.lg)
 
-                HStack(spacing: AmgiSpacing.md) {
+                HStack(spacing: AmgiSpacing.sm) {
                     FocusBreakSubtitle(brk: brk, darkSurface: true)
 
-                    Spacer(minLength: AmgiSpacing.sm)
+                    Spacer(minLength: AmgiSpacing.xs)
 
                     Button {
+                        revealChrome()
                         focus.toggleBreakPause()
                     } label: {
                         Label(brk.isPaused ? "Resume" : "Pause", systemImage: brk.isPaused ? "play.fill" : "pause.fill")
                             .amgiFont(.bodyEmphasis)
-                            .foregroundStyle(Color.white)
+                            .foregroundStyle(Color(white: 0.94))
                             .padding(.horizontal, AmgiSpacing.lg)
                             .frame(height: 44)
                             .background(Capsule().fill(Color(white: 0.14)))
@@ -564,11 +669,25 @@ private struct FocusFullscreenView: View {
                     .buttonStyle(.plain)
 
                     Button {
+                        revealChrome()
                         focus.extendBreak(minutes: 5)
                     } label: {
                         Text("+5m")
                             .amgiFont(.bodyEmphasis)
-                            .foregroundStyle(Color.white)
+                            .foregroundStyle(Color(white: 0.94))
+                            .padding(.horizontal, AmgiSpacing.md)
+                            .frame(height: 44)
+                            .background(Capsule().fill(Color(white: 0.14)))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        revealChrome()
+                        focus.extendBreak(minutes: 15)
+                    } label: {
+                        Text("+15m")
+                            .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(Color(white: 0.94))
                             .padding(.horizontal, AmgiSpacing.md)
                             .frame(height: 44)
                             .background(Capsule().fill(Color(white: 0.14)))
@@ -590,18 +709,25 @@ private struct FocusFullscreenView: View {
                 }
                 .padding(.horizontal, AmgiSpacing.lg)
                 .padding(.bottom, AmgiSpacing.sm)
+                .opacity(chromeVisible ? 1 : 0)
+                .allowsHitTesting(chromeVisible)
             }
             .onChange(of: brk.isPaused) { _, isPaused in
                 #if canImport(UIKit)
-                UIApplication.shared.isIdleTimerDisabled = !isPaused
+                UIApplication.shared.isIdleTimerDisabled = true
                 #endif
+                if isPaused {
+                    withAnimation(AmgiMotion.quick) { chromeVisible = true }
+                } else {
+                    revealChrome()
+                }
             }
             .onChange(of: Int(now.timeIntervalSinceReferenceDate)) { _, _ in
                 focus.checkCountdownChime(now: now)
             }
             .onAppear {
                 #if canImport(UIKit)
-                UIApplication.shared.isIdleTimerDisabled = !brk.isPaused
+                UIApplication.shared.isIdleTimerDisabled = true
                 #endif
             }
         }

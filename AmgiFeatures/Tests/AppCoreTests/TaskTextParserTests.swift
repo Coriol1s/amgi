@@ -359,4 +359,20 @@ import Testing
         #expect(items.contains { $0.isSubjectLevel && $0.subjectID == "sub-med" && $0.chapterID == "c2" && $0.id == "subject::sub-med" })
         #expect(items.contains { !$0.isSubjectLevel && $0.systemID == "sys-pulmo" && $0.chapterID == "c3" && $0.id == "sys-pulmo" })
     }
+
+    @Test func freeSlotPhrases_areParsedWithoutPollutingTitle() {
+        let p1 = parse("Medicine GIT 01 video next free time")
+        #expect(p1.wantsNextFreeSlot)
+        #expect(chapterName(p1) == "01 Diarrhea")
+        #expect(p1.kind == .video)
+        #expect(p1.startMinutes == nil)
+        #expect(p1.leftover.isEmpty)
+
+        let p2 = parse("infectious diarrhoea qbank tomorrow in free slot")
+        #expect(p2.wantsNextFreeSlot)
+        #expect(chapterName(p2) == "07 Infectious diarrhoea")
+        #expect(p2.kind == .qbank)
+        #expect(p2.day == calendar.date(from: DateComponents(year: 2026, month: 12, day: 4)))
+        #expect(p2.leftover.isEmpty)
+    }
 }

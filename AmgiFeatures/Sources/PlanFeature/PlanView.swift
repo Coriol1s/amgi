@@ -29,10 +29,15 @@ package struct PlanView: View {
 
     @Dependency(\.collectionStore) private var store
     @Environment(\.palette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var model = PlanModel.shared
     @State private var sheet: PlanSheet?
     @AppStorage("vitals.plan.syllabusAsMap") private var syllabusAsMap = true
+
+    private var defaultPlanTarget: PlanReminderTargetDay {
+        Calendar.current.component(.hour, from: Date()) >= 18 ? .tomorrow : .today
+    }
 
     package var body: some View {
         ScrollView {
@@ -56,6 +61,17 @@ package struct PlanView: View {
                     .accessibilityElement(children: .combine)
                 }
             }
+            if !model.state.syllabus.subjects.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        sheet = .chapterSearch
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Find chapter")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("Add QBank Questions…", systemImage: "text.viewfinder") { sheet = .addQuestions }
@@ -77,6 +93,12 @@ package struct PlanView: View {
         }
         .onChange(of: model.needsSetup, initial: true) { _, needs in
             if needs, sheet == nil { sheet = .setup }
+        }
+        .onChange(of: model.pendingPlanDayTarget, initial: true) { _, target in
+            if let target {
+                sheet = .planDay(target)
+                model.pendingPlanDayTarget = nil
+            }
         }
         .onChange(of: FocusModel.shared.active == nil) { _, isIdle in
             if isIdle {
@@ -117,6 +139,26 @@ package struct PlanView: View {
             UpNextSystemsSheet(model: model)
         case .importVideoDurations:
             VideoDurationImportView(model: model)
+        case .paceCalculator:
+            PaceCalculatorSheet(model: model)
+        case .planDay(let target):
+            PlanDaySheet(model: model, initialTarget: target)
+        case .eveningWrapUp:
+            EveningWrapUpSheet(model: model) {
+                Task {
+                    try? await Task.sleep(for: .milliseconds(350))
+                    sheet = .planDay(.tomorrow)
+                }
+            }
+        case .chapterSearch:
+            GlobalChapterSearchView(model: model) { chapterID in
+                Task {
+                    try? await Task.sleep(for: .milliseconds(350))
+                    sheet = .logQBank(chapterID)
+                }
+            }
+        case .spacedRevisions:
+            SpacedRevisionSheet(model: model)
         }
     }
 
@@ -125,26 +167,31 @@ package struct PlanView: View {
     @ViewBuilder
     private var content: some View {
         if sizeClass == .regular {
-            // iPad: two columns.
-            HStack(alignment: .top, spacing: AmgiSpacing.xl) {
-                VStack(spacing: AmgiSpacing.lg) {
-                    countdownCard
-                    todayPlanCard
-                    goalsCard
-                    upNextCard
+            // iPad: two columns with Up Next promoted to top right.
+            VStack(spacing: AmgiSpacing.md) {
+                if let message = model.errorMessage { errorBanner(message) }
+                if !model.state.syllabus.subjects.isEmpty { searchPill }
+                HStack(alignment: .top, spacing: AmgiSpacing.xl) {
+                    VStack(spacing: AmgiSpacing.lg) {
+                        countdownCard
+                        todayPlanCard
+                        goalsCard
+                    }
+                    .frame(maxWidth: .infinity)
+                    VStack(spacing: AmgiSpacing.lg) {
+                        upNextCard
+                        cardsCard
+                        weakAreasCard
+                        syllabusSection
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
-                VStack(spacing: AmgiSpacing.lg) {
-                    cardsCard
-                    weakAreasCard
-                    syllabusSection
-                }
-                .frame(maxWidth: .infinity)
             }
             .padding(.top, AmgiSpacing.md)
         } else {
             VStack(spacing: AmgiSpacing.lg) {
                 if let message = model.errorMessage { errorBanner(message) }
+                if !model.state.syllabus.subjects.isEmpty { searchPill }
                 countdownCard
                 upNextCard
                 todayPlanCard
@@ -155,6 +202,26 @@ package struct PlanView: View {
             }
             .padding(.top, AmgiSpacing.sm)
         }
+    }
+
+    private var searchPill: some View {
+        Button {
+            sheet = .chapterSearch
+        } label: {
+            HStack(spacing: AmgiSpacing.sm) {
+                Image(systemName: "magnifyingglass")
+                    .amgiFont(.captionBold)
+                Text("Search chapters across all subjects…")
+                    .amgiFont(.caption)
+                Spacer()
+            }
+            .foregroundStyle(palette.textTertiary)
+            .padding(.horizontal, AmgiSpacing.md)
+            .frame(minHeight: 40)
+            .background(Capsule().fill(palette.surface))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Search chapters across all subjects")
     }
 
     private func errorBanner(_ message: String) -> some View {
@@ -249,18 +316,50 @@ package struct PlanView: View {
 
                 let tally = model.tally
                 if tally.chapters > 0 {
+                    let workload = model.videoWorkload
                     VStack(alignment: .leading, spacing: AmgiSpacing.xs) {
                         HStack {
                             Text("Syllabus \(tally.fraction.percentText)")
                                 .amgiFont(.captionBold)
                             Spacer()
-                            Text("\(tally.complete) of \(tally.chapters) chapters")
-                                .amgiFont(.caption)
+                            Text("\(tally.complete) of \(tally.chapters) chapters · \(hoursLabel(workload.totalAdjustedMinutes)) video left")
+                                .amgiFont(.caption, .monospacedDigits)
                                 .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                         }
                         .foregroundStyle(palette.textPrimary)
-                        PlanBar(value: tally.fraction, color: palette.accent, height: 8)
+                        PlanBar(value: tally.fraction, color: palette.accent, height: 6)
                         paceLine
+
+                        Divider().padding(.vertical, 2)
+
+                        HStack(spacing: AmgiSpacing.sm) {
+                            if let proj = model.currentProjection {
+                                HStack(spacing: 4) {
+                                    if proj.leftTodayMinutes == 0, proj.doneTodayMinutes > 0 {
+                                        Text("Goal met today")
+                                            .foregroundStyle(palette.positive)
+                                    } else {
+                                        Text("Need \(hoursLabel(proj.leftTodayMinutes)) today")
+                                            .foregroundStyle(palette.textPrimary)
+                                    }
+                                    if proj.doneTodayMinutes > 0 {
+                                        Text("(\(hoursLabel(proj.doneTodayMinutes)) done)")
+                                            .foregroundStyle(palette.textTertiary)
+                                    }
+                                }
+                                .amgiFont(.captionBold, .monospacedDigits)
+                                .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            Button("Adjust timeframe ›") {
+                                sheet = .paceCalculator
+                            }
+                            .amgiFont(.captionBold)
+                            .foregroundStyle(palette.link)
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
             }
@@ -269,20 +368,22 @@ package struct PlanView: View {
 
     private var paceBadge: some View {
         let status = model.pace.status
-        return Label(status.label, systemImage: status.symbol)
-            .amgiFont(.captionBold)
-            .foregroundStyle(status.color(palette))
-            .padding(.horizontal, AmgiSpacing.sm)
-            .padding(.vertical, AmgiSpacing.xs)
-            .background(Capsule().fill(status.color(palette).opacity(0.12)))
-            .fixedSize()
+        return HStack(spacing: 6) {
+            Circle()
+                .fill(status.color(palette))
+                .frame(width: 6, height: 6)
+            Text(status.label)
+                .amgiFont(.captionBold)
+                .foregroundStyle(status.color(palette))
+        }
+        .fixedSize()
     }
 
     @ViewBuilder
     private var paceLine: some View {
         let pace = model.pace
         if let needed = pace.neededPerDay, pace.status != .done {
-            Text("Need \(needed.formatted(.number.precision(.fractionLength(1)))) chapters a day · last 7 days: \(pace.recentPerDay.formatted(.number.precision(.fractionLength(1))))")
+            Text("Need \(needed.formatted(.number.precision(.fractionLength(1)))) chapters/day · last 7d: \(pace.recentPerDay.formatted(.number.precision(.fractionLength(1))))")
                 .amgiFont(.caption)
                 .foregroundStyle(palette.textSecondary)
         }
@@ -307,7 +408,7 @@ package struct PlanView: View {
                     }
                 }
                 if tasks.isEmpty {
-                    Text("Nothing planned for today. Plan your day in the Calendar tab.")
+                    Text("Nothing planned for today yet. Tap Plan Day to slot chapters in free time.")
                         .amgiFont(.caption)
                         .foregroundStyle(palette.textSecondary)
                 } else {
@@ -330,18 +431,39 @@ package struct PlanView: View {
                     if tasks.count > 8 {
                         Button("+\(tasks.count - 8) more in Calendar") { onOpenCalendar() }
                             .amgiFont(.caption)
-                            .frame(minHeight: 44)
+                            .frame(minHeight: 36)
                     }
                 }
-                Button {
-                    onOpenCalendar()
-                } label: {
-                    Label("Open Calendar", systemImage: "calendar.day.timeline.left")
-                        .amgiFont(.bodyEmphasis)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+
+                HStack(spacing: AmgiSpacing.sm) {
+                    Button {
+                        sheet = .planDay(defaultPlanTarget)
+                    } label: {
+                        Text("Plan Day")
+                            .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(colorScheme == .dark ? palette.link : palette.accent)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(
+                                RoundedRectangle(cornerRadius: AmgiRadius.control, style: .continuous)
+                                    .fill(palette.accent.opacity(colorScheme == .dark ? 0.18 : 0.14))
+                            )
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        sheet = .eveningWrapUp
+                    } label: {
+                        Text("Evening Wrap-Up")
+                            .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(palette.textPrimary)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(
+                                RoundedRectangle(cornerRadius: AmgiRadius.control, style: .continuous)
+                                    .fill(palette.surfaceElevated)
+                            )
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.bordered)
-                .tint(palette.accent)
             }
         }
     }
@@ -357,9 +479,9 @@ package struct PlanView: View {
                         .foregroundStyle(palette.textPrimary)
                     Spacer()
                     let streak = model.streak
-                    Label("\(streak)-day streak", systemImage: "flame.fill")
-                        .amgiFont(.captionBold)
-                        .foregroundStyle(streak > 0 ? palette.danger : palette.textSecondary)
+                    Text("\(streak)-day streak")
+                        .amgiFont(.captionBold, .monospacedDigits)
+                        .foregroundStyle(streak > 0 ? palette.textPrimary : palette.textSecondary)
                 }
                 let today = model.today
                 let settings = model.state.settings
@@ -502,13 +624,12 @@ package struct PlanView: View {
                             .background(Capsule().fill(palette.surfaceElevated))
                     }
 
-                    HStack(spacing: 4) {
-                        stepChip("V", done: item.videoDone)
-                        stepChip("Q", done: item.qbankDone)
-                        if item.hasCards {
-                            stepChip("F", done: item.flashcardsDone)
-                        }
-                    }
+                    ChapterStageCircles(
+                        videoDone: item.videoDone,
+                        qbankDone: item.qbankDone,
+                        flashcardsDone: item.flashcardsDone,
+                        showFlashcards: item.hasCards
+                    )
                 }
             }
 
@@ -574,17 +695,6 @@ package struct PlanView: View {
             .accessibilityLabel("Options for \(item.isSubjectLevel ? item.subjectName : item.systemName)")
         }
         .padding(.vertical, 2)
-    }
-
-    private func stepChip(_ letter: String, done: Bool) -> some View {
-        Text(letter)
-            .amgiFont(.micro)
-            .foregroundStyle(done ? palette.positive : palette.textSecondary)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .background(
-                Capsule().fill(done ? palette.positive.opacity(0.14) : palette.surfaceElevated)
-            )
     }
 
     @ViewBuilder
@@ -661,10 +771,14 @@ package struct PlanView: View {
                     } label: {
                         Label("Begin Session", systemImage: "play.fill")
                             .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(colorScheme == .dark ? palette.link : palette.background)
                             .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(
+                                RoundedRectangle(cornerRadius: AmgiRadius.control, style: .continuous)
+                                    .fill(colorScheme == .dark ? palette.accent.opacity(0.18) : palette.accent)
+                            )
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(palette.cardStateMature)
+                    .buttonStyle(.plain)
                 } else {
                     Label("All caught up for today", systemImage: "checkmark.circle.fill")
                         .amgiFont(.caption)
@@ -707,6 +821,7 @@ package struct PlanView: View {
     private var weakAreasCard: some View {
         if !model.state.syllabus.subjects.isEmpty {
             let weak = model.weakChapters.filter { $0.weakness.level >= .watch }.prefix(3)
+            let dueRevisions = model.dueRevisions
             AmgiCard {
                 VStack(alignment: .leading, spacing: AmgiSpacing.sm) {
                     HStack {
@@ -759,15 +874,43 @@ package struct PlanView: View {
                             .frame(minHeight: 36)
                         }
                     }
+
+                    if !dueRevisions.isEmpty {
+                        Button {
+                            sheet = .spacedRevisions
+                        } label: {
+                            HStack {
+                                Text("Due for spaced revision")
+                                    .amgiFont(.captionBold)
+                                    .foregroundStyle(palette.textPrimary)
+                                Spacer()
+                                Text("\(dueRevisions.count) chapter\(dueRevisions.count == 1 ? "" : "s") ›")
+                                    .amgiFont(.captionBold, .monospacedDigits)
+                                    .foregroundStyle(palette.link)
+                            }
+                            .padding(.horizontal, AmgiSpacing.md)
+                            .frame(minHeight: 40)
+                            .background(
+                                RoundedRectangle(cornerRadius: AmgiRadius.control, style: .continuous)
+                                    .fill(palette.surfaceElevated)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
                     Button {
                         sheet = .addQuestions
                     } label: {
                         Label("Add QBank questions not in notes", systemImage: "text.viewfinder")
                             .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(palette.textPrimary)
                             .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(
+                                RoundedRectangle(cornerRadius: AmgiRadius.control, style: .continuous)
+                                    .fill(palette.surfaceElevated)
+                            )
                     }
-                    .buttonStyle(.bordered)
-                    .tint(palette.accent)
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -778,9 +921,13 @@ package struct PlanView: View {
     @ViewBuilder
     private var syllabusSection: some View {
         if !model.state.syllabus.subjects.isEmpty {
+            let workload = model.videoWorkload
             VStack(alignment: .leading, spacing: AmgiSpacing.sm) {
                 HStack {
-                    PlanSectionHeader(title: "Syllabus")
+                    PlanSectionHeader(
+                        title: "Syllabus",
+                        trailing: workload.remainingChapters > 0 ? "\(hoursLabel(workload.totalAdjustedMinutes)) left" : nil
+                    )
                     Picker("View", selection: $syllabusAsMap) {
                         Image(systemName: "square.grid.2x2").tag(true).accessibilityLabel("Map")
                         Image(systemName: "list.bullet").tag(false).accessibilityLabel("List")
@@ -815,6 +962,7 @@ package struct PlanView: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: AmgiSpacing.sm)], spacing: AmgiSpacing.sm) {
             ForEach(model.state.syllabus.subjects) { subject in
                 let tally = PlanMath.tally(subject.chapters, progress: model.state.progress)
+                let subWorkload = model.videoWorkload(for: subject.chapters)
                 let done = tally.chapters > 0 && tally.complete == tally.chapters
                 NavigationLink {
                     SubjectView(model: model, subjectID: subject.id)
@@ -836,16 +984,20 @@ package struct PlanView: View {
                                 .multilineTextAlignment(.center)
                                 .lineLimit(2)
                                 .minimumScaleFactor(0.8)
-                            Text(done ? "Done" : tally.fraction.percentText)
+                            Text(done ? "Done" : (subWorkload.totalAdjustedMinutes > 0 ? "\(tally.fraction.percentText) · \(hoursLabel(subWorkload.totalAdjustedMinutes))" : tally.fraction.percentText))
                                 .amgiFont(.micro, .monospacedDigits)
                                 .foregroundStyle(done ? palette.positive : palette.textSecondary)
+                                .lineLimit(1)
                         }
                         .foregroundStyle(palette.textPrimary)
                         .padding(AmgiSpacing.sm)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                     .frame(height: 84)
-                    .overlay(RoundedRectangle(cornerRadius: AmgiRadius.hero, style: .continuous).strokeBorder(palette.separator))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: AmgiRadius.hero, style: .continuous)
+                            .strokeBorder(colorScheme == .dark ? Color.clear : palette.separator)
+                    )
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(subject.name), \(tally.fraction.percentText) done")
@@ -855,13 +1007,14 @@ package struct PlanView: View {
 
     private func subjectRow(_ subject: PlanSubject) -> some View {
         let tally = PlanMath.tally(subject.chapters, progress: model.state.progress)
+        let subWorkload = model.videoWorkload(for: subject.chapters)
         return VStack(alignment: .leading, spacing: AmgiSpacing.xs) {
             HStack {
                 Text(subject.name)
                     .amgiFont(.bodyEmphasis)
                     .foregroundStyle(palette.textPrimary)
                 Spacer()
-                Text("\(tally.videos)/\(tally.chapters) videos · \(tally.qbanks) QBanks")
+                Text("\(tally.videos)/\(tally.chapters) videos · \(tally.qbanks) QBanks" + (subWorkload.totalAdjustedMinutes > 0 ? " · \(hoursLabel(subWorkload.totalAdjustedMinutes))" : ""))
                     .amgiFont(.caption, .monospacedDigits)
                     .foregroundStyle(palette.textSecondary)
                 Image(systemName: "chevron.right")
@@ -874,6 +1027,14 @@ package struct PlanView: View {
         .padding(.vertical, AmgiSpacing.md)
         .frame(minHeight: 56)
         .contentShape(Rectangle())
+    }
+
+    private func hoursLabel(_ minutes: Int) -> String {
+        let h = minutes / 60
+        let m = minutes % 60
+        if h == 0 { return "\(m)m" }
+        if m == 0 { return "\(h)h" }
+        return "\(h)h \(m)m"
     }
 }
 
@@ -888,6 +1049,11 @@ enum PlanSheet: Identifiable, Equatable {
     case logQBank(String)
     case upNextSystems
     case importVideoDurations
+    case paceCalculator
+    case planDay(PlanReminderTargetDay)
+    case eveningWrapUp
+    case chapterSearch
+    case spacedRevisions
 
     var id: String {
         switch self {
@@ -901,6 +1067,11 @@ enum PlanSheet: Identifiable, Equatable {
         case .logQBank(let id): "qbank-\(id)"
         case .upNextSystems: "upNextSystems"
         case .importVideoDurations: "importVideoDurations"
+        case .paceCalculator: "paceCalculator"
+        case .planDay(let target): "planDay-\(target.rawValue)"
+        case .eveningWrapUp: "eveningWrapUp"
+        case .chapterSearch: "chapterSearch"
+        case .spacedRevisions: "spacedRevisions"
         }
     }
 }

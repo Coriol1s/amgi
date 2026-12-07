@@ -508,4 +508,535 @@ public enum PlanMath {
         }
         return count
     }
+
+    // MARK: - Video Workload & Pace Calculator
+
+    public static func remainingVideoWorkload(
+        in state: PlanState,
+        chapters: [PlanChapter]? = nil
+    ) -> VideoWorkload {
+        let imported = state.videoDurations.values.filter { $0 > 0 }
+        let averageRaw = imported.isEmpty ? 45 : max(10, imported.reduce(0, +) / imported.count)
+        let list = chapters ?? state.syllabus.allChapters
+
+        var knownCount = 0
+        var estimatedCount = 0
+        var rawKnown = 0
+        var rawEstimated = 0
+        var adjKnown = 0
+        var adjEstimated = 0
+
+        for chapter in list {
+            guard state.progress[chapter.id].video == nil else { continue }
+            if let raw = state.videoDurations[chapter.id], raw > 0 {
+                knownCount += 1
+                rawKnown += raw
+                adjKnown += state.settings.suggestedVideoMinutes(forRawMinutes: raw)
+            } else {
+                estimatedCount += 1
+                rawEstimated += averageRaw
+                adjEstimated += state.settings.suggestedVideoMinutes(forRawMinutes: averageRaw)
+            }
+        }
+
+        return VideoWorkload(
+            knownCount: knownCount,
+            estimatedCount: estimatedCount,
+            rawKnownMinutes: rawKnown,
+            rawEstimatedMinutes: rawEstimated,
+            knownAdjustedMinutes: adjKnown,
+            estimatedAdjustedMinutes: adjEstimated
+        )
+    }
+
+    public static func studyDaysCount(
+        from start: Date,
+        to end: Date,
+        studyDaysPerWeek: Int,
+        calendar: Calendar = .current
+    ) -> Int {
+        let calDays = max(1, days(from: start, to: end, calendar: calendar))
+        let clamped = max(1, min(7, studyDaysPerWeek))
+        return max(1, Int((Double(calDays) * Double(clamped) / 7.0).rounded(.up)))
+    }
+
+    public static func timeframeProjection(
+        state: PlanState,
+        targetDate: Date,
+        studyDaysPerWeek: Int,
+        includeQBank: Bool,
+        includeFlashcards: Bool,
+        qbankMinutesPerChapter: Int,
+        flashcardsMinutesPerDay: Int,
+        studiedTodaySeconds: TimeInterval = 0,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> TimeframeProjection {
+        let todayStart = calendar.startOfDay(for: now)
+        let targetStart = max(todayStart, calendar.startOfDay(for: targetDate))
+        let calDaysLeft = max(1, days(from: todayStart, to: targetStart, calendar: calendar))
+        let studyDaysLeft = studyDaysCount(from: todayStart, to: targetStart, studyDaysPerWeek: studyDaysPerWeek, calendar: calendar)
+
+        let videoMinutes = remainingVideoWorkload(in: state).totalAdjustedMinutes
+        let qbankChapters = state.syllabus.allChapters.filter { state.progress[$0.id].qbank == nil }.count
+        let qbankMinutes = includeQBank ? qbankChapters * max(5, qbankMinutesPerChapter) : 0
+        let totalSyllabusMinutes = videoMinutes + qbankMinutes
+
+        let syllabusPerDay = totalSyllabusMinutes == 0
+            ? 0
+            : Int((Double(totalSyllabusMinutes) / Double(studyDaysLeft)).rounded(.up))
+        let flashcardsDaily = includeFlashcards ? max(0, flashcardsMinutesPerDay) : 0
+        let requiredDaily = syllabusPerDay + flashcardsDaily
+        let doneToday = Int(max(0, studiedTodaySeconds) / 60)
+        let leftToday = max(0, requiredDaily - doneToday)
+
+        return TimeframeProjection(
+            targetDate: targetStart,
+            calendarDaysLeft: calDaysLeft,
+            studyDaysLeft: studyDaysLeft,
+            remainingVideoMinutes: videoMinutes,
+            remainingQBankChapters: qbankChapters,
+            remainingQBankMinutes: qbankMinutes,
+            flashcardsDailyMinutes: flashcardsDaily,
+            syllabusPerStudyDayMinutes: syllabusPerDay,
+            requiredDailyMinutes: requiredDaily,
+            doneTodayMinutes: doneToday,
+            leftTodayMinutes: leftToday
+        )
+    }
+
+    public static func projectedFinishDate(
+        state: PlanState,
+        dailyMinutes: Int,
+        studyDaysPerWeek: Int,
+        includeQBank: Bool,
+        includeFlashcards: Bool,
+        qbankMinutesPerChapter: Int,
+        flashcardsMinutesPerDay: Int,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Date {
+        let todayStart = calendar.startOfDay(for: now)
+        let videoMinutes = remainingVideoWorkload(in: state).totalAdjustedMinutes
+        let qbankChapters = state.syllabus.allChapters.filter { state.progress[$0.id].qbank == nil }.count
+        let qbankMinutes = includeQBank ? qbankChapters * max(5, qbankMinutesPerChapter) : 0
+        let totalSyllabus = videoMinutes + qbankMinutes
+        guard totalSyllabus > 0 else { return todayStart }
+
+        let flashcardsDaily = includeFlashcards ? max(0, flashcardsMinutesPerDay) : 0
+        let netDaily = max(15, dailyMinutes - flashcardsDaily)
+        let neededStudyDays = Int((Double(totalSyllabus) / Double(netDaily)).rounded(.up))
+        let clampedDaysPerWeek = max(1, min(7, studyDaysPerWeek))
+        let calDays = Int((Double(neededStudyDays) * 7.0 / Double(clampedDaysPerWeek)).rounded(.up))
+        return calendar.date(byAdding: .day, value: max(1, calDays), to: todayStart) ?? todayStart
+    }
+
+    // MARK: - Spaced Chapter Revisions
+
+    public static func dueSpacedRevisions(
+        in state: PlanState,
+        on date: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [SpacedRevisionItem] {
+        let intervals = state.settings.spacedRevisionIntervals.filter { $0 > 0 }
+        guard !intervals.isEmpty else { return [] }
+        let today = calendar.startOfDay(for: date)
+        var due: [SpacedRevisionItem] = []
+
+        for subject in state.syllabus.subjects {
+            for system in subject.systems {
+                for chapter in system.chapters {
+                    let p = state.progress[chapter.id]
+                    guard let completedAt = p.completedAt else { continue }
+                    let stage = p.revisionCount
+                    guard stage < intervals.count else { continue }
+                    let anchor = stage == 0 ? completedAt : (p.lastRevisedAt ?? completedAt)
+                    let interval = intervals[stage]
+                    let anchorDay = calendar.startOfDay(for: anchor)
+                    guard let dueDate = calendar.date(byAdding: .day, value: interval, to: anchorDay) else { continue }
+                    let overdue = days(from: dueDate, to: today, calendar: calendar)
+                    guard overdue >= 0 else { continue }
+                    due.append(
+                        SpacedRevisionItem(
+                            chapterID: chapter.id,
+                            chapterName: chapter.name,
+                            systemName: system.name,
+                            subjectName: subject.name,
+                            stageIndex: stage,
+                            intervalDays: interval,
+                            dueDate: dueDate,
+                            daysOverdue: overdue
+                        )
+                    )
+                }
+            }
+        }
+
+        return due.sorted {
+            if $0.daysOverdue != $1.daysOverdue { return $0.daysOverdue > $1.daysOverdue }
+            if $0.dueDate != $1.dueDate { return $0.dueDate < $1.dueDate }
+            return $0.chapterName < $1.chapterName
+        }
+    }
+
+    // MARK: - Daily Wrap-Up & Planning Draft
+
+    public static func chaptersWorkedOn(
+        day: Date,
+        in state: PlanState,
+        chapterHasCards: (PlanChapter) -> Bool = { $0.tag != nil },
+        calendar: Calendar = .current
+    ) -> [DailyChapterSummary] {
+        var result: [DailyChapterSummary] = []
+
+        for subject in state.syllabus.subjects {
+            for system in subject.systems {
+                for chapter in system.chapters {
+                    let p = state.progress[chapter.id]
+                    let touchedDates = [p.video, p.qbank, p.flashcards, p.notes, p.lastRevisedAt].compactMap { $0 }
+                    let dayTouches = touchedDates.filter { calendar.isDate($0, inSameDayAs: day) }
+                    guard let latest = dayTouches.max() else { continue }
+
+                    result.append(
+                        DailyChapterSummary(
+                            chapterID: chapter.id,
+                            chapterName: chapter.name,
+                            systemName: system.name,
+                            subjectName: subject.name,
+                            videoDone: p.isDone(.video),
+                            qbankDone: p.isDone(.qbank),
+                            flashcardsDone: p.isDone(.flashcards),
+                            hasCards: chapterHasCards(chapter),
+                            qbankResult: p.qbankResult,
+                            isChapterComplete: p.isComplete,
+                            lastTouched: latest
+                        )
+                    )
+                }
+            }
+        }
+
+        return result.sorted { a, b in
+            if a.isChapterComplete != b.isChapterComplete { return a.isChapterComplete }
+            if a.lastTouched != b.lastTouched { return a.lastTouched > b.lastTouched }
+            return a.chapterName < b.chapterName
+        }
+    }
+
+    public static func eveningPacePayoff(
+        state: PlanState,
+        studiedTodaySeconds: TimeInterval = 0,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> EveningPayoff {
+        let todayStart = calendar.startOfDay(for: now)
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: todayStart) ?? now
+        let targetDate = state.settings.effectiveTargetDate ?? calendar.date(byAdding: .month, value: 3, to: tomorrow) ?? tomorrow
+
+        var beforeProgress = state.progress
+        var todayCompleted = 0
+        for (id, var p) in state.progress.chapters {
+            var changed = false
+            if let v = p.video, calendar.isDate(v, inSameDayAs: now) {
+                p.video = nil
+                changed = true
+            }
+            if let q = p.qbank, calendar.isDate(q, inSameDayAs: now) {
+                p.qbank = nil
+                changed = true
+            }
+            if state.progress[id].isComplete,
+               let c = state.progress[id].completedAt,
+               calendar.isDate(c, inSameDayAs: now) {
+                todayCompleted += 1
+            }
+            if changed {
+                beforeProgress.chapters[id] = p.isEmpty ? nil : p
+            }
+        }
+
+        let beforeState = PlanState(
+            settings: state.settings,
+            syllabus: state.syllabus,
+            progress: beforeProgress,
+            videoDurations: state.videoDurations
+        )
+
+        let before = timeframeProjection(
+            state: beforeState,
+            targetDate: targetDate,
+            studyDaysPerWeek: state.settings.studyDaysPerWeek,
+            includeQBank: state.settings.calculatorIncludeQBank,
+            includeFlashcards: state.settings.calculatorIncludeFlashcards,
+            qbankMinutesPerChapter: state.settings.calculatorQBankMinutesPerChapter,
+            flashcardsMinutesPerDay: state.settings.calculatorFlashcardsMinutesPerDay,
+            studiedTodaySeconds: 0,
+            now: tomorrow,
+            calendar: calendar
+        )
+        let after = timeframeProjection(
+            state: state,
+            targetDate: targetDate,
+            studyDaysPerWeek: state.settings.studyDaysPerWeek,
+            includeQBank: state.settings.calculatorIncludeQBank,
+            includeFlashcards: state.settings.calculatorIncludeFlashcards,
+            qbankMinutesPerChapter: state.settings.calculatorQBankMinutesPerChapter,
+            flashcardsMinutesPerDay: state.settings.calculatorFlashcardsMinutesPerDay,
+            studiedTodaySeconds: 0,
+            now: tomorrow,
+            calendar: calendar
+        )
+
+        return EveningPayoff(
+            beforeDailyMinutes: before.requiredDailyMinutes,
+            afterDailyMinutes: after.requiredDailyMinutes,
+            minutesSaved: max(0, before.requiredDailyMinutes - after.requiredDailyMinutes),
+            completedTodayCount: todayCompleted
+        )
+    }
+
+    public static func planDayDraft(
+        targetDay: Date,
+        state: PlanState,
+        tasks: PlanTaskList,
+        tags: SubjectTagList,
+        cardsDue: Int,
+        chapterHasCards: (PlanChapter) -> Bool = { $0.tag != nil },
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [PlanDayDraftItem] {
+        let dayStart = calendar.startOfDay(for: targetDay)
+        let todayStart = calendar.startOfDay(for: now)
+        let alreadyOnTarget = PlanSchedule.planned(on: dayStart, in: tasks, calendar: calendar)
+        let existingKeys = Set(alreadyOnTarget.compactMap { t -> String? in
+            guard let cid = t.chapterID, let k = t.kind else { return nil }
+            return "\(cid)|\(k.rawValue)"
+        })
+
+        var items: [PlanDayDraftItem] = []
+
+        // 1. Carry-overs
+        let carrySource: [PlanTask]
+        if calendar.isDate(dayStart, inSameDayAs: todayStart) {
+            carrySource = PlanSchedule.overdue(in: tasks, progress: state.progress, now: now, calendar: calendar)
+        } else {
+            carrySource = PlanSchedule.tasks(on: todayStart, in: tasks, progress: state.progress, now: now, calendar: calendar)
+                .filter { !$0.isDone(in: state.progress) }
+        }
+        for task in carrySource where !alreadyOnTarget.contains(where: { $0.id == task.id }) {
+            let mins = max(15, task.durationMinutes ?? PlanTask.defaultDuration)
+            items.append(
+                PlanDayDraftItem(
+                    id: "carry-\(task.id)",
+                    title: task.title,
+                    subtitle: "Carry-over · \(mins)m",
+                    durationMinutes: mins,
+                    subjectTagID: task.subjectTagID,
+                    chapterID: task.chapterID,
+                    kind: task.kind,
+                    category: .carryOver(taskID: task.id),
+                    isSelectedByDefault: true
+                )
+            )
+        }
+
+        // 2. Spaced revisions due
+        let revisions = dueSpacedRevisions(in: state, on: dayStart, calendar: calendar)
+        for rev in revisions.prefix(2) {
+            let key = "\(rev.chapterID)|\(PlanItemKind.notes.rawValue)"
+            guard !existingKeys.contains(key) else { continue }
+            items.append(
+                PlanDayDraftItem(
+                    id: "rev-\(rev.chapterID)",
+                    title: "\(rev.chapterName) — Notes Revision",
+                    subtitle: "\(rev.subjectName) · \(rev.intervalDays)d revisit · 20m",
+                    durationMinutes: 20,
+                    subjectTagID: tags.tag(forSubjectName: rev.subjectName)?.id,
+                    chapterID: rev.chapterID,
+                    kind: .notes,
+                    category: .spacedRevision(chapterID: rev.chapterID, intervalDays: rev.intervalDays),
+                    isSelectedByDefault: true
+                )
+            )
+        }
+
+        // 3. Flashcards due
+        let hasFlashcardTask = alreadyOnTarget.contains { $0.kind == .flashcards && $0.chapterID == nil }
+        if cardsDue > 0, !hasFlashcardTask {
+            let mins = max(15, state.settings.calculatorFlashcardsMinutesPerDay)
+            items.append(
+                PlanDayDraftItem(
+                    id: "flashcards-due",
+                    title: "Daily Flashcards Review",
+                    subtitle: "\(cardsDue) due · \(mins)m",
+                    durationMinutes: mins,
+                    subjectTagID: nil,
+                    chapterID: nil,
+                    kind: .flashcards,
+                    category: .flashcardsDue(count: cardsDue),
+                    isSelectedByDefault: true
+                )
+            )
+        }
+
+        // 4. Up Next chapters
+        let targetDaily = state.settings.dailyStudyMinutes > 0 ? state.settings.dailyStudyMinutes : 240
+        var accumulated = items.reduce(0) { $0 + $1.durationMinutes } + alreadyOnTarget.reduce(0) { $0 + ($1.durationMinutes ?? 30) }
+
+        let systemItems = nextPerSystem(in: state, chapterHasCards: chapterHasCards)
+        var addedChapters = 0
+        for item in systemItems {
+            let key = "\(item.chapterID)|\(item.nextKind.rawValue)"
+            guard !existingKeys.contains(key) else { continue }
+            let duration: Int = switch item.nextKind {
+            case .video:
+                state.videoDurations[item.chapterID].map { state.settings.suggestedVideoMinutes(forRawMinutes: $0) } ?? 45
+            case .qbank:
+                state.settings.calculatorQBankMinutesPerChapter
+            case .flashcards:
+                25
+            case .notes:
+                20
+            }
+            let select = addedChapters == 0 || accumulated + duration <= targetDaily
+            accumulated += duration
+            addedChapters += 1
+            items.append(
+                PlanDayDraftItem(
+                    id: "upnext-\(item.chapterID)-\(item.nextKind.rawValue)",
+                    title: PlanTask.chapterTitle(item.chapterName, kind: item.nextKind),
+                    subtitle: "\(item.subjectName) › \(item.systemName) · \(duration)m",
+                    durationMinutes: duration,
+                    subjectTagID: tags.tag(forSubjectName: item.subjectName)?.id,
+                    chapterID: item.chapterID,
+                    kind: item.nextKind,
+                    category: .upNext(chapterID: item.chapterID, kind: item.nextKind),
+                    isSelectedByDefault: select
+                )
+            )
+            if addedChapters >= 5 { break }
+        }
+
+        if addedChapters == 0, let fallback = next(in: state) {
+            let key = "\(fallback.chapterID)|\(fallback.kind.rawValue)"
+            if !existingKeys.contains(key) {
+                let duration = fallback.kind == .video
+                    ? (state.videoDurations[fallback.chapterID].map { state.settings.suggestedVideoMinutes(forRawMinutes: $0) } ?? 45)
+                    : state.settings.calculatorQBankMinutesPerChapter
+                items.append(
+                    PlanDayDraftItem(
+                        id: "fallback-\(fallback.chapterID)-\(fallback.kind.rawValue)",
+                        title: PlanTask.chapterTitle(fallback.chapterName, kind: fallback.kind),
+                        subtitle: "\(fallback.subjectName) › \(fallback.systemName) · \(duration)m",
+                        durationMinutes: duration,
+                        subjectTagID: tags.tag(forSubjectName: fallback.subjectName)?.id,
+                        chapterID: fallback.chapterID,
+                        kind: fallback.kind,
+                        category: .upNext(chapterID: fallback.chapterID, kind: fallback.kind),
+                        isSelectedByDefault: true
+                    )
+                )
+            }
+        }
+
+        return items
+    }
+}
+
+public struct VideoWorkload: Sendable, Equatable {
+    public var knownCount: Int
+    public var estimatedCount: Int
+    public var rawKnownMinutes: Int
+    public var rawEstimatedMinutes: Int
+    public var knownAdjustedMinutes: Int
+    public var estimatedAdjustedMinutes: Int
+
+    public var remainingChapters: Int { knownCount + estimatedCount }
+    public var totalRawMinutes: Int { rawKnownMinutes + rawEstimatedMinutes }
+    public var totalAdjustedMinutes: Int { knownAdjustedMinutes + estimatedAdjustedMinutes }
+
+    public init(
+        knownCount: Int = 0,
+        estimatedCount: Int = 0,
+        rawKnownMinutes: Int = 0,
+        rawEstimatedMinutes: Int = 0,
+        knownAdjustedMinutes: Int = 0,
+        estimatedAdjustedMinutes: Int = 0
+    ) {
+        self.knownCount = knownCount
+        self.estimatedCount = estimatedCount
+        self.rawKnownMinutes = rawKnownMinutes
+        self.rawEstimatedMinutes = rawEstimatedMinutes
+        self.knownAdjustedMinutes = knownAdjustedMinutes
+        self.estimatedAdjustedMinutes = estimatedAdjustedMinutes
+    }
+}
+
+public struct TimeframeProjection: Sendable, Equatable {
+    public var targetDate: Date
+    public var calendarDaysLeft: Int
+    public var studyDaysLeft: Int
+    public var remainingVideoMinutes: Int
+    public var remainingQBankChapters: Int
+    public var remainingQBankMinutes: Int
+    public var flashcardsDailyMinutes: Int
+    public var syllabusPerStudyDayMinutes: Int
+    public var requiredDailyMinutes: Int
+    public var doneTodayMinutes: Int
+    public var leftTodayMinutes: Int
+
+    public var totalSyllabusMinutesLeft: Int { remainingVideoMinutes + remainingQBankMinutes }
+}
+
+public struct SpacedRevisionItem: Sendable, Equatable, Identifiable {
+    public var id: String { chapterID }
+    public var chapterID: String
+    public var chapterName: String
+    public var systemName: String
+    public var subjectName: String
+    public var stageIndex: Int
+    public var intervalDays: Int
+    public var dueDate: Date
+    public var daysOverdue: Int
+}
+
+public struct DailyChapterSummary: Sendable, Equatable, Identifiable {
+    public var id: String { chapterID }
+    public var chapterID: String
+    public var chapterName: String
+    public var systemName: String
+    public var subjectName: String
+    public var videoDone: Bool
+    public var qbankDone: Bool
+    public var flashcardsDone: Bool
+    public var hasCards: Bool
+    public var qbankResult: QBankResult?
+    public var isChapterComplete: Bool
+    public var lastTouched: Date
+}
+
+public struct EveningPayoff: Sendable, Equatable {
+    public var beforeDailyMinutes: Int
+    public var afterDailyMinutes: Int
+    public var minutesSaved: Int
+    public var completedTodayCount: Int
+}
+
+public struct PlanDayDraftItem: Sendable, Equatable, Identifiable {
+    public enum Category: Sendable, Equatable {
+        case carryOver(taskID: String)
+        case spacedRevision(chapterID: String, intervalDays: Int)
+        case flashcardsDue(count: Int)
+        case upNext(chapterID: String, kind: PlanItemKind)
+    }
+
+    public var id: String
+    public var title: String
+    public var subtitle: String
+    public var durationMinutes: Int
+    public var subjectTagID: String?
+    public var chapterID: String?
+    public var kind: PlanItemKind?
+    public var category: Category
+    public var isSelectedByDefault: Bool
 }

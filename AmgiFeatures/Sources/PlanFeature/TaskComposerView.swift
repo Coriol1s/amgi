@@ -157,6 +157,8 @@ struct TaskComposerView: View {
                     let span = parse.durationMinutes ?? (chapterSuggestedVideoMinutes != nil ? duration : nil)
                     let end = span.map { start + $0 }
                     chip(timeRange(start, end), symbol: "clock", color: palette.warning)
+                } else if parse.wantsNextFreeSlot, let slot = suggestedNextFreeSlot {
+                    chip("Next free · \(timeText(slot.startMinutes))", symbol: "sparkles", color: palette.accent)
                 } else if let minutes = parse.durationMinutes {
                     chip(durationText(minutes), symbol: "hourglass", color: palette.warning)
                 } else if let suggested = chapterSuggestedVideoMinutes {
@@ -165,6 +167,16 @@ struct TaskComposerView: View {
             }
             .padding(.vertical, 2)
         }
+    }
+
+    private var suggestedNextFreeSlot: PlanSchedule.FreeSlot? {
+        guard isNew else { return nil }
+        return PlanSchedule.nextFreeSlot(
+            durationMinutes: max(5, duration),
+            existing: model.tasks.tasks,
+            studyStartMinutes: model.state.settings.studyStartMinutes,
+            studyEndMinutes: model.state.settings.studyEndMinutes
+        )
     }
 
     @ViewBuilder
@@ -371,6 +383,21 @@ struct TaskComposerView: View {
             if hasDay {
                 DatePicker("Day", selection: $day, displayedComponents: .date)
                 Toggle("Time", isOn: $hasTime.animation())
+                if !hasTime, isNew, let slot = suggestedNextFreeSlot {
+                    let slotDayText = Calendar.current.isDateInToday(slot.day)
+                        ? timeText(slot.startMinutes)
+                        : "\(slot.day.formatted(.dateTime.weekday(.abbreviated))) \(timeText(slot.startMinutes))"
+                    Button {
+                        day = slot.day
+                        hasDay = true
+                        hasTime = true
+                        start = date(atMinutes: slot.startMinutes)
+                    } label: {
+                        Label("Place at \(slotDayText) (next free)", systemImage: "sparkles")
+                            .amgiFont(.captionBold)
+                            .foregroundStyle(palette.accent)
+                    }
+                }
                 if hasTime {
                     DatePicker("Starts", selection: $start, displayedComponents: .hourAndMinute)
                     let durationBinding = Binding(
@@ -540,16 +567,40 @@ struct TaskComposerView: View {
             chapterID = nil
         }
         if let d = parse.day { day = d; hasDay = true }
-        if let s = parse.startMinutes {
-            hasDay = true
-            hasTime = true
-            start = date(atMinutes: s)
-        }
         if let d = parse.durationMinutes {
             duration = d
             if parse.startMinutes == nil, !hasTime { hasTime = true }
         } else {
             applySuggestedDurationIfAppropriate()
+        }
+        if let s = parse.startMinutes {
+            hasDay = true
+            hasTime = true
+            start = date(atMinutes: s)
+        } else if parse.wantsNextFreeSlot {
+            let probe = PlanTask(title: "", day: parse.day ?? Date(), durationMinutes: max(5, duration))
+            let slot: PlanSchedule.FreeSlot
+            if let requestedDay = parse.day,
+               let resolved = PlanSchedule.rescheduleToDay(
+                   [probe],
+                   day: requestedDay,
+                   allTasks: model.tasks.tasks,
+                   studyStartMinutes: model.state.settings.studyStartMinutes,
+                   studyEndMinutes: model.state.settings.studyEndMinutes
+               )[probe.id] {
+                slot = resolved
+            } else {
+                slot = PlanSchedule.nextFreeSlot(
+                    durationMinutes: max(5, duration),
+                    existing: model.tasks.tasks,
+                    studyStartMinutes: model.state.settings.studyStartMinutes,
+                    studyEndMinutes: model.state.settings.studyEndMinutes
+                )
+            }
+            day = slot.day
+            hasDay = true
+            hasTime = true
+            start = date(atMinutes: slot.startMinutes)
         }
         title = parse.leftover
     }

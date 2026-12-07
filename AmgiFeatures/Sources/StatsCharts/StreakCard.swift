@@ -27,7 +27,7 @@ public struct StreakCard: View {
             contentInsets: EdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16)
         ) {
             HStack(spacing: AmgiSpacing.lg) {
-                flameDisc
+                streakDisc
                 VStack(alignment: .leading, spacing: AmgiSpacing.xxs) {
                     Text("Streak")
                         .amgiFont(.captionBold)
@@ -50,18 +50,18 @@ public struct StreakCard: View {
         }
     }
 
-    private var flameDisc: some View {
+    private var streakDisc: some View {
         Circle()
             .fill(
                 LinearGradient(
-                    colors: [palette.cardStateRelearn, palette.cardStateLearning],
+                    colors: [palette.accent, palette.positive],
                     startPoint: .top,
                     endPoint: .bottom
                 )
             )
             .frame(width: 64, height: 64)
             .overlay {
-                Image(systemName: streak > 0 ? "flame.fill" : "flame")
+                Image(systemName: streak > 0 ? "checkmark.circle.fill" : "checkmark.circle")
                     .amgiFont(.sectionHeading)
                     .foregroundStyle(palette.surfaceElevated)
             }

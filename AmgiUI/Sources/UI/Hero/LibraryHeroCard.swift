@@ -26,6 +26,7 @@ public struct LibraryHeroCard: View {
     let activityPending: Bool
 
     @Environment(\.palette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
 
     public init(
         data: HeroData,
@@ -56,7 +57,7 @@ public struct LibraryHeroCard: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
-                    .tint(.white.opacity(0.22))
+                    .tint(colorScheme == .dark ? palette.accent.opacity(0.26) : .white.opacity(0.22))
                     .foregroundStyle(.white)
                     .disabled(data.totalDue == 0)
 
@@ -73,7 +74,14 @@ public struct LibraryHeroCard: View {
     }
 
     private var heroGradient: AmgiCardBackground {
-        .gradient(
+        if colorScheme == .dark {
+            return .gradient(
+                start: Color(red: 0.071, green: 0.094, blue: 0.157),
+                end: Color(red: 0.051, green: 0.067, blue: 0.114),
+                angle: .degrees(155)
+            )
+        }
+        return .gradient(
             start: palette.accent,
             end: Color(red: 0.37, green: 0.36, blue: 0.91), // #5E5CE6 Apple indigo
             angle: .degrees(155)
@@ -88,17 +96,13 @@ private struct StreakBadge: View {
 
     var body: some View {
         if days > 0 {
-            HStack(spacing: 4) {
-                Image(systemName: "flame.fill")
-                    .amgiFont(size: 12, weight: .bold, relativeTo: .footnote)
-                Text("\(days)")
-                    .amgiFont(size: 14, weight: .semibold, relativeTo: .footnote)
-                    .monospacedDigit()
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .foregroundStyle(.white)
-            .background(.white.opacity(0.22), in: Capsule())
+            Text("\(days)d")
+                .amgiFont(size: 14, weight: .semibold, relativeTo: .footnote)
+                .monospacedDigit()
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .foregroundStyle(.white)
+                .background(.white.opacity(0.16), in: Capsule())
         }
     }
 }

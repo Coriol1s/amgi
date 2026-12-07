@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.54",
+          "buildVersion": "54",
+          "date": "2026-12-07T21:00:41Z",
+          "localizedDescription": "Mark PlanNotifications constants nonisolated for notification delegate",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-54/Vitals.ipa",
+          "size": 23545079,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.50",
           "buildVersion": "50",
           "date": "2026-12-05T21:34:56Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Fix: move openedChapterByDeckID to PlanModel body and split FocusFlows",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-46/Vitals.ipa",
           "size": 22790494,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.44",
-          "buildVersion": "44",
-          "date": "2026-12-05T15:25:13Z",
-          "localizedDescription": "Calendar: blocks never overlap, even short ones or ones with studying\n\nOverlap is now judged on what is drawn: the minimum block height and the\nstudied blocks count, so stacked events get their own columns. Same for\nthe Tasks widget's timeline.",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-44/Vitals.ipa",
-          "size": 22738505,
           "minOSVersion": "18.0"
         }
       ],

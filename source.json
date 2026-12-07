@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.56",
+          "buildVersion": "56",
+          "date": "2026-12-07T23:02:29Z",
+          "localizedDescription": "Fix PlanChapter decoding, SyllabusBuilder.normalise visibility, and QBank ForEach grouping",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-56/Vitals.ipa",
+          "size": 23891119,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.54",
           "buildVersion": "54",
           "date": "2026-12-07T21:00:41Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Exclude new cards from Due today (toggle) + QBank Subject/System/Chapter input\n\n- Due today: exclude unseen new cards by default across Library, Plan,\n  Reader Study, and Home Screen widgets, with a toggle in Settings ›\n  Review ('Include new cards in Due today').\n- Add QBank questions not in notes: add Subject, System, and Chapter\n  fields (pick from syllabus menus or type custom names) on the start,\n  review, and per-question edit screens.",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-48/Vitals.ipa",
           "size": 22857489,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.46",
-          "buildVersion": "46",
-          "date": "2026-12-05T17:15:10Z",
-          "localizedDescription": "Fix: move openedChapterByDeckID to PlanModel body and split FocusFlows",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-46/Vitals.ipa",
-          "size": 22790494,
           "minOSVersion": "18.0"
         }
       ],

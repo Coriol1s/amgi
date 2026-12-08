@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.63",
+          "buildVersion": "63",
+          "date": "2026-12-08T19:50:08Z",
+          "localizedDescription": "Option 1 Markdown/JSON QBank+Schema import & export, General system preservation, and strict Schema-to-flashcard matching",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-63/Vitals.ipa",
+          "size": 24383211,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.62",
           "buildVersion": "62",
           "date": "2026-12-08T12:51:25Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Fix PlanChapter decoding, SyllabusBuilder.normalise visibility, and QBank ForEach grouping",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-56/Vitals.ipa",
           "size": 23891119,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.54",
-          "buildVersion": "54",
-          "date": "2026-12-07T21:00:41Z",
-          "localizedDescription": "Mark PlanNotifications constants nonisolated for notification delegate",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-54/Vitals.ipa",
-          "size": 23545079,
           "minOSVersion": "18.0"
         }
       ],

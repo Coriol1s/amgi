@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.57",
+          "buildVersion": "57",
+          "date": "2026-12-08T08:53:33Z",
+          "localizedDescription": "Add QBank OCR/Schema matcher, system-aware Plan Day, hide redundant QBank checkmarks, and apply Medical Title Case",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-57/Vitals.ipa",
+          "size": 24173400,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.56",
           "buildVersion": "56",
           "date": "2026-12-07T23:02:29Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Add huge flipclock, brown noise, break & chapter chaining, per-system Up Next, study hour goals, and free-time scheduling",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-49/Vitals.ipa",
           "size": 23097586,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.48",
-          "buildVersion": "48",
-          "date": "2026-12-05T18:19:06Z",
-          "localizedDescription": "Exclude new cards from Due today (toggle) + QBank Subject/System/Chapter input\n\n- Due today: exclude unseen new cards by default across Library, Plan,\n  Reader Study, and Home Screen widgets, with a toggle in Settings ›\n  Review ('Include new cards in Due today').\n- Add QBank questions not in notes: add Subject, System, and Chapter\n  fields (pick from syllabus menus or type custom names) on the start,\n  review, and per-question edit screens.",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-48/Vitals.ipa",
-          "size": 22857489,
           "minOSVersion": "18.0"
         }
       ],

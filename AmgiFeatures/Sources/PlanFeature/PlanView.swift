@@ -10,6 +10,7 @@ package import AnkiKit
 import AppCore
 import AppShared
 import Dependencies
+package import Foundation
 package import SwiftUI
 import Theme
 import UI
@@ -316,11 +317,12 @@ package struct PlanView: View {
                 }
 
                 let tally = model.tally
-                if tally.chapters > 0 {
+                if tally.chapters > 0 || !model.state.syllabus.subjects.isEmpty {
+                    let overallFrac = PlanMath.overallFraction(in: model.state)
                     let workload = model.videoWorkload
                     VStack(alignment: .leading, spacing: AmgiSpacing.xs) {
                         HStack {
-                            Text("Syllabus \(tally.fraction.percentText)")
+                            Text("Syllabus \(overallFrac.percentText)")
                                 .amgiFont(.captionBold)
                             Spacer()
                             Text("\(tally.complete) of \(tally.chapters) chapters · \(hoursLabel(workload.totalAdjustedMinutes)) video left")
@@ -330,7 +332,7 @@ package struct PlanView: View {
                                 .minimumScaleFactor(0.8)
                         }
                         .foregroundStyle(palette.textPrimary)
-                        PlanBar(value: tally.fraction, color: palette.accent, height: 6)
+                        PlanBar(value: overallFrac, color: palette.accent, height: 6)
                         paceLine
 
                         Divider().padding(.vertical, 2)
@@ -629,6 +631,7 @@ package struct PlanView: View {
                         videoDone: item.videoDone,
                         qbankDone: item.qbankDone,
                         flashcardsDone: item.flashcardsDone,
+                        showQBank: !item.usesIndependentQBank,
                         showFlashcards: item.hasCards
                     )
                 }
@@ -718,15 +721,17 @@ package struct PlanView: View {
         }
         .buttonStyle(.bordered)
         .tint(palette.accent)
-        Button {
-            sheet = .logQBank(item.chapterID)
-        } label: {
-            Label("Log QBank", systemImage: "list.bullet.clipboard")
-                .amgiFont(.bodyEmphasis)
-                .frame(maxWidth: .infinity, minHeight: 44)
+        if model.state.syllabus.location(of: item.chapterID)?.subject.usesIndependentQBank != true {
+            Button {
+                sheet = .logQBank(item.chapterID)
+            } label: {
+                Label("Log QBank", systemImage: "list.bullet.clipboard")
+                    .amgiFont(.bodyEmphasis)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .tint(palette.accent)
         }
-        .buttonStyle(.bordered)
-        .tint(palette.accent)
     }
 
     private var emptySyllabusCard: some View {
@@ -942,7 +947,7 @@ package struct PlanView: View {
                 VStack(spacing: 0) {
                     ForEach(model.state.syllabus.subjects) { subject in
                         NavigationLink {
-                            SubjectView(model: model, subjectID: subject.id)
+                            SubjectView(model: model, subjectID: subject.id, onStudyDeck: onStudyDeck)
                         } label: {
                             subjectRow(subject)
                         }
@@ -963,10 +968,12 @@ package struct PlanView: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: AmgiSpacing.sm)], spacing: AmgiSpacing.sm) {
             ForEach(model.state.syllabus.subjects) { subject in
                 let tally = PlanMath.tally(subject.chapters, progress: model.state.progress)
+                let qb = PlanMath.qbankTally(for: subject, progress: model.state.progress)
+                let frac = PlanMath.subjectFraction(subject, progress: model.state.progress)
                 let subWorkload = model.videoWorkload(for: subject.chapters)
-                let done = tally.chapters > 0 && tally.complete == tally.chapters
+                let done = (tally.chapters > 0 || qb.modulesTotal > 0) && frac >= 1
                 NavigationLink {
-                    SubjectView(model: model, subjectID: subject.id)
+                    SubjectView(model: model, subjectID: subject.id, onStudyDeck: onStudyDeck)
                 } label: {
                     ZStack(alignment: .bottom) {
                         RoundedRectangle(cornerRadius: AmgiRadius.hero, style: .continuous).fill(palette.surface)
@@ -975,7 +982,7 @@ package struct PlanView: View {
                                 Spacer(minLength: 0)
                                 Rectangle()
                                     .fill((done ? palette.positive : palette.accent).opacity(0.22))
-                                    .frame(height: geo.size.height * tally.fraction)
+                                    .frame(height: geo.size.height * frac)
                             }
                         }
                         .clipShape(RoundedRectangle(cornerRadius: AmgiRadius.hero, style: .continuous))
@@ -985,7 +992,7 @@ package struct PlanView: View {
                                 .multilineTextAlignment(.center)
                                 .lineLimit(2)
                                 .minimumScaleFactor(0.8)
-                            Text(done ? "Done" : (subWorkload.totalAdjustedMinutes > 0 ? "\(tally.fraction.percentText) · \(hoursLabel(subWorkload.totalAdjustedMinutes))" : tally.fraction.percentText))
+                            Text(done ? "Done" : (subWorkload.totalAdjustedMinutes > 0 ? "\(frac.percentText) · \(hoursLabel(subWorkload.totalAdjustedMinutes))" : frac.percentText))
                                 .amgiFont(.micro, .monospacedDigits)
                                 .foregroundStyle(done ? palette.positive : palette.textSecondary)
                                 .lineLimit(1)
@@ -1004,28 +1011,31 @@ package struct PlanView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(subject.name), \(tally.fraction.percentText) done")
+                .accessibilityLabel("\(subject.name), \(frac.percentText) done")
             }
         }
     }
 
     private func subjectRow(_ subject: PlanSubject) -> some View {
         let tally = PlanMath.tally(subject.chapters, progress: model.state.progress)
+        let qb = PlanMath.qbankTally(for: subject, progress: model.state.progress)
+        let frac = PlanMath.subjectFraction(subject, progress: model.state.progress)
         let subWorkload = model.videoWorkload(for: subject.chapters)
+        let done = (tally.chapters > 0 || qb.modulesTotal > 0) && frac >= 1
         return VStack(alignment: .leading, spacing: AmgiSpacing.xs) {
             HStack {
                 Text(subject.name)
                     .amgiFont(.bodyEmphasis)
                     .foregroundStyle(palette.textPrimary)
                 Spacer()
-                Text("\(tally.videos)/\(tally.chapters) videos · \(tally.qbanks) QBanks" + (subWorkload.totalAdjustedMinutes > 0 ? " · \(hoursLabel(subWorkload.totalAdjustedMinutes))" : ""))
+                Text("\(tally.videos)/\(tally.chapters) videos · \(qb.modulesDone)/\(qb.modulesTotal) QBanks" + (subWorkload.totalAdjustedMinutes > 0 ? " · \(hoursLabel(subWorkload.totalAdjustedMinutes))" : ""))
                     .amgiFont(.caption, .monospacedDigits)
                     .foregroundStyle(palette.textSecondary)
                 Image(systemName: "chevron.right")
                     .amgiFont(.captionBold)
                     .foregroundStyle(palette.textTertiary)
             }
-            PlanBar(value: tally.fraction, color: tally.complete == tally.chapters && tally.chapters > 0 ? palette.positive : palette.accent)
+            PlanBar(value: frac, color: done ? palette.positive : palette.accent)
         }
         .padding(.horizontal, AmgiSpacing.lg)
         .padding(.vertical, AmgiSpacing.md)

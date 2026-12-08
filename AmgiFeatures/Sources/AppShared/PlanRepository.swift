@@ -168,21 +168,102 @@ public enum PlanRepository {
                 result: done ? result : nil,
                 updatedAt: now
             )
-            if done {
-                for chapterID in linkedChapterIDs {
-                    var cp = progress[chapterID]
-                    if cp.qbank == nil { cp.set(.qbank, done: true, at: now) }
-                    if let result { cp.qbankResult = result }
-                    cp.updatedAt = now
-                    progress[chapterID] = cp
-                }
-            }
         }
     }
 
     public static func allCollectionTags() async -> [String] {
         @Dependency(\.planDataClient) var client
         return (try? await client.allTags()) ?? []
+    }
+
+    /// Queries the local Anki collection (`noteTags`) for each Schema topic extracted from
+    /// a Marrow QBank module and returns the top 1...3 lecture chapters weighted by specificity
+    /// (IDF) and same-system affinity.
+    public static func matchQBankSchemaToChapters(
+        schemaTopics: [String],
+        in subject: PlanSubject,
+        preferredSystemID: String?
+    ) async -> [String] {
+        guard !schemaTopics.isEmpty, !subject.chapters.isEmpty else { return [] }
+        @Dependency(\.planDataClient) var client
+
+        var chaptersByTag: [String: [String]] = [:]
+        var chapterSystemByID: [String: String] = [:]
+        for sys in subject.systems {
+            for ch in sys.chapters {
+                chapterSystemByID[ch.id] = sys.id
+                for t in ch.allTags {
+                    chaptersByTag[t.lowercased(), default: []].append(ch.id)
+                }
+            }
+        }
+        guard !chaptersByTag.isEmpty else { return [] }
+
+        // Scope search to the subject's Anki cards when available.
+        let subjectScope: String = {
+            if let firstTag = chaptersByTag.keys.first {
+                let parts = firstTag.components(separatedBy: "::")
+                if parts.count >= 2 {
+                    return "\"tag:\(parts[0])::\(parts[1])::*\" "
+                }
+            }
+            return ""
+        }()
+
+        // Build up to 18 unique specific search terms across the module's Schema list.
+        var searchTerms: [(topicIdx: Int, term: String)] = []
+        var seenTerms = Set<String>()
+        for (idx, topic) in schemaTopics.enumerated() {
+            for term in QBankIndexExtractor.schemaSearchTerms(from: topic) {
+                let lower = term.lowercased()
+                guard seenTerms.insert(lower).inserted else { continue }
+                searchTerms.append((idx, term))
+                if searchTerms.count >= 18 { break }
+            }
+            if searchTerms.count >= 18 { break }
+        }
+        guard !searchTerms.isEmpty else { return [] }
+
+        var chapterScore: [String: Double] = [:]
+        var chapterMatchedTopics: [String: Set<Int>] = [:]
+
+        for item in searchTerms {
+            let escaped = String(item.term.map { "\"*_:\\()".contains($0) ? " " : $0 })
+                .trimmingCharacters(in: .whitespaces)
+            guard !escaped.isEmpty else { continue }
+            let query = "\(subjectScope)\"\(escaped)\""
+            let tagLists = (try? await client.noteTags(query, 80)) ?? []
+            var hitChapters = Set<String>()
+            for tagLine in tagLists {
+                for rawTag in tagLine.split(whereSeparator: \.isWhitespace) {
+                    if let cids = chaptersByTag[String(rawTag).lowercased()] {
+                        hitChapters.formUnion(cids)
+                    }
+                }
+            }
+            guard !hitChapters.isEmpty else { continue }
+            // Inverse-document-frequency weight so common words ("Insulin") don't over-match.
+            let idf = 1.0 / log2(2.0 + Double(hitChapters.count))
+            for cid in hitChapters {
+                let sysBoost = (preferredSystemID != nil && chapterSystemByID[cid] == preferredSystemID) ? 0.18 : 0.0
+                chapterScore[cid, default: 0] += idf + sysBoost
+                chapterMatchedTopics[cid, default: []].insert(item.topicIdx)
+            }
+        }
+
+        let ranked = chapterScore
+            .filter { cid, score in
+                let topicsHit = chapterMatchedTopics[cid]?.count ?? 0
+                return score >= 0.72 || topicsHit >= 2
+            }
+            .sorted { a, b in
+                if a.value != b.value { return a.value > b.value }
+                return (chapterMatchedTopics[a.key]?.count ?? 0) > (chapterMatchedTopics[b.key]?.count ?? 0)
+            }
+            .prefix(3)
+            .map(\.key)
+
+        return ranked
     }
 
     public static func saveSyllabusAndProgress(

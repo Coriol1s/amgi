@@ -45,6 +45,7 @@ public struct PlanTask: Codable, Sendable, Identifiable, Equatable {
     /// When set, this task is "do `kind` for `chapterID`", and it counts as
     /// done when the chapter's progress says so.
     public var chapterID: String?
+    public var qbankModuleID: String?
     public var kind: PlanItemKind?
     /// Completion of a task that is not tied to a chapter.
     public var completedAt: Date?
@@ -61,6 +62,7 @@ public struct PlanTask: Codable, Sendable, Identifiable, Equatable {
         priority: Int = 4,
         repeats: PlanTaskRepeat = .never,
         chapterID: String? = nil,
+        qbankModuleID: String? = nil,
         kind: PlanItemKind? = nil,
         completedAt: Date? = nil,
         createdAt: Date = Date()
@@ -74,6 +76,7 @@ public struct PlanTask: Codable, Sendable, Identifiable, Equatable {
         self.priority = priority
         self.repeats = repeats
         self.chapterID = chapterID
+        self.qbankModuleID = qbankModuleID
         self.kind = kind
         self.completedAt = completedAt
         self.createdAt = createdAt
@@ -81,6 +84,7 @@ public struct PlanTask: Codable, Sendable, Identifiable, Equatable {
     }
 
     public var isChapterTask: Bool { chapterID != nil && kind != nil }
+    public var isQBankModuleTask: Bool { qbankModuleID != nil }
 
     public static let defaultDuration = 30
 
@@ -102,14 +106,16 @@ public struct PlanTask: Codable, Sendable, Identifiable, Equatable {
         return calendar.date(byAdding: .minute, value: start, to: calendar.startOfDay(for: day))
     }
 
-    /// Done state, reading chapter progress for syllabus tasks.
+    /// Done state, reading QBank module or chapter progress for syllabus tasks.
     public func isDone(in progress: PlanProgress) -> Bool {
+        if let qbankModuleID { return progress[qbankModule: qbankModuleID].isDone }
         if let chapterID, let kind { return progress[chapterID].isDone(kind) }
         return completedAt != nil
     }
 
     /// When it was done, for "planned vs done" counts.
     public func doneDate(in progress: PlanProgress) -> Date? {
+        if let qbankModuleID { return progress[qbankModule: qbankModuleID].completedAt }
         if let chapterID, let kind { return progress[chapterID].date(for: kind) }
         return completedAt
     }
@@ -138,6 +144,11 @@ public extension PlanTask {
     /// "01 Diarrhea — Video".
     static func chapterTitle(_ chapterName: String, kind: PlanItemKind) -> String {
         "\(chapterName) — \(kind.title)"
+    }
+
+    /// "General Principles of Endocrinology — QBank".
+    static func qbankModuleTitle(_ moduleTitle: String) -> String {
+        "\(moduleTitle) — QBank"
     }
 }
 

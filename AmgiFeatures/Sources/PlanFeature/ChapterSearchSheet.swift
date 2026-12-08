@@ -113,7 +113,8 @@ struct GlobalChapterSearchView: View {
 
     private func row(_ entry: Entry) -> some View {
         let p = model.progress(entry.chapter.id)
-        let nextKind: PlanItemKind = p.video == nil ? .video : (p.qbank == nil ? .qbank : .notes)
+        let hideChapterQBank = entry.subject.usesIndependentQBank
+        let nextKind: PlanItemKind = p.video == nil ? .video : ((!hideChapterQBank && p.qbank == nil) ? .qbank : .notes)
         let subjectColor = model.color(for: model.subjectTags.tag(forSubjectName: entry.subject.name)) ?? palette.accent
 
         return HStack(spacing: AmgiSpacing.sm) {
@@ -142,6 +143,7 @@ struct GlobalChapterSearchView: View {
                 videoDone: p.isDone(.video),
                 qbankDone: p.isDone(.qbank),
                 flashcardsDone: p.isDone(.flashcards),
+                showQBank: !hideChapterQBank,
                 showFlashcards: true,
                 size: 22
             )
@@ -158,9 +160,11 @@ struct GlobalChapterSearchView: View {
                 Button(p.video == nil ? "Mark Video Watched" : "Unmark Video", systemImage: "play.rectangle") {
                     Task { await model.toggle(.video, chapterID: entry.chapter.id) }
                 }
-                Button("Log QBank Score…", systemImage: "list.bullet.clipboard") {
-                    dismiss()
-                    onLogQBank(entry.chapter.id)
+                if !hideChapterQBank {
+                    Button("Log QBank Score…", systemImage: "list.bullet.clipboard") {
+                        dismiss()
+                        onLogQBank(entry.chapter.id)
+                    }
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")

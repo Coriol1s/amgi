@@ -7,6 +7,7 @@
 //  1-tap syllabus repair & editing.
 //
 
+import AnkiKit
 import AppCore
 import AppShared
 import Foundation
@@ -17,6 +18,7 @@ import UI
 struct SubjectView: View {
     let model: PlanModel
     let subjectID: String
+    var onStudyDeck: ((DeckID) -> Void)? = nil
 
     @Environment(\.palette) private var palette
     @State private var sectionTab: SubjectSectionTab = .lectures
@@ -26,6 +28,8 @@ struct SubjectView: View {
     @State private var linkingQBankModuleID: String?
     @State private var showImportDurations = false
     @State private var showImportQBank = false
+    @State private var showImportSchema = false
+    @State private var showQBankEditor = false
     @State private var showSyllabusEditor = false
     @State private var showAddQBankModule = false
     @State private var filter: ChapterFilter = .all
@@ -106,9 +110,19 @@ struct SubjectView: View {
                                 Label("Edit / Fix Lecture List", systemImage: "slider.horizontal.3")
                             }
                             Button {
+                                showQBankEditor = true
+                            } label: {
+                                Label("Edit / Fix QBank List", systemImage: "list.bullet.clipboard")
+                            }
+                            Button {
                                 showImportQBank = true
                             } label: {
-                                Label("Import QBank Screen Recording", systemImage: "record.circle")
+                                Label("Import QBank List Recording", systemImage: "record.circle")
+                            }
+                            Button {
+                                showImportSchema = true
+                            } label: {
+                                Label("Import QBank Schema Topics", systemImage: "list.bullet.indent")
                             }
                             Button {
                                 showImportDurations = true
@@ -176,6 +190,16 @@ struct SubjectView: View {
         .sheet(isPresented: $showImportQBank) {
             NavigationStack {
                 QBankIndexImportView(model: model, initialSubjectID: subjectID)
+            }
+        }
+        .sheet(isPresented: $showImportSchema) {
+            NavigationStack {
+                QBankIndexImportView(model: model, initialSubjectID: subjectID, initialKind: .schemaTopics)
+            }
+        }
+        .sheet(isPresented: $showQBankEditor) {
+            NavigationStack {
+                SubjectQBankEditorView(model: model, subjectID: subjectID)
             }
         }
         .sheet(isPresented: $showSyllabusEditor) {
@@ -284,9 +308,12 @@ struct SubjectView: View {
         }
 
         Section {
+            let visibleFilters = ChapterFilter.allCases.filter {
+                !(subject.usesIndependentQBank && $0 == .needsQBank)
+            }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: AmgiSpacing.xs) {
-                    ForEach(ChapterFilter.allCases) { item in
+                    ForEach(visibleFilters) { item in
                         let active = filter == item
                         Button {
                             withAnimation(AmgiMotion.quick) {
@@ -320,7 +347,7 @@ struct SubjectView: View {
                             chapterRow(chapter, in: subject)
                         }
                     } label: {
-                        systemLabel(system)
+                        systemLabel(system, in: subject)
                     }
                 }
             }
@@ -337,7 +364,7 @@ struct SubjectView: View {
                     Text("No QBank modules recorded yet")
                         .amgiFont(.bodyEmphasis)
                         .foregroundStyle(palette.textPrimary)
-                    Text("QBank topics don't always match lectures 1:1. Upload a screen recording of Marrow's QBank list for \(subject.name) to track exact module titles, MCQ counts, and links to lectures.")
+                    Text("QBank topics don't always match lectures 1:1. Upload a screen recording of Marrow's QBank list for \(subject.name) to track exact module titles, MCQ counts, and system progress.")
                         .amgiFont(.caption)
                         .foregroundStyle(palette.textSecondary)
                     HStack(spacing: AmgiSpacing.sm) {
@@ -361,6 +388,31 @@ struct SubjectView: View {
                 .padding(.vertical, AmgiSpacing.xs)
             }
         } else {
+            let dupModules = QBankIndexExtractor.duplicateModuleGroupCount(in: subject)
+            let noisyModules = QBankIndexExtractor.suspiciousModuleCount(in: subject)
+            if dupModules > 0 || noisyModules > 0 {
+                Section {
+                    HStack(spacing: AmgiSpacing.sm) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("QBank list needs cleanup")
+                                .amgiFont(.captionBold)
+                                .foregroundStyle(palette.warning)
+                            Text("\(dupModules) duplicate group\(dupModules == 1 ? "" : "s") · \(noisyModules) noisy OCR row\(noisyModules == 1 ? "" : "s")")
+                                .amgiFont(.micro)
+                                .foregroundStyle(palette.textSecondary)
+                        }
+                        Spacer()
+                        Button("Fix") {
+                            showQBankEditor = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(palette.warning)
+                        .amgiFont(.captionBold)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+
             let grouped = groupedQBankModules(subject.qbankModules)
             ForEach(grouped) { group in
                 Section {
@@ -373,6 +425,16 @@ struct SubjectView: View {
             }
 
             Section {
+                Button {
+                    showQBankEditor = true
+                } label: {
+                    Label("Edit / Fix QBank List & Map Systems", systemImage: "slider.horizontal.3")
+                }
+                Button {
+                    showImportSchema = true
+                } label: {
+                    Label("Import Marrow Schema Topics", systemImage: "list.bullet.indent")
+                }
                 Button {
                     showImportQBank = true
                 } label: {
@@ -405,7 +467,9 @@ struct SubjectView: View {
     private func qbankRow(_ mod: PlanQBankModule, in subject: PlanSubject) -> some View {
         let mp = model.qbankProgress(mod.id)
         let isDone = model.isQBankModuleDone(mod)
-        let linkedCount = mod.linkedChapterIDs.count
+        let mappedSysName = subject.resolvedSystemID(for: mod).flatMap { sid in
+            subject.systems.first(where: { $0.id == sid })?.name
+        }
 
         return HStack(spacing: AmgiSpacing.sm) {
             VStack(alignment: .leading, spacing: 3) {
@@ -431,8 +495,18 @@ struct SubjectView: View {
                     } else if isDone {
                         Text("Completed").foregroundStyle(palette.positive)
                     }
-                    Text(linkedCount == 0 ? "Standalone" : "\(linkedCount) lecture\(linkedCount == 1 ? "" : "s")")
-                        .foregroundStyle(linkedCount == 0 ? palette.textTertiary : palette.info)
+                    if let mappedSysName,
+                       SyllabusBuilder.normalise(mappedSysName) != SyllabusBuilder.normalise(mod.systemName ?? "") {
+                        Text("→ \(mappedSysName)")
+                            .foregroundStyle(palette.info)
+                    }
+                    if !mod.schemaTopics.isEmpty {
+                        Text("\(mod.schemaTopics.count) schema")
+                            .foregroundStyle(palette.cardStateMature)
+                    } else if !mod.linkedChapterIDs.isEmpty {
+                        Text("\(mod.linkedChapterIDs.count) lecture\(mod.linkedChapterIDs.count == 1 ? "" : "s")")
+                            .foregroundStyle(palette.info)
+                    }
                 }
                 .amgiFont(.micro, .monospacedDigits)
             }
@@ -466,6 +540,19 @@ struct SubjectView: View {
                 Label("Log Score", systemImage: "list.bullet.clipboard")
             }
             .tint(palette.warning)
+
+            if let onStudyDeck, !mod.schemaTopics.isEmpty || !mod.linkedChapterIDs.isEmpty {
+                Button {
+                    Task {
+                        if let deck = await model.qbankSchemaDeck(for: mod, in: subject) {
+                            onStudyDeck(deck)
+                        }
+                    }
+                } label: {
+                    Label("Study Cards", systemImage: "rectangle.stack")
+                }
+                .tint(palette.cardStateMature)
+            }
         }
     }
 
@@ -477,10 +564,14 @@ struct SubjectView: View {
 
     // MARK: - Lecture Rows
 
-    private func systemLabel(_ system: PlanSystem) -> some View {
+    private func systemLabel(_ system: PlanSystem, in subject: PlanSubject) -> some View {
         let tally = PlanMath.tally(system.chapters, progress: model.state.progress)
         let sysWorkload = model.videoWorkload(for: system.chapters)
-        let complete = tally.chapters > 0 && tally.complete == tally.chapters
+        let doneCount = subject.usesIndependentQBank ? tally.videos : tally.complete
+        let barFraction = subject.usesIndependentQBank
+            ? (tally.chapters > 0 ? Double(tally.videos) / Double(tally.chapters) : 0)
+            : tally.fraction
+        let complete = tally.chapters > 0 && doneCount == tally.chapters
         return VStack(alignment: .leading, spacing: AmgiSpacing.xs) {
             HStack {
                 Text(system.name)
@@ -492,12 +583,12 @@ struct SubjectView: View {
                         .amgiFont(.micro)
                         .foregroundStyle(palette.positive)
                 } else {
-                    Text("\(tally.complete)/\(tally.chapters)" + (sysWorkload.totalAdjustedMinutes > 0 ? " · \(hoursLabel(sysWorkload.totalAdjustedMinutes))" : ""))
+                    Text("\(doneCount)/\(tally.chapters)" + (sysWorkload.totalAdjustedMinutes > 0 ? " · \(hoursLabel(sysWorkload.totalAdjustedMinutes))" : ""))
                         .amgiFont(.caption, .monospacedDigits)
                         .foregroundStyle(palette.textSecondary)
                 }
             }
-            PlanBar(value: tally.fraction, color: complete ? palette.positive : palette.accent, height: 5)
+            PlanBar(value: barFraction, color: complete ? palette.positive : palette.accent, height: 5)
         }
         .padding(.vertical, AmgiSpacing.xs)
     }
@@ -514,6 +605,7 @@ struct SubjectView: View {
         let p = model.progress(chapter.id)
         let cards = model.chapterCards[chapter.id]
         let linkedModules = subject.qbankModules.filter { $0.linkedChapterIDs.contains(chapter.id) }
+        let hideChapterQBank = subject.usesIndependentQBank
 
         return HStack(spacing: AmgiSpacing.xs) {
             VStack(alignment: .leading, spacing: 2) {
@@ -526,11 +618,13 @@ struct SubjectView: View {
                         Label("\(videoMins)m", systemImage: "film")
                             .foregroundStyle(palette.textSecondary)
                     }
-                    if let result = p.qbankResult {
-                        Text("QBank \(result.correct)/\(result.total)")
-                            .foregroundStyle(result.fraction >= 0.6 ? palette.positive : palette.danger)
-                    } else if p.qbank != nil {
-                        Text("QBank done").foregroundStyle(palette.positive)
+                    if !hideChapterQBank {
+                        if let result = p.qbankResult {
+                            Text("QBank \(result.correct)/\(result.total)")
+                                .foregroundStyle(result.fraction >= 0.6 ? palette.positive : palette.danger)
+                        } else if p.qbank != nil {
+                            Text("QBank done").foregroundStyle(palette.positive)
+                        }
                     }
                     if let firstLinked = linkedModules.first {
                         Text("Q: \(firstLinked.title)")
@@ -554,15 +648,17 @@ struct SubjectView: View {
                 }
                 Text("Video").amgiFont(.micro).foregroundStyle(palette.textTertiary)
             }
-            VStack(spacing: 0) {
-                PlanCheckButton(isOn: p.qbank != nil, label: "QBank done: \(chapter.name)", tint: palette.warning) {
-                    if p.qbank != nil {
-                        Task { await model.set(.qbank, chapterID: chapter.id, done: false, result: nil) }
-                    } else {
-                        qbankChapter = chapter.id
+            if !hideChapterQBank {
+                VStack(spacing: 0) {
+                    PlanCheckButton(isOn: p.qbank != nil, label: "QBank done: \(chapter.name)", tint: palette.warning) {
+                        if p.qbank != nil {
+                            Task { await model.set(.qbank, chapterID: chapter.id, done: false, result: nil) }
+                        } else {
+                            qbankChapter = chapter.id
+                        }
                     }
+                    Text("QBank").amgiFont(.micro).foregroundStyle(palette.textTertiary)
                 }
-                Text("QBank").amgiFont(.micro).foregroundStyle(palette.textTertiary)
             }
         }
         .padding(.vertical, 2)
@@ -575,12 +671,14 @@ struct SubjectView: View {
             .tint(palette.accent)
         }
         .swipeActions(edge: .trailing) {
-            Button {
-                qbankChapter = chapter.id
-            } label: {
-                Label("Log QBank", systemImage: "list.bullet.clipboard")
+            if !hideChapterQBank {
+                Button {
+                    qbankChapter = chapter.id
+                } label: {
+                    Label("Log QBank", systemImage: "list.bullet.clipboard")
+                }
+                .tint(palette.warning)
             }
-            .tint(palette.warning)
             Button {
                 showSyllabusEditor = true
             } label: {
@@ -612,8 +710,8 @@ private struct LogQBankModuleView: View {
                 Text(module.title)
                     .amgiFont(.bodyEmphasis)
                     .foregroundStyle(palette.textPrimary)
-                if !module.linkedChapterIDs.isEmpty {
-                    Text("Also marks QBank done for \(module.linkedChapterIDs.count) linked lecture\(module.linkedChapterIDs.count == 1 ? "" : "s").")
+                if module.questionCount > 0 {
+                    Text("\(module.questionCount) MCQs")
                         .amgiFont(.caption)
                         .foregroundStyle(palette.textSecondary)
                 }

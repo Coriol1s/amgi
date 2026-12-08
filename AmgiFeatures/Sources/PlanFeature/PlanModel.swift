@@ -197,6 +197,19 @@ package final class PlanModel {
         if let syllabus = try? await PlanRepository.refreshSyllabusFromTags(state.syllabus), syllabus != state.syllabus {
             state.syllabus = syllabus
         }
+        var normalizedSyllabus = SyllabusBuilder.normalizeCapitalization(in: state.syllabus)
+        for sIdx in normalizedSyllabus.subjects.indices {
+            let subj = normalizedSyllabus.subjects[sIdx]
+            for qIdx in normalizedSyllabus.subjects[sIdx].qbankModules.indices where normalizedSyllabus.subjects[sIdx].qbankModules[qIdx].systemID == nil {
+                if let matched = subj.resolvedSystemID(for: normalizedSyllabus.subjects[sIdx].qbankModules[qIdx]) {
+                    normalizedSyllabus.subjects[sIdx].qbankModules[qIdx].systemID = matched
+                }
+            }
+        }
+        if normalizedSyllabus != state.syllabus {
+            state.syllabus = normalizedSyllabus
+            try? await PlanRepository.saveSyllabus(normalizedSyllabus)
+        }
         _ = await PlanRepository.loadReminderSettings()
         _ = await PlanRepository.loadRingSettings()
         await refreshTodayStudySeconds()
@@ -489,6 +502,11 @@ package final class PlanModel {
     }
 
     package func toggleTask(_ task: PlanTask) async {
+        if let qbankModuleID = task.qbankModuleID,
+           let loc = state.syllabus.qbankLocation(of: qbankModuleID) {
+            await setQBankModule(loc.module, done: !isDone(task), result: nil)
+            return
+        }
         if let chapterID = task.chapterID, let kind = task.kind {
             await set(kind, chapterID: chapterID, done: !isDone(task), result: nil)
             return
@@ -559,9 +577,12 @@ package final class PlanModel {
 
 extension PlanModel {
     /// The task's subject tag: the one it was filed under, else the tag of
-    /// its chapter's subject.
+    /// its chapter's or QBank module's subject.
     func tag(for task: PlanTask) -> SubjectTag? {
         if let tag = subjectTags[task.subjectTagID] { return tag }
+        if let qid = task.qbankModuleID, let subject = state.syllabus.qbankLocation(of: qid)?.subject {
+            return subjectTags.tag(forSubjectName: subject.name)
+        }
         if let chapterID = task.chapterID, let subject = state.syllabus.location(of: chapterID)?.subject {
             return subjectTags.tag(forSubjectName: subject.name)
         }
@@ -975,6 +996,7 @@ extension PlanModel {
                 durationMinutes: max(5, item.durationMinutes),
                 subjectTagID: item.subjectTagID,
                 chapterID: item.chapterID,
+                qbankModuleID: item.qbankModuleID,
                 kind: item.kind,
                 createdAt: now
             )
@@ -1066,15 +1088,6 @@ extension PlanModel {
             result: done ? result : nil,
             updatedAt: now
         )
-        if done {
-            for chapterID in module.linkedChapterIDs {
-                var cp = state.progress[chapterID]
-                if cp.qbank == nil { cp.set(.qbank, done: true, at: now) }
-                if let result { cp.qbankResult = result }
-                cp.updatedAt = now
-                state.progress[chapterID] = cp
-            }
-        }
         do {
             state.progress = try await PlanRepository.setQBankModuleDone(
                 moduleID: module.id,
@@ -1092,9 +1105,10 @@ extension PlanModel {
     func updateSubject(_ updated: PlanSubject) async {
         guard let idx = state.syllabus.subjects.firstIndex(where: { $0.id == updated.id }) else { return }
         mutationGeneration += 1
-        state.syllabus.subjects[idx] = updated
-        subjectCards[updated.id] = nil
-        for ch in updated.chapters { chapterCards[ch.id] = nil }
+        let normalized = SyllabusBuilder.normalizeCapitalization(in: updated)
+        state.syllabus.subjects[idx] = normalized
+        subjectCards[normalized.id] = nil
+        for ch in normalized.chapters { chapterCards[ch.id] = nil }
         do {
             try await PlanRepository.saveSyllabus(state.syllabus)
         } catch {
@@ -1102,7 +1116,7 @@ extension PlanModel {
             errorMessage = "Couldn't save syllabus changes."
         }
         afterChange()
-        await loadCardCounts(for: updated)
+        await loadCardCounts(for: normalized)
     }
 
     @discardableResult
@@ -1117,11 +1131,12 @@ extension PlanModel {
             videoDurations: &durations
         )
         guard outcome.mergedCount > 0 else { return 0 }
-        state.syllabus.subjects[idx] = outcome.subject
+        let normalized = SyllabusBuilder.normalizeCapitalization(in: outcome.subject)
+        state.syllabus.subjects[idx] = normalized
         state.progress = prog
         state.videoDurations = durations
         subjectCards[subjectID] = nil
-        for ch in outcome.subject.chapters { chapterCards[ch.id] = nil }
+        for ch in normalized.chapters { chapterCards[ch.id] = nil }
         do {
             try await PlanRepository.saveSyllabusAndProgress(
                 state.syllabus,
@@ -1134,28 +1149,99 @@ extension PlanModel {
             errorMessage = "Couldn't save repaired syllabus."
         }
         afterChange()
-        await loadCardCounts(for: outcome.subject)
+        await loadCardCounts(for: normalized)
         return outcome.mergedCount
+    }
+
+    @discardableResult
+    func deduplicateQBankModules(subjectID: String) async -> Int {
+        guard let idx = state.syllabus.subjects.firstIndex(where: { $0.id == subjectID }) else { return 0 }
+        mutationGeneration += 1
+        var prog = state.progress
+        let outcome = QBankIndexExtractor.deduplicateModules(
+            in: state.syllabus.subjects[idx],
+            progress: &prog
+        )
+        state.syllabus.subjects[idx] = outcome.subject
+        state.progress = prog
+        do {
+            try await PlanRepository.saveSyllabusAndProgress(
+                state.syllabus,
+                progress: state.progress,
+                videoDurations: state.videoDurations
+            )
+            if outcome.mergedCount > 0 {
+                toast = "Cleaned up \(outcome.mergedCount) duplicate or junk QBank row\(outcome.mergedCount == 1 ? "" : "s")"
+            } else {
+                toast = "Normalized QBank titles and systems"
+            }
+        } catch {
+            Log.plan.error("Deduplicating QBank modules failed: \(error)")
+            errorMessage = "Couldn't save cleaned QBank list."
+        }
+        afterChange()
+        return outcome.mergedCount
+    }
+
+    func normalizeSubjectCapitalization(subjectID: String) async {
+        guard let idx = state.syllabus.subjects.firstIndex(where: { $0.id == subjectID }) else { return }
+        mutationGeneration += 1
+        state.syllabus.subjects[idx] = SyllabusBuilder.normalizeCapitalization(in: state.syllabus.subjects[idx])
+        do {
+            try await PlanRepository.saveSyllabus(state.syllabus)
+            toast = "Applied Medical Title Case"
+        } catch {
+            Log.plan.error("Normalizing capitalization failed: \(error)")
+            errorMessage = "Couldn't save formatting changes."
+        }
+        afterChange()
     }
 
     func saveQBankModules(subjectID: String, modules newModules: [PlanQBankModule], replace: Bool) async {
         guard let idx = state.syllabus.subjects.firstIndex(where: { $0.id == subjectID }) else { return }
         mutationGeneration += 1
+        let subject = state.syllabus.subjects[idx]
+
+        let normalizedNew: [PlanQBankModule] = newModules.map { item in
+            var copy = item
+            copy.title = SyllabusBuilder.medicalTitleCase(copy.title)
+            if let sys = copy.systemName { copy.systemName = SyllabusBuilder.medicalTitleCase(sys) }
+            if copy.systemID == nil {
+                copy.systemID = subject.resolvedSystemID(for: copy)
+            }
+            copy.schemaTopics = copy.schemaTopics.map(SyllabusBuilder.medicalTitleCase)
+            return copy
+        }
+
         if replace {
-            state.syllabus.subjects[idx].qbankModules = newModules
+            state.syllabus.subjects[idx].qbankModules = normalizedNew
         } else {
             var existing = state.syllabus.subjects[idx].qbankModules
-            for item in newModules {
-                let key = SyllabusBuilder.normalizedTitleKey(item.title)
-                if let eIdx = existing.firstIndex(where: { SyllabusBuilder.normalizedTitleKey($0.title) == key && !key.isEmpty }) {
-                    existing[eIdx].number = item.number ?? existing[eIdx].number
+            for item in normalizedNew {
+                if let eIdx = existing.firstIndex(where: { cur in
+                    QBankIndexExtractor.titleSimilarity(cur.title, item.title) >= 0.85
+                        || (cur.number != nil && cur.number == item.number && QBankIndexExtractor.titleSimilarity(cur.title, item.title) >= 0.45)
+                }) {
+                    if existing[eIdx].title.hasPrefix("-") && !item.title.hasPrefix("-") {
+                        existing[eIdx].title = item.title
+                    } else if item.title.count > existing[eIdx].title.count && QBankIndexExtractor.titleSimilarity(existing[eIdx].title, item.title) >= 0.85 {
+                        existing[eIdx].title = item.title
+                    }
+                    existing[eIdx].number = existing[eIdx].number ?? item.number
                     if item.questionCount > 0 { existing[eIdx].questionCount = item.questionCount }
-                    if item.systemName != nil { existing[eIdx].systemName = item.systemName }
+                    if let sys = item.systemName, !sys.isEmpty { existing[eIdx].systemName = sys }
+                    if let sid = item.systemID { existing[eIdx].systemID = sid }
                     var mergedLinks = existing[eIdx].linkedChapterIDs
                     for cid in item.linkedChapterIDs where !mergedLinks.contains(cid) {
                         mergedLinks.append(cid)
                     }
                     existing[eIdx].linkedChapterIDs = mergedLinks
+                    var mergedSchema = existing[eIdx].schemaTopics
+                    var seenSchema = Set(mergedSchema.map(SyllabusBuilder.normalise))
+                    for topic in item.schemaTopics where seenSchema.insert(SyllabusBuilder.normalise(topic)).inserted {
+                        mergedSchema.append(topic)
+                    }
+                    existing[eIdx].schemaTopics = mergedSchema
                 } else {
                     existing.append(item)
                 }
@@ -1164,12 +1250,144 @@ extension PlanModel {
         }
         do {
             try await PlanRepository.saveSyllabus(state.syllabus)
-            toast = "Saved \(newModules.count) QBank module\(newModules.count == 1 ? "" : "s")"
+            toast = "Saved \(normalizedNew.count) QBank module\(normalizedNew.count == 1 ? "" : "s")"
         } catch {
             Log.plan.error("Saving QBank modules failed: \(error)")
             errorMessage = "Couldn't save QBank modules."
         }
         afterChange()
+    }
+
+    @discardableResult
+    func applyQBankSchemas(subjectID: String, schemas: [ExtractedQBankSchema]) async -> (updated: Int, matchedLectures: Int) {
+        guard let idx = state.syllabus.subjects.firstIndex(where: { $0.id == subjectID }),
+              !schemas.isEmpty else { return (0, 0) }
+        mutationGeneration += 1
+        var subject = state.syllabus.subjects[idx]
+        var updatedCount = 0
+        var totalLinked = 0
+        let now = Date()
+
+        for schema in schemas {
+            let formattedTitle = SyllabusBuilder.medicalTitleCase(schema.moduleTitle)
+            let formattedTopics = schema.schemaTopics.map(SyllabusBuilder.medicalTitleCase)
+            let existingIdx = subject.qbankModules.firstIndex { mod in
+                QBankIndexExtractor.titleSimilarity(mod.title, formattedTitle) >= 0.80
+            }
+
+            let targetModuleID: String
+            let preferredSysID: String?
+            if let mIdx = existingIdx {
+                var mod = subject.qbankModules[mIdx]
+                var seenSchema = Set(mod.schemaTopics.map(SyllabusBuilder.normalise))
+                for topic in formattedTopics where seenSchema.insert(SyllabusBuilder.normalise(topic)).inserted {
+                    mod.schemaTopics.append(topic)
+                }
+                if mod.questionCount == 0, let q = schema.questionCount { mod.questionCount = q }
+                preferredSysID = subject.resolvedSystemID(for: mod)
+                let matchedIDs = await PlanRepository.matchQBankSchemaToChapters(
+                    schemaTopics: mod.schemaTopics,
+                    in: subject,
+                    preferredSystemID: preferredSysID
+                )
+                var links = mod.linkedChapterIDs
+                for cid in matchedIDs where !links.contains(cid) {
+                    links.append(cid)
+                    totalLinked += 1
+                }
+                mod.linkedChapterIDs = links
+                subject.qbankModules[mIdx] = mod
+                targetModuleID = mod.id
+            } else {
+                let matchedIDs = await PlanRepository.matchQBankSchemaToChapters(
+                    schemaTopics: formattedTopics,
+                    in: subject,
+                    preferredSystemID: nil
+                )
+                totalLinked += matchedIDs.count
+                let resolvedSysID = matchedIDs.first.flatMap { cid in
+                    subject.systems.first { $0.chapters.contains { $0.id == cid } }?.id
+                }
+                let sysName = resolvedSysID.flatMap { sid in
+                    subject.systems.first { $0.id == sid }?.name
+                }
+                let created = PlanQBankModule(
+                    title: formattedTitle,
+                    systemName: sysName,
+                    systemID: resolvedSysID,
+                    questionCount: schema.questionCount ?? 0,
+                    schemaTopics: formattedTopics,
+                    linkedChapterIDs: matchedIDs
+                )
+                subject.qbankModules.append(created)
+                targetModuleID = created.id
+            }
+
+            if schema.isCompleted && !state.progress[qbankModule: targetModuleID].isDone {
+                state.progress[qbankModule: targetModuleID] = QBankModuleProgress(
+                    completedAt: now,
+                    result: nil,
+                    updatedAt: now
+                )
+            }
+            updatedCount += 1
+        }
+
+        state.syllabus.subjects[idx] = SyllabusBuilder.normalizeCapitalization(in: subject)
+        do {
+            try await PlanRepository.saveSyllabusAndProgress(
+                state.syllabus,
+                progress: state.progress,
+                videoDurations: state.videoDurations
+            )
+            toast = totalLinked > 0
+                ? "Imported \(updatedCount) Schema list\(updatedCount == 1 ? "" : "s") · linked \(totalLinked) lecture\(totalLinked == 1 ? "" : "s")"
+                : "Imported \(updatedCount) QBank Schema list\(updatedCount == 1 ? "" : "s")"
+        } catch {
+            Log.plan.error("Applying QBank schemas failed: \(error)")
+            errorMessage = "Couldn't save Schema topics."
+        }
+        afterChange()
+        return (updatedCount, totalLinked)
+    }
+
+    func qbankSchemaDeck(for module: PlanQBankModule, in subject: PlanSubject) async -> DeckID? {
+        @Dependency(\.planDataClient) var client
+        var clauses: [String] = []
+
+        if !module.schemaTopics.isEmpty {
+            let terms = module.schemaTopics
+                .flatMap { QBankIndexExtractor.schemaSearchTerms(from: $0) }
+                .prefix(12)
+                .map { "\"\($0.replacingOccurrences(of: "\"", with: ""))\"" }
+            if !terms.isEmpty {
+                let textClause = "(" + terms.joined(separator: " OR ") + ")"
+                if let subjQuery = subject.cardQuery {
+                    clauses.append("\(subjQuery) \(textClause)")
+                } else {
+                    clauses.append(textClause)
+                }
+            }
+        }
+
+        let linkedQueries = module.linkedChapterIDs
+            .compactMap { cid in subject.chapters.first { $0.id == cid }?.cardQuery }
+        if !linkedQueries.isEmpty {
+            clauses.append("(" + linkedQueries.joined(separator: " OR ") + ")")
+        }
+
+        guard !clauses.isEmpty else { return nil }
+        let search = "(" + clauses.joined(separator: " OR ") + ") -is:suspended"
+        let cleanTitle = module.title.replacingOccurrences(of: "::", with: " ")
+        do {
+            let id = try await client.buildFilteredDeck("QBank cards::\(cleanTitle)", search, 9999)
+            store.invalidateAll()
+            return id
+        } catch {
+            Log.plan.error("QBank schema deck failed: \(error)")
+            errorMessage = "No matching flashcards found for this QBank yet."
+            return nil
+        }
     }
 
     func rebuildSubjectLectures(subjectID: String, entries: [ExtractedLectureEntry]) async {
@@ -1208,14 +1426,16 @@ extension PlanModel {
         var updatedDurations = state.videoDurations
 
         for (index, entry) in dedupEntries.enumerated() {
-            let sysName = (entry.contextHints.last?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? subject.name
+            let rawSysName = (entry.contextHints.last?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? subject.name
+            let sysName = SyllabusBuilder.medicalTitleCase(rawSysName)
             if chaptersBySystem[sysName] == nil {
                 systemsOrder.append(sysName)
                 chaptersBySystem[sysName] = []
             }
             let numPrefix = String(format: "%02d ", index + 1)
             let stripped = SyllabusBuilder.stripLeadingNumber(entry.title)
-            let displayName = stripped.isEmpty ? entry.title : "\(numPrefix)\(stripped)"
+            let formattedTitle = SyllabusBuilder.medicalTitleCase(stripped.isEmpty ? entry.title : stripped)
+            let displayName = "\(numPrefix)\(formattedTitle)"
 
             if let match = findMatchingOld(for: entry.title) {
                 usedOldIDs.insert(match.id)
@@ -1244,6 +1464,7 @@ extension PlanModel {
             )
         }
         subject.customEdited = true
+        subject = SyllabusBuilder.normalizeCapitalization(in: subject)
 
         state.syllabus.subjects[idx] = subject
         state.videoDurations = updatedDurations
@@ -1287,6 +1508,7 @@ struct PlanDayNewTaskInput: Sendable {
     var durationMinutes: Int
     var subjectTagID: String?
     var chapterID: String?
+    var qbankModuleID: String? = nil
     var kind: PlanItemKind?
 }
 

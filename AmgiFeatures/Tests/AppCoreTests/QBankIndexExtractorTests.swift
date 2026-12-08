@@ -148,4 +148,152 @@ struct QBankIndexExtractorTests {
         #expect(workload.units == 1)
         #expect(workload.minutes == 50) // 40 * 1.25 = 50 min
     }
+
+    @Test func medicalTitleCaseFormatsTopicsInDiseasesOfRenalSystemStyle() {
+        #expect(SyllabusBuilder.medicalTitleCase("diseases of renal system") == "Diseases of Renal System")
+        #expect(SyllabusBuilder.medicalTitleCase("01 cardiac cycle and ECG") == "01 Cardiac Cycle and ECG")
+        #expect(SyllabusBuilder.medicalTitleCase("acute MI in SLE") == "Acute MI in SLE")
+        #expect(SyllabusBuilder.medicalTitleCase("type II diabetes mellitus") == "Type II Diabetes Mellitus")
+        #expect(SyllabusBuilder.medicalTitleCase("syndromes of pituitary") == "Syndromes of Pituitary")
+    }
+
+    @Test func extractEntriesIgnoresThumbnailTextAndRepairsConsensusAndNumberOutlier() {
+        let frame1: [LectureOCRLine] = [
+            LectureOCRLine(text: "ENDOCRINE SYSTEM", minX: 0.28, minY: 0.14, maxX: 0.56, maxY: 0.16),
+            // Left gutter number + thumbnail-strip noise that must be dropped
+            LectureOCRLine(text: "52", minX: 0.05, minY: 0.24, maxX: 0.08, maxY: 0.26),
+            LectureOCRLine(text: "00", minX: 0.14, minY: 0.22, maxX: 0.21, maxY: 0.24),
+            LectureOCRLine(text: "STOOL", minX: 0.13, minY: 0.25, maxX: 0.23, maxY: 0.27),
+            LectureOCRLine(text: "Evaluation or Pituitary Function", minX: 0.29, minY: 0.22, maxX: 0.78, maxY: 0.24),
+            LectureOCRLine(text: "4.5 | 18 MCQs", minX: 0.29, minY: 0.25, maxX: 0.45, maxY: 0.27),
+        ]
+        // Scrolled frame (no system header visible) with consensus spelling & outlier number 05 between 52 and 54
+        let frame2: [LectureOCRLine] = [
+            LectureOCRLine(text: "52", minX: 0.05, minY: 0.20, maxX: 0.08, maxY: 0.22),
+            LectureOCRLine(text: "A Pro", minX: 0.13, minY: 0.21, maxX: 0.22, maxY: 0.23),
+            LectureOCRLine(text: "Evaluation of Pituitary Function", minX: 0.29, minY: 0.18, maxX: 0.78, maxY: 0.20),
+            LectureOCRLine(text: "4.5 | 18 MCQs", minX: 0.29, minY: 0.21, maxX: 0.45, maxY: 0.23),
+
+            LectureOCRLine(text: "05", minX: 0.05, minY: 0.42, maxX: 0.08, maxY: 0.44),
+            LectureOCRLine(text: "Oxytocin & Diabetes Insipidus", minX: 0.29, minY: 0.40, maxX: 0.75, maxY: 0.42),
+            LectureOCRLine(text: "4.6 | 14 MCQs", minX: 0.29, minY: 0.43, maxX: 0.45, maxY: 0.45),
+
+            LectureOCRLine(text: "54", minX: 0.05, minY: 0.64, maxX: 0.08, maxY: 0.66),
+            LectureOCRLine(text: "Adrenal Cortex Disorders", minX: 0.29, minY: 0.62, maxX: 0.70, maxY: 0.64),
+            LectureOCRLine(text: "4.4 | 22 MCQs", minX: 0.29, minY: 0.65, maxX: 0.45, maxY: 0.67),
+        ]
+        let frame3: [LectureOCRLine] = [
+            LectureOCRLine(text: "52", minX: 0.05, minY: 0.18, maxX: 0.08, maxY: 0.20),
+            LectureOCRLine(text: "Evaluation of Pituitary Function", minX: 0.29, minY: 0.16, maxX: 0.78, maxY: 0.18),
+            LectureOCRLine(text: "4.5 | 18 MCQs", minX: 0.29, minY: 0.19, maxX: 0.45, maxY: 0.21),
+        ]
+
+        let e1 = QBankIndexExtractor.extractEntries(from: frame1, cropScrollingEdges: true)
+        let e2 = QBankIndexExtractor.extractEntries(from: frame2, cropScrollingEdges: true)
+        let e3 = QBankIndexExtractor.extractEntries(from: frame3, cropScrollingEdges: true)
+        let merged = QBankIndexExtractor.mergeFrames([e1, e2, e3])
+
+        #expect(merged.map(\.title) == [
+            "Evaluation of Pituitary Function",
+            "Oxytocin & Diabetes Insipidus",
+            "Adrenal Cortex Disorders",
+        ])
+        #expect(merged.map(\.number) == [52, 53, 54])
+        #expect(merged.allSatisfy { $0.systemName == "Endocrine System" })
+    }
+
+    @Test func extractSchemaAndSearchTermsParseMarrowSchemaScreen() throws {
+        let lines: [LectureOCRLine] = [
+            LectureOCRLine(text: "Medicine", minX: 0.15, minY: 0.12, maxX: 0.30, maxY: 0.14),
+            LectureOCRLine(text: "Diseases of renal system", minX: 0.15, minY: 0.16, maxX: 0.68, maxY: 0.19),
+            LectureOCRLine(text: "13/13 MCQs", minX: 0.15, minY: 0.22, maxX: 0.36, maxY: 0.24),
+            LectureOCRLine(text: "You completed this module", minX: 0.15, minY: 0.26, maxX: 0.55, maxY: 0.28),
+            LectureOCRLine(text: "SCHEMA NEW", minX: 0.15, minY: 0.34, maxX: 0.42, maxY: 0.36),
+            LectureOCRLine(text: "1. Nephrotic syndrome", minX: 0.15, minY: 0.42, maxX: 0.65, maxY: 0.44),
+            LectureOCRLine(text: "Minimal change disease / MCD 3/5 >", minX: 0.15, minY: 0.48, maxX: 0.72, maxY: 0.50),
+            LectureOCRLine(text: "You solved 13 questions", minX: 0.15, minY: 0.88, maxX: 0.55, maxY: 0.90),
+        ]
+
+        let schema = try #require(QBankIndexExtractor.extractSchema(from: lines))
+        #expect(schema.moduleTitle == "Diseases of Renal System")
+        #expect(schema.subjectName == "Medicine")
+        #expect(schema.questionCount == 13)
+        #expect(schema.isCompleted == true)
+        #expect(schema.schemaTopics == ["1. Nephrotic Syndrome", "Minimal Change Disease / MCD"])
+
+        let merged = QBankIndexExtractor.mergeSchemas([schema, schema])
+        #expect(merged.count == 1)
+
+        let terms = QBankIndexExtractor.schemaSearchTerms(from: "Minimal Change Disease / MCD")
+        #expect(terms.contains("Minimal Change Disease"))
+        #expect(terms.contains("MCD"))
+        #expect(QBankIndexExtractor.schemaSearchTerms(from: "Disorders").isEmpty)
+    }
+
+    @Test func matchSystemIDMapsQBankAliasesToSyllabusSystems() {
+        let subject = PlanSubject(
+            id: "med",
+            name: "Medicine",
+            source: .tags,
+            systems: [
+                PlanSystem(id: "sys-endo", name: "Endocrine System", chapters: []),
+                PlanSystem(id: "sys-gi", name: "Gastroenterology", chapters: []),
+                PlanSystem(id: "sys-renal", name: "Nephrology", chapters: []),
+            ]
+        )
+
+        #expect(SyllabusBuilder.matchSystemID(forQBankSystemName: "Endocrinology", in: subject) == "sys-endo")
+        #expect(SyllabusBuilder.matchSystemID(forQBankSystemName: "GIT", in: subject) == "sys-gi")
+        #expect(SyllabusBuilder.matchSystemID(forQBankSystemName: "Renal System", in: subject) == "sys-renal")
+    }
+
+    @Test func planDayAndProgressSupportIndependentUnlinkedQBanks() throws {
+        let cal = Calendar.current
+        let now = cal.startOfDay(for: Date()).addingTimeInterval(10 * 3600)
+
+        let ch1 = PlanChapter(id: "c1", name: "01 Pituitary Hormones")
+        let ch2 = PlanChapter(id: "c2", name: "02 Thyroid Disorders")
+        let sys = PlanSystem(id: "sys-endo", name: "Endocrine System", chapters: [ch1, ch2])
+
+        let mod1 = PlanQBankModule(id: "m1", title: "Evaluation of Pituitary", systemName: "Endocrine System", systemID: "sys-endo", questionCount: 30)
+        let mod2 = PlanQBankModule(id: "m2", title: "Posterior Pituitary", systemName: "Endocrine System", systemID: "sys-endo", questionCount: 20)
+        let subject = PlanSubject(id: "med", name: "Medicine", source: .tags, systems: [sys], qbankModules: [mod1, mod2])
+
+        var progress = PlanProgress()
+        progress[ch1.id].set(.video, done: true, at: now)
+
+        let state = PlanState(settings: PlanSettings(dailyQBankGoal: 1), syllabus: PlanSyllabus(subjects: [subject]), progress: progress)
+
+        // With independent QBank modules present, per-chapter `.qbank` checkmarks are skipped.
+        #expect(PlanMath.next(in: state)?.chapterID == ch2.id)
+        #expect(PlanMath.next(in: state)?.kind == .video)
+
+        let perSys = PlanMath.nextPerSystem(in: state) { _ in false }
+        #expect(perSys.first?.usesIndependentQBank == true)
+        #expect(perSys.first?.chapterID == ch2.id)
+
+        // Plan Day suggests unlinked system QBank module(s) sized by questionCount * 1.25.
+        let draft = PlanMath.planDayDraft(
+            targetDay: now,
+            state: state,
+            tasks: PlanTaskList(),
+            tags: SubjectTagList(),
+            cardsDue: 0,
+            now: now,
+            calendar: cal
+        )
+        let qbankDraft = try #require(draft.first(where: { $0.qbankModuleID == "m1" }))
+        #expect(qbankDraft.durationMinutes == 38) // round(30 * 1.25) = 38
+        #expect(qbankDraft.systemID == "sys-endo")
+
+        // Completing an independent QBank module updates today count, active days, and subject fraction.
+        let initialFrac = PlanMath.subjectFraction(subject, progress: progress)
+        progress[qbankModule: "m1"] = QBankModuleProgress(completedAt: now, result: QBankResult(correct: 25, total: 30), updatedAt: now)
+        let updatedFrac = PlanMath.subjectFraction(subject, progress: progress)
+
+        #expect(PlanMath.today(progress, now: now, calendar: cal).qbanks == 1)
+        #expect(PlanMath.activeDays(progress, calendar: cal).contains(cal.startOfDay(for: now)))
+        #expect(updatedFrac > initialFrac)
+        #expect(PlanMath.overallFraction(in: PlanState(settings: PlanSettings(), syllabus: PlanSyllabus(subjects: [subject]), progress: progress)) == updatedFrac)
+    }
 }

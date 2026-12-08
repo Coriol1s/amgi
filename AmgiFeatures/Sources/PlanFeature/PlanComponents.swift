@@ -35,6 +35,7 @@ struct ChapterStageCircles: View {
     let videoDone: Bool
     let qbankDone: Bool
     let flashcardsDone: Bool
+    var showQBank: Bool = true
     var showFlashcards: Bool = true
     var size: CGFloat = 24
 
@@ -43,7 +44,9 @@ struct ChapterStageCircles: View {
     var body: some View {
         HStack(spacing: 5) {
             circle("V", done: videoDone)
-            circle("Q", done: qbankDone)
+            if showQBank {
+                circle("Q", done: qbankDone)
+            }
             if showFlashcards {
                 circle("F", done: flashcardsDone)
             }

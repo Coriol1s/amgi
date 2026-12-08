@@ -17,9 +17,313 @@ public enum SyllabusBuilder {
         name.lowercased().contains("pyq_not_in_notes")
     }
 
-    /// Turns `05_Heart_failure` into `05 Heart failure`.
+    /// Turns `05_Heart_failure` into `05 Heart Failure` using uniform medical title case.
     public static func displayName(_ raw: String) -> String {
-        raw.replacingOccurrences(of: "::", with: " › ").replacingOccurrences(of: "_", with: " ")
+        let spaced = raw.replacingOccurrences(of: "_", with: " ")
+        return spaced
+            .components(separatedBy: "::")
+            .map { medicalTitleCase($0.trimmingCharacters(in: .whitespaces)) }
+            .joined(separator: " › ")
+    }
+
+    private static let minorTitleWords: Set<String> = [
+        "a", "an", "and", "as", "at", "by", "for", "from", "in", "into",
+        "nor", "of", "off", "on", "or", "per", "the", "to", "via", "vs", "vs.", "with",
+    ]
+
+    private static let letterPrefixWordsForSingleA: Set<String> = [
+        "vitamin", "hepatitis", "type", "group", "class", "grade", "stage",
+        "factor", "hemophilia", "haemophilia", "part", "section", "complement", "subclass",
+    ]
+
+    private static let specialMedicalTokens: [String: String] = [
+        "siadh": "SIADH", "adh": "ADH", "avp": "AVP", "gpcr": "GPCR", "gpcrs": "GPCRs",
+        "git": "GIT", "gi": "GI", "cvs": "CVS", "cns": "CNS", "pns": "PNS", "ans": "ANS",
+        "ent": "ENT", "obg": "OBG", "obgyn": "OBGYN", "msk": "MSK", "fmt": "FMT", "psm": "PSM",
+        "ckd": "CKD", "aki": "AKI", "esrd": "ESRD", "rrt": "RRT", "copd": "COPD",
+        "ibd": "IBD", "ibs": "IBS", "gerd": "GERD", "pud": "PUD", "hiv": "HIV", "aids": "AIDS",
+        "tb": "TB", "sle": "SLE", "ra": "RA", "oa": "OA", "ecg": "ECG", "ekg": "EKG",
+        "eeg": "EEG", "emg": "EMG", "ct": "CT", "mri": "MRI", "usg": "USG", "pet": "PET",
+        "dka": "DKA", "hhs": "HHS", "men": "MEN", "dic": "DIC", "itp": "ITP", "ttp": "TTP",
+        "hus": "HUS", "aml": "AML", "cll": "CLL", "cml": "CML", "nhl": "NHL", "hl": "HL",
+        "mi": "MI", "hf": "HF", "svt": "SVT", "vt": "VT", "vf": "VF", "af": "AF",
+        "htn": "HTN", "dm": "DM", "mody": "MODY", "pcos": "PCOS", "cah": "CAH",
+        "bph": "BPH", "uti": "UTI", "rta": "RTA", "gn": "GN", "fsgs": "FSGS", "mcd": "MCD",
+        "mpgn": "MPGN", "rpgn": "RPGN", "anca": "ANCA", "gbm": "GBM", "ace": "ACE", "arb": "ARB",
+        "nsaid": "NSAID", "nsaids": "NSAIDs", "ssri": "SSRI", "ssris": "SSRIs", "snri": "SNRI",
+        "tca": "TCA", "maoi": "MAOI", "csf": "CSF", "icp": "ICP", "cva": "CVA", "tia": "TIA",
+        "ms": "MS", "als": "ALS", "gbs": "GBS", "mg": "MG", "ards": "ARDS", "dvt": "DVT",
+        "vte": "VTE", "pe": "PE", "pah": "PAH", "ild": "ILD", "ipf": "IPF", "abpa": "ABPA",
+        "osa": "OSA", "hbv": "HBV", "hcv": "HCV", "hav": "HAV", "hev": "HEV", "hdv": "HDV",
+        "nafld": "NAFLD", "masld": "MASLD", "nash": "NASH", "pbc": "PBC", "psc": "PSC",
+        "hcc": "HCC", "crc": "CRC", "fap": "FAP", "hnpcc": "HNPCC", "gist": "GIST",
+        "sbo": "SBO", "lbo": "LBO", "cbd": "CBD", "ercp": "ERCP", "mrcp": "MRCP",
+        "t3": "T3", "t4": "T4", "tsh": "TSH", "trh": "TRH", "acth": "ACTH", "crh": "CRH",
+        "fsh": "FSH", "lh": "LH", "gnrh": "GnRH", "gh": "GH", "ghrh": "GHRH",
+        "igf": "IGF", "igf-1": "IGF-1", "igf1": "IGF1", "pth": "PTH", "pthrp": "PTHrP",
+        "vip": "VIP", "cck": "CCK", "gip": "GIP", "glp": "GLP", "glp-1": "GLP-1",
+        "anp": "ANP", "bnp": "BNP", "dna": "DNA", "rna": "RNA", "atp": "ATP", "adp": "ADP",
+        "camp": "cAMP", "cgmp": "cGMP", "abg": "ABG", "cbc": "CBC", "lft": "LFT",
+        "rft": "RFT", "kft": "KFT", "esr": "ESR", "crp": "CRP", "ana": "ANA", "hla": "HLA",
+        "mhc": "MHC", "rbc": "RBC", "rbcs": "RBCs", "wbc": "WBC", "wbcs": "WBCs",
+        "mcv": "MCV", "mch": "MCH", "mchc": "MCHC", "inr": "INR", "aptt": "APTT", "vwf": "vWF",
+        "pyq": "PYQ", "pyqs": "PYQs", "mcq": "MCQ", "mcqs": "MCQs", "who": "WHO",
+        "icu": "ICU", "cpr": "CPR", "atls": "ATLS", "acls": "ACLS", "bls": "BLS",
+        "t1dm": "T1DM", "t2dm": "T2DM", "ph": "pH", "mrna": "mRNA", "trna": "tRNA", "rrna": "rRNA",
+        "iga": "IgA", "igd": "IgD", "ige": "IgE", "igg": "IgG", "igm": "IgM",
+        "hba1c": "HbA1c", "egfr": "eGFR", "fev1": "FEV1", "fvc": "FVC", "dlco": "DLCO",
+        "b1": "B1", "b2": "B2", "b3": "B3", "b5": "B5", "b6": "B6", "b9": "B9", "b12": "B12",
+        "cd4": "CD4", "cd8": "CD8", "il-1": "IL-1", "il-6": "IL-6", "tnf": "TNF",
+        "ii": "II", "iii": "III", "iv": "IV", "vi": "VI", "vii": "VII", "viii": "VIII", "ix": "IX",
+        "xi": "XI", "xii": "XII",
+    ]
+
+    /// Formats syllabus, system, lecture, and QBank names uniformly as
+    /// `"Diseases of Renal System"`, keeping mid-title articles/prepositions
+    /// lowercase and preserving medical acronyms & Roman numerals.
+    public static func medicalTitleCase(_ raw: String) -> String {
+        let collapsed = raw
+            .replacingOccurrences(of: "_", with: " ")
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !collapsed.isEmpty else { return "" }
+
+        let tokens = collapsed.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        guard !tokens.isEmpty else { return "" }
+
+        let letterTokenIndices = tokens.indices.filter { tokens[$0].contains(where: \.isLetter) }
+        let firstLetterIdx = letterTokenIndices.first
+        let lastLetterIdx = letterTokenIndices.last
+
+        var out: [String] = []
+        for idx in tokens.indices {
+            let tok = tokens[idx]
+            let prevToken = idx > 0 ? tokens[idx - 1] : ""
+            let prevLettersLower = prevToken.filter(\.isLetter).lowercased()
+            let afterBreak = idx == firstLetterIdx
+                || prevToken.hasSuffix(":")
+                || prevToken.hasSuffix("-")
+                || prevToken.hasSuffix("–")
+                || prevToken.hasSuffix("—")
+                || prevToken.hasSuffix("/")
+                || prevToken == "&"
+                || prevToken == "-"
+                || prevToken == "–"
+                || prevToken == "—"
+                || prevToken == "/"
+                || prevToken == "("
+            let isFirst = (idx == firstLetterIdx)
+            let isLast = (idx == lastLetterIdx)
+            out.append(formatTitleToken(
+                tok,
+                isFirst: isFirst,
+                isLast: isLast,
+                afterBreak: afterBreak,
+                prevWordLower: prevLettersLower
+            ))
+        }
+        return out.joined(separator: " ")
+    }
+
+    private static func formatTitleToken(
+        _ token: String,
+        isFirst: Bool,
+        isLast: Bool,
+        afterBreak: Bool,
+        prevWordLower: String
+    ) -> String {
+        guard token.contains(where: \.isLetter) else { return token }
+
+        // Separate leading and trailing non-alphanumeric punctuation (preserving digits & letters inside core)
+        var start = token.startIndex
+        while start < token.endIndex, !token[start].isLetter, !token[start].isNumber {
+            start = token.index(after: start)
+        }
+        var end = token.endIndex
+        while end > start {
+            let prev = token.index(before: end)
+            if token[prev].isLetter || token[prev].isNumber { break }
+            end = prev
+        }
+        let leading = String(token[..<start])
+        let core = String(token[start..<end])
+        let trailing = String(token[end...])
+        guard !core.isEmpty else { return token }
+
+        let forcedBreak = afterBreak || leading.contains("(") || leading.contains("/") || leading.contains("\"")
+        let formattedCore = formatTitleCore(
+            core,
+            isFirst: isFirst,
+            isLast: isLast,
+            afterBreak: forcedBreak,
+            prevWordLower: prevWordLower
+        )
+        return leading + formattedCore + trailing
+    }
+
+    private static func formatTitleCore(
+        _ core: String,
+        isFirst: Bool,
+        isLast: Bool,
+        afterBreak: Bool,
+        prevWordLower: String
+    ) -> String {
+        let lower = core.lowercased()
+        if let special = specialMedicalTokens[lower] {
+            return special
+        }
+
+        // Preserve apostrophes cleanly: "Sheehan's" or "Crohn's" or "SIADH's"
+        if let aposIdx = core.firstIndex(where: { $0 == "'" || $0 == "’" }) {
+            let base = String(core[..<aposIdx])
+            let suffix = String(core[aposIdx...]).lowercased()
+            let formattedBase = formatTitleCore(
+                base,
+                isFirst: isFirst,
+                isLast: true,
+                afterBreak: afterBreak,
+                prevWordLower: prevWordLower
+            )
+            return formattedBase + suffix
+        }
+
+        // Compound tokens with "/" or "-" (e.g. "HIV/AIDS", "Anti-Diuretic", "Vitamins A/D")
+        if core.contains("/") {
+            let parts = core.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            return parts.enumerated().map { idx, part in
+                part.isEmpty ? "" : formatTitleCore(
+                    part,
+                    isFirst: true,
+                    isLast: true,
+                    afterBreak: true,
+                    prevWordLower: idx == 0 ? prevWordLower : ""
+                )
+            }.joined(separator: "/")
+        }
+        if core.contains("-") {
+            let parts = core.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
+            return parts.enumerated().map { idx, part in
+                part.isEmpty ? "" : formatTitleCore(
+                    part,
+                    isFirst: idx == 0 ? isFirst : true,
+                    isLast: true,
+                    afterBreak: idx > 0 || afterBreak,
+                    prevWordLower: idx == 0 ? prevWordLower : ""
+                )
+            }.joined(separator: "-")
+        }
+
+        // Handle "Vitamin A", "Hepatitis B", etc.
+        if lower == "a", letterPrefixWordsForSingleA.contains(prevWordLower) {
+            return "A"
+        }
+
+        if minorTitleWords.contains(lower) && !isFirst && !isLast && !afterBreak {
+            return lower
+        }
+
+        // Preserve intentional internal CamelCase/mixed-case (e.g. McArdle, DeQuervain, HbA1c)
+        let letters = core.filter(\.isLetter)
+        let hasUpper = letters.contains(where: \.isUppercase)
+        let hasLower = letters.contains(where: \.isLowercase)
+        if hasUpper && hasLower && core.dropFirst().contains(where: \.isUppercase) {
+            return core
+        }
+
+        // Standard capitalized word (uppercase first letter, lowercase rest)
+        var chars = Array(core.lowercased())
+        if let firstLetterIdx = chars.firstIndex(where: \.isLetter) {
+            chars[firstLetterIdx] = Character(String(chars[firstLetterIdx]).uppercased())
+        }
+        return String(chars)
+    }
+
+    /// Normalizes capitalization across every system, chapter, and QBank module in a subject
+    /// while preserving all IDs, linked tags, linked chapter IDs, and progress keys.
+    public static func normalizeCapitalization(in subject: PlanSubject) -> PlanSubject {
+        var copy = subject
+        copy.name = medicalTitleCase(copy.name)
+        for sIdx in copy.systems.indices {
+            copy.systems[sIdx].name = medicalTitleCase(copy.systems[sIdx].name)
+            for cIdx in copy.systems[sIdx].chapters.indices {
+                copy.systems[sIdx].chapters[cIdx].name = medicalTitleCase(copy.systems[sIdx].chapters[cIdx].name)
+            }
+        }
+        for qIdx in copy.qbankModules.indices {
+            copy.qbankModules[qIdx].title = medicalTitleCase(copy.qbankModules[qIdx].title)
+            if let sysName = copy.qbankModules[qIdx].systemName {
+                copy.qbankModules[qIdx].systemName = medicalTitleCase(sysName)
+            }
+            copy.qbankModules[qIdx].schemaTopics = copy.qbankModules[qIdx].schemaTopics.map(medicalTitleCase)
+        }
+        return copy
+    }
+
+    public static func normalizeCapitalization(in syllabus: PlanSyllabus) -> PlanSyllabus {
+        PlanSyllabus(subjects: syllabus.subjects.map(normalizeCapitalization(in:)))
+    }
+
+    private static let systemSynonymGroups: [[String]] = [
+        ["endocrine", "endocrinology", "endocrinesystem"],
+        ["renal", "renalsystem", "nephrology", "kidney", "kidneys", "urinary", "urinarysystem"],
+        ["cardio", "cardiology", "cardiovascular", "cardiovascularsystem", "cvs", "heart"],
+        ["git", "gi", "gastro", "gastrointestinal", "gastrointestinaltract", "gastroenterology", "hepatology", "hepatobiliary", "liver", "digestive", "digestivesystem"],
+        ["respiratory", "respiratorysystem", "pulmonary", "pulmonology", "chest", "lung", "lungs"],
+        ["neuro", "neurology", "cns", "nervous", "nervoussystem", "centralnervoussystem", "brain"],
+        ["hematology", "haematology", "heme", "hematologysystem", "blood"],
+        ["rheumatology", "immunology", "connectivetissue", "autoimmune", "musculoskeletal", "msk"],
+        ["infectious", "infections", "infection", "infectiousdiseases", "infectiousdisease", "microbiology"],
+        ["general", "generalmedicine", "fluidelectrolyte", "acidbase", "fluidandelectrolytes", "emergency", "emergencymedicine", "criticalcare", "toxicology", "miscellaneous"],
+        ["oncology", "neoplasia", "cancer"],
+        ["dermatology", "skin"],
+        ["psychiatry", "behavioral", "mentalhealth"],
+        ["obstetrics", "gynecology", "gynaecology", "obg", "obgyn"],
+    ]
+
+    /// Maps a QBank section header (e.g. `"Endocrine System"`, `"Renal System"`, `"CVS"`)
+    /// to the matching `PlanSystem.id` inside `subject`.
+    public static func matchSystemID(forQBankSystemName qbankSystem: String?, in subject: PlanSubject) -> String? {
+        guard let qbankSystem, !subject.systems.isEmpty else { return nil }
+        let qNorm = normalise(qbankSystem)
+        guard !qNorm.isEmpty else { return nil }
+
+        // 1. Exact or stripped "system" match
+        let qCore = qNorm.replacingOccurrences(of: "system", with: "")
+        for sys in subject.systems {
+            let sNorm = normalise(sys.name)
+            let sCore = sNorm.replacingOccurrences(of: "system", with: "")
+            if sNorm == qNorm || (!qCore.isEmpty && sCore == qCore) {
+                return sys.id
+            }
+        }
+
+        // 2. Substring match
+        for sys in subject.systems {
+            let sNorm = normalise(sys.name)
+            if sNorm.count >= 3, qNorm.count >= 3, (sNorm.contains(qNorm) || qNorm.contains(sNorm)) {
+                return sys.id
+            }
+        }
+
+        // 3. Synonym group match
+        let matchingGroups = systemSynonymGroups.filter { group in
+            group.contains { term in
+                qNorm == term || qCore == term || (term.count >= 4 && qNorm.contains(term))
+            }
+        }
+        for group in matchingGroups {
+            for sys in subject.systems {
+                let sNorm = normalise(sys.name)
+                let sCore = sNorm.replacingOccurrences(of: "system", with: "")
+                if group.contains(where: { term in
+                    sNorm == term || sCore == term || (term.count >= 4 && sNorm.contains(term))
+                }) {
+                    return sys.id
+                }
+            }
+        }
+
+        return nil
     }
 
     /// Builds tag-backed subjects. `deckNames` (full `A::B::C` deck names)
@@ -113,7 +417,7 @@ public enum SyllabusBuilder {
     /// (`Marrow_ED8::<Subject>::<System>::<NN_Chapter>`), so cards tagged
     /// with it later link to the chapter.
     public static func subject(named name: String, fromText text: String) -> PlanSubject {
-        let subjectName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let subjectName = medicalTitleCase(name)
         let subjectID = "manual::\(UUID().uuidString)"
         var systems: [PlanSystem] = []
         var current: PlanSystem?
@@ -144,7 +448,7 @@ public enum SyllabusBuilder {
                 current = PlanSystem(id: "\(subjectID)::\(systems.count)", name: subjectName, chapters: [])
             }
             let index = current!.chapters.count
-            current!.chapters.append(PlanChapter(id: "\(current!.id)::\(index)", name: line))
+            current!.chapters.append(PlanChapter(id: "\(current!.id)::\(index)", name: medicalTitleCase(line)))
         }
         flush()
         return withChapterTags(PlanSubject(id: subjectID, name: subjectName, source: .manual, systems: systems))
@@ -192,7 +496,7 @@ public enum SyllabusBuilder {
 
     /// "UPPER LIMB TRAUMA" → "Upper Limb Trauma".
     static func tidyHeading(_ line: String) -> String {
-        isCapsLine(line) ? line.capitalized : line
+        medicalTitleCase(line)
     }
 
     // MARK: Chapter tags for pasted subjects

@@ -173,6 +173,15 @@ struct SubjectSyllabusEditorView: View {
             } label: {
                 Label("Renumber Chapters Cleanly (01, 02, …)", systemImage: "list.number")
             }
+
+            Button {
+                if let current = draft {
+                    draft = SyllabusBuilder.normalizeCapitalization(in: current)
+                    dirty = true
+                }
+            } label: {
+                Label("Fix Capitalisation (Title Case)", systemImage: "textformat")
+            }
         } header: {
             Text("Repair Tools")
         }

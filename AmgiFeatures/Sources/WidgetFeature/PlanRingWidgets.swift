@@ -194,7 +194,7 @@ private struct SubjectRingsView: View {
     private func detail(_ ring: PlanRingSettings.Ring, _ subject: PlanWidgetSubject) -> String {
         switch ring {
         case .video: return "\(subject.videosDone)/\(subject.chapters)"
-        case .qbank: return "\(subject.qbanksDone)/\(subject.chapters)"
+        case .qbank: return "\(subject.qbanksDone)/\(subject.resolvedQBankTotal)"
         case .flashcards:
             guard let cards = subject.cards else { return "–" }
             let done = entry.settings.cardMeasure == .seen ? cards.seen : cards.review

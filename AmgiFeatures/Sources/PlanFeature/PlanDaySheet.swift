@@ -8,6 +8,7 @@
 
 import AppCore
 import AppShared
+import Foundation
 import SwiftUI
 import Theme
 import UI
@@ -78,6 +79,7 @@ struct PlanDaySheet: View {
                     durationMinutes: item.durationMinutes,
                     subjectTagID: item.subjectTagID,
                     chapterID: item.chapterID,
+                    qbankModuleID: item.qbankModuleID,
                     kind: item.kind
                 )
                 targets.append(probe)
@@ -236,46 +238,67 @@ struct PlanDaySheet: View {
     private func draftRow(_ item: PlanDayDraftItem, slot: PlanSchedule.FreeSlot?) -> some View {
         let checked = selectedIDs.contains(item.id)
         let tagColor = item.subjectTagID.flatMap { model.color(for: model.subjectTags[$0]) } ?? palette.accent
-        return Button {
-            withAnimation(AmgiMotion.quick) {
-                if checked { selectedIDs.remove(item.id) } else { selectedIDs.insert(item.id) }
-            }
-        } label: {
-            HStack(spacing: AmgiSpacing.sm) {
-                Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 20))
-                    .foregroundStyle(checked ? tagColor : palette.textTertiary)
-                    .frame(width: 28, height: 28)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.title)
-                        .amgiFont(.bodyEmphasis)
-                        .foregroundStyle(palette.textPrimary)
-                        .multilineTextAlignment(.leading)
-                        .lineLimit(2)
-
-                    Text(item.subtitle)
-                        .amgiFont(.micro)
-                        .foregroundStyle(palette.textSecondary)
-
-                    if let slot {
-                        let slotTime = "\(PlanSettings.formatStudyMinute(slot.startMinutes)) – \(PlanSettings.formatStudyMinute(slot.startMinutes + slot.durationMinutes))"
-                        Text(Calendar.current.isDate(slot.day, inSameDayAs: targetDay) ? "Slot: \(slotTime)" : "Rolls to \(slot.day.formatted(.dateTime.weekday(.abbreviated))) \(slotTime)")
-                            .amgiFont(.micro, .monospacedDigits)
-                            .foregroundStyle(palette.link)
-                    }
+        let swapChoices = qbankAlternatives(for: item)
+        return HStack(spacing: AmgiSpacing.xs) {
+            Button {
+                withAnimation(AmgiMotion.quick) {
+                    if checked { selectedIDs.remove(item.id) } else { selectedIDs.insert(item.id) }
                 }
+            } label: {
+                HStack(spacing: AmgiSpacing.sm) {
+                    Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 20))
+                        .foregroundStyle(checked ? tagColor : palette.textTertiary)
+                        .frame(width: 28, height: 28)
 
-                Spacer(minLength: 0)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.title)
+                            .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(palette.textPrimary)
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(2)
+
+                        Text(item.subtitle)
+                            .amgiFont(.micro)
+                            .foregroundStyle(palette.textSecondary)
+
+                        if let slot {
+                            let slotTime = "\(PlanSettings.formatStudyMinute(slot.startMinutes)) – \(PlanSettings.formatStudyMinute(slot.startMinutes + slot.durationMinutes))"
+                            Text(Calendar.current.isDate(slot.day, inSameDayAs: targetDay) ? "Slot: \(slotTime)" : "Rolls to \(slot.day.formatted(.dateTime.weekday(.abbreviated))) \(slotTime)")
+                                .amgiFont(.micro, .monospacedDigits)
+                                .foregroundStyle(palette.link)
+                        }
+                    }
+
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
             }
-            .padding(AmgiSpacing.sm)
-            .background(
-                RoundedRectangle(cornerRadius: AmgiRadius.inset, style: .continuous)
-                    .fill(palette.surfaceElevated)
-            )
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+
+            if !swapChoices.isEmpty {
+                Menu {
+                    ForEach(swapChoices) { mod in
+                        Button {
+                            swapQBankModule(from: item, to: mod)
+                        } label: {
+                            Text(mod.questionCount > 0 ? "\(mod.title) (\(mod.questionCount) Qs)" : mod.title)
+                        }
+                    }
+                } label: {
+                    Text("Swap")
+                        .amgiFont(.micro)
+                        .foregroundStyle(palette.link)
+                        .padding(.horizontal, AmgiSpacing.xs)
+                        .frame(minHeight: 36)
+                }
+            }
         }
-        .buttonStyle(.plain)
+        .padding(AmgiSpacing.sm)
+        .background(
+            RoundedRectangle(cornerRadius: AmgiRadius.inset, style: .continuous)
+                .fill(palette.surfaceElevated)
+        )
     }
 
     private var commitButton: some View {
@@ -302,9 +325,66 @@ struct PlanDaySheet: View {
             tasks: model.tasks,
             tags: model.subjectTags,
             cardsDue: model.cards.total,
-            chapterHasCards: { ch in model.hasCards(ch) ?? (ch.tag != nil) }
+            chapterHasCards: { ch in model.hasCards(ch) ?? (!ch.allTags.isEmpty) }
         )
         selectedIDs = Set(draftItems.filter(\.isSelectedByDefault).map(\.id))
+    }
+
+    private func qbankAlternatives(for item: PlanDayDraftItem) -> [PlanQBankModule] {
+        guard case .systemQBank(let subjectID, let systemID, let moduleID, _) = item.category,
+              let subject = model.state.syllabus.subjects.first(where: { $0.id == subjectID }) else {
+            return []
+        }
+        let usedIDs = Set(draftItems.compactMap(\.qbankModuleID))
+            .union(existingOnTarget.compactMap(\.qbankModuleID))
+        var pool = PlanMath.candidateQBankModules(for: subject, systemID: systemID, progress: model.state.progress)
+        var seen = Set(pool.map(\.id))
+        for mod in subject.qbankModules where !seen.contains(mod.id) && !model.state.progress[qbankModule: mod.id].isDone {
+            pool.append(mod)
+            seen.insert(mod.id)
+        }
+        return Array(pool.filter { $0.id != moduleID && !usedIDs.contains($0.id) }.prefix(12))
+    }
+
+    private func swapQBankModule(from oldItem: PlanDayDraftItem, to mod: PlanQBankModule) {
+        guard case .systemQBank(let subjectID, let fallbackSysID, _, _) = oldItem.category,
+              let subject = model.state.syllabus.subjects.first(where: { $0.id == subjectID }),
+              let idx = draftItems.firstIndex(where: { $0.id == oldItem.id }) else {
+            return
+        }
+        let duration = PlanMath.estimatedQBankMinutes(
+            for: mod,
+            fallbackMinutesPerChapter: model.state.settings.calculatorQBankMinutesPerChapter
+        )
+        let resolvedSysID = subject.resolvedSystemID(for: mod) ?? fallbackSysID
+        let sysDisplay = subject.systems.first(where: { $0.id == resolvedSysID })?.name
+            ?? mod.systemName
+            ?? subject.name
+        let countText = mod.questionCount > 0 ? " · \(mod.questionCount) MCQs" : ""
+        let replacement = PlanDayDraftItem(
+            id: "sysqbank-\(mod.id)",
+            title: PlanTask.qbankModuleTitle(mod.title),
+            subtitle: "\(subject.name) › \(sysDisplay)\(countText) · \(duration)m",
+            durationMinutes: duration,
+            subjectTagID: oldItem.subjectTagID,
+            chapterID: nil,
+            qbankModuleID: mod.id,
+            subjectID: subject.id,
+            systemID: resolvedSysID,
+            kind: .qbank,
+            category: .systemQBank(
+                subjectID: subject.id,
+                systemID: resolvedSysID,
+                moduleID: mod.id,
+                questionCount: mod.questionCount
+            ),
+            isSelectedByDefault: oldItem.isSelectedByDefault
+        )
+        let wasSelected = selectedIDs.remove(oldItem.id) != nil
+        draftItems[idx] = replacement
+        if wasSelected {
+            selectedIDs.insert(replacement.id)
+        }
     }
 
     private func commit() {
@@ -327,6 +407,7 @@ struct PlanDaySheet: View {
                         durationMinutes: item.durationMinutes,
                         subjectTagID: item.subjectTagID,
                         chapterID: item.chapterID,
+                        qbankModuleID: item.qbankModuleID,
                         kind: item.kind
                     )
                 )

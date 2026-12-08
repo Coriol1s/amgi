@@ -106,26 +106,33 @@ public struct PlanWidgetSubject: Codable, Sendable, Equatable, Identifiable {
     public var chapters: Int
     public var videosDone: Int
     public var qbanksDone: Int
+    public var qbankTotal: Int?
     /// Nil when the subject has no flashcards; the widget then draws no
     /// flashcard ring.
     public var cards: PlanWidgetCards?
 
-    public init(id: String, name: String, colorHex: String?, chapters: Int, videosDone: Int, qbanksDone: Int, cards: PlanWidgetCards?) {
+    public init(id: String, name: String, colorHex: String?, chapters: Int, videosDone: Int, qbanksDone: Int, qbankTotal: Int? = nil, cards: PlanWidgetCards?) {
         self.id = id
         self.name = name
         self.colorHex = colorHex
         self.chapters = chapters
         self.videosDone = videosDone
         self.qbanksDone = qbanksDone
+        self.qbankTotal = qbankTotal
         self.cards = cards
     }
 
+    public var resolvedQBankTotal: Int { qbankTotal ?? chapters }
     public var videoFraction: Double { chapters > 0 ? Double(videosDone) / Double(chapters) : 0 }
-    public var qbankFraction: Double { chapters > 0 ? Double(qbanksDone) / Double(chapters) : 0 }
+    public var qbankFraction: Double { resolvedQBankTotal > 0 ? Double(qbanksDone) / Double(resolvedQBankTotal) : 0 }
 
-    /// Video and QBank each count for half a chapter, as in `PlanTally`.
+    /// Video and QBank each count for half of subject progress.
     public var fraction: Double {
-        chapters > 0 ? Double(videosDone + qbanksDone) / Double(chapters * 2) : 0
+        if chapters > 0 && resolvedQBankTotal > 0 {
+            return (videoFraction + qbankFraction) / 2.0
+        }
+        if chapters > 0 { return videoFraction }
+        return qbankFraction
     }
 
     public var hasCards: Bool { (cards?.total ?? 0) > 0 }
@@ -170,9 +177,12 @@ public struct PlanWidgetPace: Codable, Sendable, Equatable {
 
 public enum PlanWidgetBuilder {
     /// The tag a task is coloured by: the one it was filed under, else its
-    /// chapter's subject. Matches the Calendar tab.
+    /// chapter's or QBank module's subject. Matches the Calendar tab.
     public static func tag(for task: PlanTask, syllabus: PlanSyllabus, tags: SubjectTagList) -> SubjectTag? {
         if let tag = tags[task.subjectTagID] { return tag }
+        if let qid = task.qbankModuleID, let subject = syllabus.qbankLocation(of: qid)?.subject {
+            return tags.tag(forSubjectName: subject.name)
+        }
         if let chapterID = task.chapterID, let subject = syllabus.location(of: chapterID)?.subject {
             return tags.tag(forSubjectName: subject.name)
         }
@@ -221,6 +231,7 @@ public enum PlanWidgetBuilder {
     ) -> [PlanWidgetSubject] {
         state.syllabus.subjects.map { subject in
             let tally = PlanMath.tally(subject.chapters, progress: state.progress)
+            let qbTally = PlanMath.qbankTally(for: subject, progress: state.progress)
             let color = tags?.tag(forSubjectName: subject.name)?.colorHex ?? previousColors[subject.id]
             return PlanWidgetSubject(
                 id: subject.id,
@@ -228,7 +239,8 @@ public enum PlanWidgetBuilder {
                 colorHex: color,
                 chapters: tally.chapters,
                 videosDone: tally.videos,
-                qbanksDone: tally.qbanks,
+                qbanksDone: qbTally.modulesDone,
+                qbankTotal: qbTally.usesIndependentModules ? qbTally.modulesTotal : nil,
                 cards: cards[subject.id]
             )
         }

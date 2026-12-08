@@ -27,7 +27,7 @@ import Testing
         #expect(subjects.count == 1)
         #expect(medicine.name == "Medicine")
         #expect(medicine.systems.map(\.name) == ["Cardiology", "Nephrology"])
-        #expect(medicine.systems[0].chapters.map(\.name) == ["01 Cardiac cycle", "02 Added heart sounds"])
+        #expect(medicine.systems[0].chapters.map(\.name) == ["01 Cardiac Cycle", "02 Added Heart Sounds"])
         #expect(medicine.chapters.count == 4)
         #expect(medicine.cardQuery == "\"tag:Marrow_ED8::Medicine::*\"")
     }
@@ -46,7 +46,7 @@ import Testing
         #expect(subjects[0].chapters.count == 4)
         let ortho = subjects[1]
         #expect(ortho.systems.map(\.name) == ["Orthopaedics"])
-        #expect(ortho.chapters.map(\.name) == ["01 Bone physiology", "02 Fracture healing"])
+        #expect(ortho.chapters.map(\.name) == ["01 Bone Physiology", "02 Fracture Healing"])
     }
 
     @Test func pastedSubject_splitsSystemsAndStripsBullets() {
@@ -60,7 +60,7 @@ import Testing
         """)
         #expect(subject.systems.map(\.name) == ["GI Surgery", "Breast"])
         #expect(subject.systems[0].chapters.map(\.name) == ["Esophagus", "Stomach"])
-        #expect(subject.systems[1].chapters.map(\.name) == ["Benign breast disease"])
+        #expect(subject.systems[1].chapters.map(\.name) == ["Benign Breast Disease"])
         #expect(subject.source == .manual)
     }
 

@@ -251,7 +251,11 @@ public struct PlanQBankModule: Codable, Sendable, Hashable, Identifiable {
     public var number: Int?
     public var title: String
     public var systemName: String?
+    /// Mapped lecture system id inside the subject (auto-matched by synonym or pinned by user).
+    public var systemID: String?
     public var questionCount: Int
+    /// Optional Schema topics extracted from the Marrow module page.
+    public var schemaTopics: [String]
     /// Lectures (0, 1, or multiple) associated with this QBank module.
     public var linkedChapterIDs: [String]
 
@@ -260,25 +264,41 @@ public struct PlanQBankModule: Codable, Sendable, Hashable, Identifiable {
         number: Int? = nil,
         title: String,
         systemName: String? = nil,
+        systemID: String? = nil,
         questionCount: Int = 0,
+        schemaTopics: [String] = [],
         linkedChapterIDs: [String] = []
     ) {
         self.id = id
         self.number = number
         self.title = title
         self.systemName = systemName
+        self.systemID = systemID
         self.questionCount = max(0, questionCount)
+        self.schemaTopics = schemaTopics
         self.linkedChapterIDs = linkedChapterIDs
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        number = try c.decodeIfPresent(Int.self, forKey: .number)
-        title = try c.decode(String.self, forKey: .title)
-        systemName = try c.decodeIfPresent(String.self, forKey: .systemName)
-        questionCount = max(0, try c.decodeIfPresent(Int.self, forKey: .questionCount) ?? 0)
-        linkedChapterIDs = try c.decodeIfPresent([String].self, forKey: .linkedChapterIDs) ?? []
+        let id = try c.decode(String.self, forKey: .id)
+        let number = try c.decodeIfPresent(Int.self, forKey: .number)
+        let title = try c.decode(String.self, forKey: .title)
+        let systemName = try c.decodeIfPresent(String.self, forKey: .systemName)
+        let systemID = try c.decodeIfPresent(String.self, forKey: .systemID)
+        let questionCount = max(0, try c.decodeIfPresent(Int.self, forKey: .questionCount) ?? 0)
+        let schemaTopics = try c.decodeIfPresent([String].self, forKey: .schemaTopics) ?? []
+        let linkedChapterIDs = try c.decodeIfPresent([String].self, forKey: .linkedChapterIDs) ?? []
+        self.init(
+            id: id,
+            number: number,
+            title: title,
+            systemName: systemName,
+            systemID: systemID,
+            questionCount: questionCount,
+            schemaTopics: schemaTopics,
+            linkedChapterIDs: linkedChapterIDs
+        )
     }
 }
 
@@ -329,15 +349,34 @@ public struct PlanSubject: Codable, Sendable, Hashable, Identifiable {
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        name = try c.decode(String.self, forKey: .name)
-        source = try c.decode(Source.self, forKey: .source)
-        systems = try c.decode([PlanSystem].self, forKey: .systems)
-        qbankModules = try c.decodeIfPresent([PlanQBankModule].self, forKey: .qbankModules) ?? []
-        customEdited = try c.decodeIfPresent(Bool.self, forKey: .customEdited) ?? false
+        let id = try c.decode(String.self, forKey: .id)
+        let name = try c.decode(String.self, forKey: .name)
+        let source = try c.decode(Source.self, forKey: .source)
+        let systems = try c.decode([PlanSystem].self, forKey: .systems)
+        let qbankModules = try c.decodeIfPresent([PlanQBankModule].self, forKey: .qbankModules) ?? []
+        let customEdited = try c.decodeIfPresent(Bool.self, forKey: .customEdited) ?? false
+        self.init(
+            id: id,
+            name: name,
+            source: source,
+            systems: systems,
+            qbankModules: qbankModules,
+            customEdited: customEdited
+        )
     }
 
     public var chapters: [PlanChapter] { systems.flatMap(\.chapters) }
+
+    /// True once independent QBank modules have been imported or added for this subject.
+    public var usesIndependentQBank: Bool { !qbankModules.isEmpty }
+
+    /// Resolves the matching `PlanSystem.id` for `module` from explicit mapping or medical synonyms.
+    public func resolvedSystemID(for module: PlanQBankModule) -> String? {
+        if let sid = module.systemID, systems.contains(where: { $0.id == sid }) {
+            return sid
+        }
+        return SyllabusBuilder.matchSystemID(forQBankSystemName: module.systemName, in: self)
+    }
 
     /// Anki search for every card in this subject, derived from linked chapter tags.
     public var cardQuery: String? {
@@ -364,6 +403,15 @@ public struct PlanSyllabus: Codable, Sendable, Equatable {
                 if let chapter = system.chapters.first(where: { $0.id == chapterID }) {
                     return (subject, system, chapter)
                 }
+            }
+        }
+        return nil
+    }
+
+    public func qbankLocation(of moduleID: String) -> (subject: PlanSubject, module: PlanQBankModule)? {
+        for subject in subjects {
+            if let module = subject.qbankModules.first(where: { $0.id == moduleID }) {
+                return (subject, module)
             }
         }
         return nil

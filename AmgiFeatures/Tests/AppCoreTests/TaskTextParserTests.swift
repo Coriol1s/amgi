@@ -56,7 +56,7 @@ import Testing
 
     @Test func chapterByName_andDuration() {
         let p = parse("infectious diarrhoea qbank tomorrow 6pm for 1.5h")
-        #expect(chapterName(p) == "07 Infectious diarrhoea")
+        #expect(chapterName(p) == "07 Infectious Diarrhoea")
         #expect(p.kind == .qbank)
         #expect(p.startMinutes == 18 * 60)
         #expect(p.durationMinutes == 90)
@@ -66,7 +66,7 @@ import Testing
     @Test func subjectAlias_noSystems_rangeWithoutMeridiem() {
         let p = parse("Ortho 08 flashcards on friday 8-10")
         #expect(p.tagID == "Orthopaedics")
-        #expect(chapterName(p) == "08 Pelvis and tests")
+        #expect(chapterName(p) == "08 Pelvis and Tests")
         #expect(p.kind == .flashcards)
         #expect(p.startMinutes == 8 * 60)
         #expect(p.durationMinutes == 120)
@@ -136,8 +136,8 @@ import Testing
         Chapter 3: Shoulder joint   31
         """)
         #expect(subject.systems.map(\.name) == ["Upper Limb"])
-        #expect(subject.chapters.map(\.name) == ["Brachial plexus", "Axilla", "Shoulder joint"])
-        #expect(subject.chapters.first?.tag == "Marrow_ED8::Anatomy::Upper_Limb::01_Brachial_plexus")
+        #expect(subject.chapters.map(\.name) == ["Brachial Plexus", "Axilla", "Shoulder Joint"])
+        #expect(subject.chapters.first?.tag == "Marrow_ED8::Anatomy::Upper_Limb::01_Brachial_Plexus")
     }
 
     @Test func cardsTaggedLater_joinThePastedSubject() {
@@ -203,7 +203,7 @@ import Testing
             now: now,
             calendar: calendar
         )
-        #expect(chapterName(withKind) == "07 Infectious diarrhoea")
+        #expect(chapterName(withKind) == "07 Infectious Diarrhoea")
     }
 
     @Test func resolveChapter_linksManualAndFormattedTitlesSafely() {
@@ -370,7 +370,7 @@ import Testing
 
         let p2 = parse("infectious diarrhoea qbank tomorrow in free slot")
         #expect(p2.wantsNextFreeSlot)
-        #expect(chapterName(p2) == "07 Infectious diarrhoea")
+        #expect(chapterName(p2) == "07 Infectious Diarrhoea")
         #expect(p2.kind == .qbank)
         #expect(p2.day == calendar.date(from: DateComponents(year: 2026, month: 12, day: 4)))
         #expect(p2.leftover.isEmpty)

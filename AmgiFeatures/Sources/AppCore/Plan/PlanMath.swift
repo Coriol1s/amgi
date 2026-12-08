@@ -82,16 +82,17 @@ public enum PlanMath {
         var firstVideo: PlanNextItem?
         var firstQBank: PlanNextItem?
         for subject in state.syllabus.subjects {
+            let independentQB = subject.usesIndependentQBank
             for system in subject.systems {
                 for chapter in system.chapters {
                     let p = state.progress[chapter.id]
-                    if firstQBank == nil, p.video != nil, p.qbank == nil {
+                    if !independentQB, firstQBank == nil, p.video != nil, p.qbank == nil {
                         firstQBank = PlanNextItem(chapterID: chapter.id, chapterName: chapter.name, systemName: system.name, subjectName: subject.name, kind: .qbank)
                     }
                     if firstVideo == nil, p.video == nil {
                         firstVideo = PlanNextItem(chapterID: chapter.id, chapterName: chapter.name, systemName: system.name, subjectName: subject.name, kind: .video)
                     }
-                    if firstVideo != nil, firstQBank != nil { break }
+                    if firstVideo != nil, (independentQB || firstQBank != nil) { break }
                 }
             }
         }
@@ -118,6 +119,7 @@ public enum PlanMath {
         public var hasCards: Bool
         public var lastActivity: Date?
         public var isSubjectLevel: Bool
+        public var usesIndependentQBank: Bool
 
         public var id: String { isSubjectLevel ? "subject::\(subjectID)" : systemID }
 
@@ -134,7 +136,8 @@ public enum PlanMath {
             flashcardsDone: Bool,
             hasCards: Bool,
             lastActivity: Date?,
-            isSubjectLevel: Bool = false
+            isSubjectLevel: Bool = false,
+            usesIndependentQBank: Bool = false
         ) {
             self.systemID = systemID
             self.subjectID = subjectID
@@ -149,6 +152,7 @@ public enum PlanMath {
             self.hasCards = hasCards
             self.lastActivity = lastActivity
             self.isSubjectLevel = isSubjectLevel
+            self.usesIndependentQBank = usesIndependentQBank
         }
     }
 
@@ -183,8 +187,12 @@ public enum PlanMath {
         }
     }
 
-    private static func requiredSteps(for chapter: PlanChapter, chapterHasCards: (PlanChapter) -> Bool) -> [PlanItemKind] {
-        var steps: [PlanItemKind] = [.video, .qbank]
+    private static func requiredSteps(
+        for chapter: PlanChapter,
+        usesIndependentQBank: Bool = false,
+        chapterHasCards: (PlanChapter) -> Bool
+    ) -> [PlanItemKind] {
+        var steps: [PlanItemKind] = usesIndependentQBank ? [.video] : [.video, .qbank]
         if chapterHasCards(chapter) {
             steps.append(.flashcards)
         }
@@ -195,7 +203,7 @@ public enum PlanMath {
     /// plus a dedicated row per whole-tracked subject in `trackedSubjectIDs`.
     public static func nextPerSystem(
         in state: PlanState,
-        chapterHasCards: (PlanChapter) -> Bool = { $0.tag != nil }
+        chapterHasCards: (PlanChapter) -> Bool = { !$0.allTags.isEmpty }
     ) -> [SystemNextItem] {
         let trackedSubjectOrder = Dictionary(
             state.settings.trackedSubjectIDs.enumerated().map { ($1, $0) },
@@ -217,6 +225,8 @@ public enum PlanMath {
         var syllabusOrder = 0
 
         for subject in state.syllabus.subjects {
+            let independentQB = subject.usesIndependentQBank
+
             if let subjectTrackedIdx = trackedSubjectOrder[subject.id] {
                 let subjectOrder = syllabusOrder
                 var subjectLastActivity: Date?
@@ -226,12 +236,12 @@ public enum PlanMath {
                 for system in subject.systems {
                     for chapter in system.chapters {
                         let p = state.progress[chapter.id]
-                        let dates = [p.video, p.qbank, p.flashcards].compactMap { $0 }
+                        let dates = [p.video, independentQB ? nil : p.qbank, p.flashcards].compactMap { $0 }
                         if let latest = dates.max(), subjectLastActivity.map({ latest > $0 }) ?? true {
                             subjectLastActivity = latest
                         }
                         let hasCards = chapterHasCards(chapter)
-                        let steps = requiredSteps(for: chapter) { _ in hasCards }
+                        let steps = requiredSteps(for: chapter, usesIndependentQBank: independentQB) { _ in hasCards }
                         guard let nextKind = steps.first(where: { !p.isDone($0) }) else { continue }
                         let anyDone = steps.contains { p.isDone($0) }
 
@@ -266,7 +276,8 @@ public enum PlanMath {
                                 flashcardsDone: chosen.2.isDone(.flashcards),
                                 hasCards: chosen.4,
                                 lastActivity: subjectLastActivity,
-                                isSubjectLevel: true
+                                isSubjectLevel: true,
+                                usesIndependentQBank: independentQB
                             ),
                             trackedIndex: subjectTrackedIdx,
                             syllabusOrder: subjectOrder
@@ -289,7 +300,7 @@ public enum PlanMath {
 
                 for chapter in system.chapters {
                     let p = state.progress[chapter.id]
-                    let dates = [p.video, p.qbank, p.flashcards].compactMap { $0 }
+                    let dates = [p.video, independentQB ? nil : p.qbank, p.flashcards].compactMap { $0 }
                     if let latest = dates.max() {
                         hasActivity = true
                         if systemLastActivity.map({ latest > $0 }) ?? true {
@@ -298,7 +309,7 @@ public enum PlanMath {
                     }
 
                     let hasCards = chapterHasCards(chapter)
-                    let steps = requiredSteps(for: chapter) { _ in hasCards }
+                    let steps = requiredSteps(for: chapter, usesIndependentQBank: independentQB) { _ in hasCards }
                     guard let nextKind = steps.first(where: { !p.isDone($0) }) else { continue }
                     let anyDone = steps.contains { p.isDone($0) }
 
@@ -343,7 +354,8 @@ public enum PlanMath {
                             flashcardsDone: chosen.progress.isDone(.flashcards),
                             hasCards: chosen.hasCards,
                             lastActivity: systemLastActivity,
-                            isSubjectLevel: false
+                            isSubjectLevel: false,
+                            usesIndependentQBank: independentQB
                         ),
                         trackedIndex: trackedOrder[system.id],
                         syllabusOrder: syllabusOrder
@@ -381,11 +393,12 @@ public enum PlanMath {
     public static func nextStepAfterFinishing(
         chapterID: String,
         in state: PlanState,
-        chapterHasCards: (PlanChapter) -> Bool = { $0.tag != nil }
+        chapterHasCards: (PlanChapter) -> Bool = { !$0.allTags.isEmpty }
     ) -> ChapterNextStep? {
         guard let loc = state.syllabus.location(of: chapterID) else { return nil }
+        let independentQB = loc.subject.usesIndependentQBank
         let p = state.progress[chapterID]
-        let steps = requiredSteps(for: loc.chapter, chapterHasCards: chapterHasCards)
+        let steps = requiredSteps(for: loc.chapter, usesIndependentQBank: independentQB, chapterHasCards: chapterHasCards)
         let remaining = steps.filter { !p.isDone($0) }
 
         var nextChapterID: String?
@@ -398,7 +411,7 @@ public enum PlanMath {
                 let ordered = Array(tail) + Array(head)
                 if let next = ordered.first(where: { ch in
                     let cp = state.progress[ch.id]
-                    return requiredSteps(for: ch, chapterHasCards: chapterHasCards).contains { !cp.isDone($0) }
+                    return requiredSteps(for: ch, usesIndependentQBank: independentQB, chapterHasCards: chapterHasCards).contains { !cp.isDone($0) }
                 }) {
                     nextChapterID = next.id
                     nextChapterName = next.name
@@ -411,7 +424,7 @@ public enum PlanMath {
                     outer: for system in laterSystems {
                         for ch in system.chapters {
                             let cp = state.progress[ch.id]
-                            if requiredSteps(for: ch, chapterHasCards: chapterHasCards).contains(where: { !cp.isDone($0) }) {
+                            if requiredSteps(for: ch, usesIndependentQBank: independentQB, chapterHasCards: chapterHasCards).contains(where: { !cp.isDone($0) }) {
                                 nextChapterID = ch.id
                                 nextChapterName = ch.name
                                 break outer
@@ -470,22 +483,30 @@ public enum PlanMath {
         return PlanPace(remainingChapters: remaining, daysToTarget: daysLeft, neededPerDay: needed, recentPerDay: recentPerDay, status: status)
     }
 
-    /// Videos and QBanks marked done today.
+    /// Videos and QBanks marked done today (chapter-level and independent QBank modules).
     public static func today(_ progress: PlanProgress, now: Date = Date(), calendar: Calendar = .current) -> (videos: Int, qbanks: Int) {
         var videos = 0, qbanks = 0
         for p in progress.chapters.values {
             if let v = p.video, calendar.isDate(v, inSameDayAs: now) { videos += 1 }
             if let q = p.qbank, calendar.isDate(q, inSameDayAs: now) { qbanks += 1 }
         }
+        for qp in progress.qbankModules.values {
+            if let c = qp.completedAt, calendar.isDate(c, inSameDayAs: now) { qbanks += 1 }
+        }
         return (videos, qbanks)
     }
 
-    /// Start-of-day dates on which any plan item was marked done.
+    /// Start-of-day dates on which any plan item or QBank module was marked done.
     public static func activeDays(_ progress: PlanProgress, calendar: Calendar = .current) -> Set<Date> {
         var days = Set<Date>()
         for p in progress.chapters.values {
             for date in [p.video, p.qbank, p.notes, p.flashcards].compactMap({ $0 }) {
                 days.insert(calendar.startOfDay(for: date))
+            }
+        }
+        for qp in progress.qbankModules.values {
+            if let c = qp.completedAt {
+                days.insert(calendar.startOfDay(for: c))
             }
         }
         return days
@@ -606,6 +627,35 @@ public enum PlanMath {
         )
     }
 
+    /// Unified 0...1 completion fraction for a subject combining videos + independent (or chapter) QBanks.
+    public static func subjectFraction(_ subject: PlanSubject, progress: PlanProgress) -> Double {
+        let vidTally = tally(subject.chapters, progress: progress)
+        if subject.usesIndependentQBank {
+            let qbTally = qbankTally(for: subject, progress: progress)
+            if vidTally.chapters > 0 && qbTally.modulesTotal > 0 {
+                let vidFrac = Double(vidTally.videos) / Double(vidTally.chapters)
+                return (vidFrac + qbTally.fraction) / 2.0
+            }
+            return vidTally.chapters > 0
+                ? Double(vidTally.videos) / Double(vidTally.chapters)
+                : qbTally.fraction
+        }
+        return vidTally.fraction
+    }
+
+    /// Weighted 0...1 overall completion across all subjects in `state`.
+    public static func overallFraction(in state: PlanState) -> Double {
+        var totalWeight = 0.0
+        var weightedSum = 0.0
+        for subject in state.syllabus.subjects {
+            let weight = Double(subject.chapters.count > 0 ? subject.chapters.count : subject.qbankModules.count)
+            guard weight > 0 else { continue }
+            totalWeight += weight
+            weightedSum += subjectFraction(subject, progress: state.progress) * weight
+        }
+        return totalWeight > 0 ? weightedSum / totalWeight : 0
+    }
+
     public static func remainingQBankWorkload(
         in state: PlanState,
         minutesPerChapter: Int
@@ -720,10 +770,11 @@ public enum PlanMath {
         var due: [SpacedRevisionItem] = []
 
         for subject in state.syllabus.subjects {
+            let independentQB = subject.usesIndependentQBank
             for system in subject.systems {
                 for chapter in system.chapters {
                     let p = state.progress[chapter.id]
-                    guard let completedAt = p.completedAt else { continue }
+                    guard let completedAt = independentQB ? (p.completedAt ?? p.video) : p.completedAt else { continue }
                     let stage = p.revisionCount
                     guard stage < intervals.count else { continue }
                     let anchor = stage == 0 ? completedAt : (p.lastRevisedAt ?? completedAt)
@@ -760,12 +811,13 @@ public enum PlanMath {
     public static func chaptersWorkedOn(
         day: Date,
         in state: PlanState,
-        chapterHasCards: (PlanChapter) -> Bool = { $0.tag != nil },
+        chapterHasCards: (PlanChapter) -> Bool = { !$0.allTags.isEmpty },
         calendar: Calendar = .current
     ) -> [DailyChapterSummary] {
         var result: [DailyChapterSummary] = []
 
         for subject in state.syllabus.subjects {
+            let independentQB = subject.usesIndependentQBank
             for system in subject.systems {
                 for chapter in system.chapters {
                     let p = state.progress[chapter.id]
@@ -784,7 +836,8 @@ public enum PlanMath {
                             flashcardsDone: p.isDone(.flashcards),
                             hasCards: chapterHasCards(chapter),
                             qbankResult: p.qbankResult,
-                            isChapterComplete: p.isComplete,
+                            isChapterComplete: independentQB ? (p.video != nil) : p.isComplete,
+                            usesIndependentQBank: independentQB,
                             lastTouched: latest
                         )
                     )
@@ -797,6 +850,38 @@ public enum PlanMath {
             if a.lastTouched != b.lastTouched { return a.lastTouched > b.lastTouched }
             return a.chapterName < b.chapterName
         }
+    }
+
+    public static func qbankModulesWorkedOn(
+        day: Date,
+        in state: PlanState,
+        calendar: Calendar = .current
+    ) -> [DailyQBankSummary] {
+        var result: [DailyQBankSummary] = []
+        for subject in state.syllabus.subjects {
+            for mod in subject.qbankModules {
+                let mp = state.progress[qbankModule: mod.id]
+                guard let completedAt = mp.completedAt, calendar.isDate(completedAt, inSameDayAs: day) else { continue }
+                let resolvedSysName: String = if let sid = subject.resolvedSystemID(for: mod),
+                                                 let sys = subject.systems.first(where: { $0.id == sid }) {
+                    sys.name
+                } else {
+                    mod.systemName ?? "QBank"
+                }
+                result.append(
+                    DailyQBankSummary(
+                        moduleID: mod.id,
+                        title: mod.title,
+                        subjectName: subject.name,
+                        systemName: resolvedSysName,
+                        questionCount: mod.questionCount,
+                        result: mp.result,
+                        completedAt: completedAt
+                    )
+                )
+            }
+        }
+        return result.sorted { $0.completedAt > $1.completedAt }
     }
 
     public static func eveningPacePayoff(
@@ -828,6 +913,14 @@ public enum PlanMath {
             }
             if changed {
                 beforeProgress.chapters[id] = p.isEmpty ? nil : p
+            }
+        }
+        for (id, var qp) in state.progress.qbankModules {
+            if let c = qp.completedAt, calendar.isDate(c, inSameDayAs: now) {
+                qp.completedAt = nil
+                qp.result = nil
+                beforeProgress.qbankModules[id] = qp.isEmpty ? nil : qp
+                todayCompleted += 1
             }
         }
 
@@ -871,6 +964,48 @@ public enum PlanMath {
         )
     }
 
+    /// Undone QBank modules for `systemID` (falling back to unmapped/subject undone modules
+    /// only when the subject has no modules mapped to `systemID`). Prioritizes modules whose
+    /// optionally linked lecture videos are already watched, then preserves module order.
+    public static func candidateQBankModules(
+        for subject: PlanSubject,
+        systemID: String?,
+        progress: PlanProgress
+    ) -> [PlanQBankModule] {
+        func isUndone(_ mod: PlanQBankModule) -> Bool {
+            let mp = progress[qbankModule: mod.id]
+            let linkedDone = !mod.linkedChapterIDs.isEmpty
+                && mod.linkedChapterIDs.allSatisfy { progress[$0].qbank != nil }
+            return !(mp.isDone || linkedDone)
+        }
+
+        let pool: [PlanQBankModule]
+        if let systemID {
+            let anyMappedToSystem = subject.qbankModules.contains { subject.resolvedSystemID(for: $0) == systemID }
+            if anyMappedToSystem {
+                pool = subject.qbankModules.filter { subject.resolvedSystemID(for: $0) == systemID && isUndone($0) }
+            } else {
+                let unmapped = subject.qbankModules.filter { subject.resolvedSystemID(for: $0) == nil && isUndone($0) }
+                pool = unmapped.isEmpty ? subject.qbankModules.filter(isUndone) : unmapped
+            }
+        } else {
+            pool = subject.qbankModules.filter(isUndone)
+        }
+
+        let watchedFirst = pool.filter { mod in
+            !mod.linkedChapterIDs.isEmpty && mod.linkedChapterIDs.allSatisfy { progress[$0].video != nil }
+        }
+        let watchedIDs = Set(watchedFirst.map(\.id))
+        return watchedFirst + pool.filter { !watchedIDs.contains($0.id) }
+    }
+
+    public static func estimatedQBankMinutes(for module: PlanQBankModule, fallbackMinutesPerChapter: Int) -> Int {
+        if module.questionCount > 0 {
+            return max(10, Int((Double(module.questionCount) * 1.25).rounded()))
+        }
+        return max(5, fallbackMinutesPerChapter)
+    }
+
     public static func planDayDraft(
         targetDay: Date,
         state: PlanState,
@@ -888,6 +1023,7 @@ public enum PlanMath {
             guard let cid = t.chapterID, let k = t.kind else { return nil }
             return "\(cid)|\(k.rawValue)"
         })
+        let existingQBankIDs = Set(alreadyOnTarget.compactMap(\.qbankModuleID))
 
         var items: [PlanDayDraftItem] = []
 
@@ -909,6 +1045,7 @@ public enum PlanMath {
                     durationMinutes: mins,
                     subjectTagID: task.subjectTagID,
                     chapterID: task.chapterID,
+                    qbankModuleID: task.qbankModuleID,
                     kind: task.kind,
                     category: .carryOver(taskID: task.id),
                     isSelectedByDefault: true
@@ -955,7 +1092,7 @@ public enum PlanMath {
             )
         }
 
-        // 4. Up Next chapters
+        // 4. Up Next chapters & System-Aware Independent QBanks
         let targetDaily = state.settings.dailyStudyMinutes > 0 ? state.settings.dailyStudyMinutes : 240
         var accumulated = items.reduce(0) { $0 + $1.durationMinutes } + alreadyOnTarget.reduce(0) { $0 + ($1.durationMinutes ?? 30) }
 
@@ -975,7 +1112,7 @@ public enum PlanMath {
                 20
             }
             let select = addedChapters == 0 || accumulated + duration <= targetDaily
-            accumulated += duration
+            if select { accumulated += duration }
             addedChapters += 1
             items.append(
                 PlanDayDraftItem(
@@ -985,6 +1122,8 @@ public enum PlanMath {
                     durationMinutes: duration,
                     subjectTagID: tags.tag(forSubjectName: item.subjectName)?.id,
                     chapterID: item.chapterID,
+                    subjectID: item.subjectID,
+                    systemID: item.systemID,
                     kind: item.nextKind,
                     category: .upNext(chapterID: item.chapterID, kind: item.nextKind),
                     isSelectedByDefault: select
@@ -1013,6 +1152,101 @@ public enum PlanMath {
                     )
                 )
             }
+        }
+
+        // Collect active systems for independent QBank suggestions (up to 2 per active system,
+        // even when modules have zero lecture links).
+        var activeQBankScopes: [(subject: PlanSubject, systemID: String?, systemName: String)] = []
+        var seenScopeKeys = Set<String>()
+
+        for item in systemItems {
+            guard let subj = state.syllabus.subjects.first(where: { $0.id == item.subjectID }),
+                  subj.usesIndependentQBank else { continue }
+            let scopeKey = "\(subj.id)|\(item.systemID)"
+            if seenScopeKeys.insert(scopeKey).inserted {
+                activeQBankScopes.append((subj, item.systemID, item.systemName))
+            }
+        }
+
+        // Also include recently active systems (videos or QBanks finished in last 14 days)
+        // in independent-QBank subjects that still have QBank wrap-up modules remaining.
+        let recentCutoff = calendar.date(byAdding: .day, value: -14, to: now) ?? now
+        for subj in state.syllabus.subjects where subj.usesIndependentQBank {
+            for sys in subj.systems {
+                let scopeKey = "\(subj.id)|\(sys.id)"
+                guard !seenScopeKeys.contains(scopeKey) else { continue }
+                let hadRecentVideo = sys.chapters.contains { ch in
+                    [state.progress[ch.id].video, state.progress[ch.id].flashcards]
+                        .compactMap { $0 }
+                        .contains { $0 >= recentCutoff }
+                }
+                let hadRecentQBank = subj.qbankModules.contains { mod in
+                    subj.resolvedSystemID(for: mod) == sys.id
+                        && (state.progress[qbankModule: mod.id].completedAt ?? .distantPast) >= recentCutoff
+                }
+                if hadRecentVideo || hadRecentQBank {
+                    seenScopeKeys.insert(scopeKey)
+                    activeQBankScopes.append((subj, sys.id, sys.name))
+                }
+            }
+        }
+
+        // Fallback if user has independent QBanks in syllabus but hasn't pinned/started a chapter yet
+        if activeQBankScopes.isEmpty {
+            for subj in state.syllabus.subjects where subj.usesIndependentQBank {
+                let scopeKey = "\(subj.id)|any"
+                if seenScopeKeys.insert(scopeKey).inserted {
+                    activeQBankScopes.append((subj, nil, subj.name))
+                }
+            }
+        }
+
+        let qbankCap = max(2, state.settings.dailyQBankGoal + 1)
+        var pickedQBankIDs = existingQBankIDs
+        var addedQBanks = 0
+
+        for scope in activeQBankScopes {
+            let candidates = candidateQBankModules(
+                for: scope.subject,
+                systemID: scope.systemID,
+                progress: state.progress
+            ).filter { !pickedQBankIDs.contains($0.id) }
+
+            for mod in candidates.prefix(2) {
+                guard addedQBanks < qbankCap else { break }
+                pickedQBankIDs.insert(mod.id)
+                let duration = estimatedQBankMinutes(for: mod, fallbackMinutesPerChapter: state.settings.calculatorQBankMinutesPerChapter)
+                let resolvedSysID = scope.subject.resolvedSystemID(for: mod) ?? scope.systemID
+                let sysDisplay = scope.subject.systems.first(where: { $0.id == resolvedSysID })?.name
+                    ?? mod.systemName
+                    ?? scope.systemName
+                let countText = mod.questionCount > 0 ? " · \(mod.questionCount) MCQs" : ""
+                let select = addedQBanks < max(1, state.settings.dailyQBankGoal) && (addedQBanks == 0 || accumulated + duration <= targetDaily)
+                if select { accumulated += duration }
+                addedQBanks += 1
+                items.append(
+                    PlanDayDraftItem(
+                        id: "sysqbank-\(mod.id)",
+                        title: PlanTask.qbankModuleTitle(mod.title),
+                        subtitle: "\(scope.subject.name) › \(sysDisplay)\(countText) · \(duration)m",
+                        durationMinutes: duration,
+                        subjectTagID: tags.tag(forSubjectName: scope.subject.name)?.id,
+                        chapterID: nil,
+                        qbankModuleID: mod.id,
+                        subjectID: scope.subject.id,
+                        systemID: resolvedSysID,
+                        kind: .qbank,
+                        category: .systemQBank(
+                            subjectID: scope.subject.id,
+                            systemID: resolvedSysID,
+                            moduleID: mod.id,
+                            questionCount: mod.questionCount
+                        ),
+                        isSelectedByDefault: select
+                    )
+                )
+            }
+            if addedQBanks >= qbankCap { break }
         }
 
         return items
@@ -1088,7 +1322,65 @@ public struct DailyChapterSummary: Sendable, Equatable, Identifiable {
     public var hasCards: Bool
     public var qbankResult: QBankResult?
     public var isChapterComplete: Bool
+    public var usesIndependentQBank: Bool
     public var lastTouched: Date
+
+    public init(
+        chapterID: String,
+        chapterName: String,
+        systemName: String,
+        subjectName: String,
+        videoDone: Bool,
+        qbankDone: Bool,
+        flashcardsDone: Bool,
+        hasCards: Bool,
+        qbankResult: QBankResult?,
+        isChapterComplete: Bool,
+        usesIndependentQBank: Bool = false,
+        lastTouched: Date
+    ) {
+        self.chapterID = chapterID
+        self.chapterName = chapterName
+        self.systemName = systemName
+        self.subjectName = subjectName
+        self.videoDone = videoDone
+        self.qbankDone = qbankDone
+        self.flashcardsDone = flashcardsDone
+        self.hasCards = hasCards
+        self.qbankResult = qbankResult
+        self.isChapterComplete = isChapterComplete
+        self.usesIndependentQBank = usesIndependentQBank
+        self.lastTouched = lastTouched
+    }
+}
+
+public struct DailyQBankSummary: Sendable, Equatable, Identifiable {
+    public var id: String { moduleID }
+    public var moduleID: String
+    public var title: String
+    public var subjectName: String
+    public var systemName: String
+    public var questionCount: Int
+    public var result: QBankResult?
+    public var completedAt: Date
+
+    public init(
+        moduleID: String,
+        title: String,
+        subjectName: String,
+        systemName: String,
+        questionCount: Int,
+        result: QBankResult?,
+        completedAt: Date
+    ) {
+        self.moduleID = moduleID
+        self.title = title
+        self.subjectName = subjectName
+        self.systemName = systemName
+        self.questionCount = questionCount
+        self.result = result
+        self.completedAt = completedAt
+    }
 }
 
 public struct EveningPayoff: Sendable, Equatable {
@@ -1104,6 +1396,7 @@ public struct PlanDayDraftItem: Sendable, Equatable, Identifiable {
         case spacedRevision(chapterID: String, intervalDays: Int)
         case flashcardsDue(count: Int)
         case upNext(chapterID: String, kind: PlanItemKind)
+        case systemQBank(subjectID: String, systemID: String?, moduleID: String, questionCount: Int)
     }
 
     public var id: String
@@ -1112,7 +1405,38 @@ public struct PlanDayDraftItem: Sendable, Equatable, Identifiable {
     public var durationMinutes: Int
     public var subjectTagID: String?
     public var chapterID: String?
+    public var qbankModuleID: String?
+    public var subjectID: String?
+    public var systemID: String?
     public var kind: PlanItemKind?
     public var category: Category
     public var isSelectedByDefault: Bool
+
+    public init(
+        id: String,
+        title: String,
+        subtitle: String,
+        durationMinutes: Int,
+        subjectTagID: String?,
+        chapterID: String?,
+        qbankModuleID: String? = nil,
+        subjectID: String? = nil,
+        systemID: String? = nil,
+        kind: PlanItemKind?,
+        category: Category,
+        isSelectedByDefault: Bool
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.durationMinutes = durationMinutes
+        self.subjectTagID = subjectTagID
+        self.chapterID = chapterID
+        self.qbankModuleID = qbankModuleID
+        self.subjectID = subjectID
+        self.systemID = systemID
+        self.kind = kind
+        self.category = category
+        self.isSelectedByDefault = isSelectedByDefault
+    }
 }

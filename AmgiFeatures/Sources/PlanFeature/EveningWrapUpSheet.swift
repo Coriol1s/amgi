@@ -9,6 +9,7 @@
 
 import AppCore
 import AppShared
+import Foundation
 import SwiftUI
 import Theme
 import UI
@@ -25,7 +26,7 @@ struct EveningWrapUpSheet: View {
         PlanMath.chaptersWorkedOn(
             day: Date(),
             in: model.state,
-            chapterHasCards: { ch in model.hasCards(ch) ?? (ch.tag != nil) }
+            chapterHasCards: { ch in model.hasCards(ch) ?? (!ch.allTags.isEmpty) }
         )
     }
 
@@ -140,24 +141,26 @@ struct EveningWrapUpSheet: View {
 
     private var chaptersDetailCard: some View {
         let items = todayChapters
-        let completedCount = items.filter(\.isChapterComplete).count
+        let qbankItems = PlanMath.qbankModulesWorkedOn(day: Date(), in: model.state)
+        let completedCount = items.filter(\.isChapterComplete).count + qbankItems.count
+        let totalTouched = items.count + qbankItems.count
 
         return AmgiCard {
             VStack(alignment: .leading, spacing: AmgiSpacing.md) {
                 HStack {
-                    Text("Chapters today")
+                    Text("Chapters & QBanks today")
                         .amgiFont(.bodyEmphasis)
                         .foregroundStyle(palette.textPrimary)
                     Spacer()
-                    if !items.isEmpty {
-                        Text("\(completedCount) completed · \(items.count) touched")
+                    if totalTouched > 0 {
+                        Text("\(completedCount) completed · \(totalTouched) touched")
                             .amgiFont(.captionBold, .monospacedDigits)
                             .foregroundStyle(completedCount > 0 ? palette.positive : palette.textSecondary)
                     }
                 }
 
-                if items.isEmpty {
-                    Text("Chapters you watch, QBank, or review today will appear here with their V, Q, and F status.")
+                if items.isEmpty && qbankItems.isEmpty {
+                    Text("Chapters and QBank modules you complete today will appear here.")
                         .amgiFont(.caption)
                         .foregroundStyle(palette.textSecondary)
                 } else {
@@ -165,10 +168,60 @@ struct EveningWrapUpSheet: View {
                         ForEach(items) { item in
                             chapterDetailRow(item)
                         }
+                        ForEach(qbankItems) { q in
+                            qbankDetailRow(q)
+                        }
                     }
                 }
             }
         }
+    }
+
+    private func qbankDetailRow(_ item: DailyQBankSummary) -> some View {
+        let subjectColor = model.color(for: model.subjectTags.tag(forSubjectName: item.subjectName)) ?? palette.warning
+        return HStack(alignment: .center, spacing: AmgiSpacing.sm) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(subjectColor)
+                        .frame(width: 7, height: 7)
+                    Text("\(item.subjectName) · \(item.systemName)")
+                        .amgiFont(.micro)
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                }
+
+                Text(item.title)
+                    .amgiFont(.bodyEmphasis)
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(2)
+
+                if let q = item.result, q.total > 0 {
+                    Text("QBank \(q.correct)/\(q.total) (\(q.fraction.percentText))")
+                        .amgiFont(.micro, .monospacedDigits)
+                        .foregroundStyle(q.fraction >= 0.6 ? palette.positive : palette.warning)
+                } else if item.questionCount > 0 {
+                    Text("QBank \(item.questionCount) MCQs")
+                        .amgiFont(.micro, .monospacedDigits)
+                        .foregroundStyle(palette.positive)
+                }
+            }
+
+            Spacer(minLength: AmgiSpacing.xs)
+
+            Text("Q")
+                .amgiFont(.micro)
+                .foregroundStyle(palette.positive)
+                .frame(width: 26, height: 26)
+                .background(Circle().fill(palette.positive.opacity(0.18)))
+                .overlay(Circle().strokeBorder(palette.positive.opacity(0.55), lineWidth: 1))
+                .accessibilityLabel("QBank: done")
+        }
+        .padding(AmgiSpacing.sm)
+        .background(
+            RoundedRectangle(cornerRadius: AmgiRadius.inset, style: .continuous)
+                .fill(palette.surfaceElevated)
+        )
     }
 
     private func chapterDetailRow(_ item: DailyChapterSummary) -> some View {
@@ -190,7 +243,7 @@ struct EveningWrapUpSheet: View {
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(2)
 
-                if let q = item.qbankResult, q.total > 0 {
+                if !item.usesIndependentQBank, let q = item.qbankResult, q.total > 0 {
                     Text("QBank \(q.correct)/\(q.total) (\(q.fraction.percentText))")
                         .amgiFont(.micro, .monospacedDigits)
                         .foregroundStyle(q.fraction >= 0.6 ? palette.positive : palette.warning)
@@ -203,7 +256,8 @@ struct EveningWrapUpSheet: View {
                 videoDone: item.videoDone,
                 qbankDone: item.qbankDone,
                 flashcardsDone: item.flashcardsDone,
-                showFlashcards: true,
+                showQBank: !item.usesIndependentQBank,
+                showFlashcards: item.hasCards,
                 size: 26
             )
         }

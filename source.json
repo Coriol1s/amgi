@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.62",
+          "buildVersion": "62",
+          "date": "2026-12-08T12:51:25Z",
+          "localizedDescription": "Fix syntax error in isStatusPillText",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-62/Vitals.ipa",
+          "size": 24319309,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.59",
           "buildVersion": "59",
           "date": "2026-12-08T11:16:27Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Mark PlanNotifications constants nonisolated for notification delegate",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-54/Vitals.ipa",
           "size": 23545079,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.50",
-          "buildVersion": "50",
-          "date": "2026-12-05T21:34:56Z",
-          "localizedDescription": "Fix Brown Noise mini stop bar and Open Marrow prompt; add subject Up Next toggles and Marrow video duration import & estimation",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-50/Vitals.ipa",
-          "size": 23256465,
           "minOSVersion": "18.0"
         }
       ],

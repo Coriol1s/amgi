@@ -519,16 +519,15 @@ struct QBankIndexImportView: View {
         } header: {
             Text("Destination")
         } footer: {
-            Text(
-                switch importKind {
-                case .unified:
-                    "Automatically separates QBank module lists from opened Schema topic pages in one screen recording and matches lectures via Anki flashcards."
-                case .moduleList:
-                    "Extracts Marrow QBank modules & MCQ counts and maps each QBank section cleanly to your Lecture systems."
-                case .schemaTopics:
-                    "Reads Marrow Schema topics from module screens and auto-links lectures via your Anki flashcards."
-                }
-            )
+            let footerCopy: String = switch importKind {
+            case .unified:
+                "Automatically separates QBank module lists from opened Schema topic pages in one screen recording and matches lectures via Anki flashcards."
+            case .moduleList:
+                "Extracts Marrow QBank modules & MCQ counts and maps each QBank section cleanly to your Lecture systems."
+            case .schemaTopics:
+                "Reads Marrow Schema topics from module screens and auto-links lectures via your Anki flashcards."
+            }
+            Text(footerCopy)
         }
     }
 
@@ -547,16 +546,15 @@ struct QBankIndexImportView: View {
             switch mode {
             case .recording:
                 let buttonLabel = hasScanned ? "Scan Another Screen Recording…" : "Choose Screen Recording…"
-                Text(
-                    switch importKind {
-                    case .unified:
-                        "Record scrolling through the QBank list and opening module Schema pages in a single recording."
-                    case .moduleList:
-                        "Record yourself scrolling slowly through Marrow's QBank list for this subject. Thumbnail text is filtered automatically."
-                    case .schemaTopics:
-                        "Record yourself tapping into Marrow QBank modules so the Schema list appears on screen."
-                    }
-                )
+                let recordingHint: String = switch importKind {
+                case .unified:
+                    "Record scrolling through the QBank list and opening module Schema pages in a single recording."
+                case .moduleList:
+                    "Record yourself scrolling slowly through Marrow's QBank list for this subject. Thumbnail text is filtered automatically."
+                case .schemaTopics:
+                    "Record yourself tapping into Marrow QBank modules so the Schema list appears on screen."
+                }
+                Text(recordingHint)
                     .amgiFont(.caption)
                     .foregroundStyle(palette.textSecondary)
                 PhotosPicker(selection: $pickedVideo, matching: .videos) {

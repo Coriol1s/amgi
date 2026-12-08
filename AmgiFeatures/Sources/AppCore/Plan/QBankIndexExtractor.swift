@@ -515,6 +515,7 @@ public enum QBankIndexExtractor {
             }
         }
 
+        var supportByID: [String: Int] = [:]
         var voted: [ExtractedQBankEntry] = clusters.compactMap { cluster in
             let entries = cluster.observations.map(\.entry)
             guard let bestTitle = chooseConsensusTitle(entries.map(\.title)),
@@ -533,7 +534,7 @@ public enum QBankIndexExtractor {
                 mergedSchema.append(s)
             }
 
-            return ExtractedQBankEntry(
+            let built = ExtractedQBankEntry(
                 number: bestNumber,
                 title: SyllabusBuilder.medicalTitleCase(bestTitle),
                 questionCount: bestCount,
@@ -543,6 +544,8 @@ public enum QBankIndexExtractor {
                 schemaTopics: mergedSchema,
                 completedDateText: entries.compactMap(\.completedDateText).first
             )
+            supportByID[built.id] = entries.count
+            return built
         }
 
         // Propagate nearest system backward/forward inside contiguous scroll blocks if missing.
@@ -576,7 +579,74 @@ public enum QBankIndexExtractor {
             }
         }
 
+        voted = reconcileNumbering(voted, support: supportByID)
+        var systems = voted.map(\.systemName)
+        smoothSystemRuns(&systems)
+        for i in voted.indices { voted[i].systemName = systems[i] }
         return voted
+    }
+
+    /// Module numbers are unique inside one QBank: drop weaker duplicates of the same number and
+    /// low-confidence unnumbered rows that cannot fit between their numbered neighbours.
+    private static func reconcileNumbering(
+        _ entries: [ExtractedQBankEntry],
+        support: [String: Int]
+    ) -> [ExtractedQBankEntry] {
+        func strength(_ e: ExtractedQBankEntry) -> (Int, Int, Int) {
+            (support[e.id] ?? 1, e.schemaTopics.count, e.title.count)
+        }
+        var out = entries
+        var removeIdx = Set<Int>()
+        var byNumber: [Int: Int] = [:]
+        for i in out.indices {
+            guard let n = out[i].number else { continue }
+            guard let j = byNumber[n] else { byNumber[n] = i; continue }
+            let (keep, drop) = strength(out[i]) > strength(out[j]) ? (i, j) : (j, i)
+            for t in out[drop].schemaTopics where !out[keep].schemaTopics.contains(t) {
+                out[keep].schemaTopics.append(t)
+            }
+            if (out[keep].systemName ?? "").isEmpty { out[keep].systemName = out[drop].systemName }
+            out[keep].isCompleted = out[keep].isCompleted || out[drop].isCompleted
+            removeIdx.insert(drop)
+            byNumber[n] = keep
+        }
+        for i in out.indices where out[i].number == nil && (support[out[i].id] ?? 1) <= 2 {
+            let prev = out[..<i].reversed().enumerated().first { !removeIdx.contains(i - 1 - $0.offset) && $0.element.number != nil }?.element.number
+            let next = out[(i + 1)...].first { $0.number != nil }?.number
+            let noRoom = (prev != nil && next != nil && next! - prev! <= 1)
+            let others = entries.enumerated().filter { $0.offset != i }.map(\.element)
+            let key = SyllabusBuilder.normalizedTitleKey(out[i].title)
+            let fragment = key.count >= 4 && others.contains {
+                let k = SyllabusBuilder.normalizedTitleKey($0.title)
+                return k.count >= key.count + 2 && k.contains(key)
+            }
+            if noRoom || fragment { removeIdx.insert(i) }
+        }
+        return out.enumerated().filter { !removeIdx.contains($0.offset) }.map(\.element)
+    }
+
+    /// System blocks are contiguous: relabel short runs sandwiched between two runs of the same system.
+    public static func smoothSystemRuns(_ systems: inout [String?]) {
+        guard systems.count >= 3 else { return }
+        var changed = true
+        var passes = 0
+        while changed, passes < 4 {
+            changed = false
+            passes += 1
+            var i = 0
+            while i < systems.count {
+                var j = i
+                while j + 1 < systems.count, systems[j + 1] == systems[i] { j += 1 }
+                let runLen = j - i + 1
+                if i > 0, j + 1 < systems.count, runLen <= 3,
+                   let a = systems[i - 1], let b = systems[j + 1],
+                   a.lowercased() == b.lowercased(), systems[i]?.lowercased() != a.lowercased() {
+                    for k in i...j { systems[k] = a }
+                    changed = true
+                }
+                i = j + 1
+            }
+        }
     }
 
     // MARK: - Pasted text list
@@ -1119,6 +1189,37 @@ public enum QBankIndexExtractor {
             }
             progress[qbankModule: keeper.id] = keeperProg
             cleaned.append(keeper)
+        }
+
+        var sys = cleaned.map(\.systemName)
+        smoothSystemRuns(&sys)
+        for i in cleaned.indices where sys[i] != cleaned[i].systemName {
+            cleaned[i].systemName = sys[i]
+            cleaned[i].systemID = copy.resolvedSystemID(for: cleaned[i])
+        }
+        // Module numbers are unique: collapse leftovers sharing a number (keep done / richest / longest title).
+        var bestForNumber: [Int: Int] = [:]
+        var dropIdx = Set<Int>()
+        for i in cleaned.indices {
+            guard let n = cleaned[i].number else { continue }
+            guard let j = bestForNumber[n] else { bestForNumber[n] = i; continue }
+            func score(_ m: PlanQBankModule) -> (Int, Int, Int) {
+                (progress[qbankModule: m.id].isDone ? 1 : 0, m.schemaTopics.count, m.title.count)
+            }
+            let (keep, drop) = score(cleaned[i]) > score(cleaned[j]) ? (i, j) : (j, i)
+            for t in cleaned[drop].schemaTopics where !cleaned[keep].schemaTopics.contains(t) {
+                cleaned[keep].schemaTopics.append(t)
+            }
+            for l in cleaned[drop].linkedChapterIDs where !cleaned[keep].linkedChapterIDs.contains(l) {
+                cleaned[keep].linkedChapterIDs.append(l)
+            }
+            progress[qbankModule: cleaned[drop].id] = QBankModuleProgress(updatedAt: .distantPast)
+            dropIdx.insert(drop)
+            bestForNumber[n] = keep
+            mergedCount += 1
+        }
+        if !dropIdx.isEmpty {
+            cleaned = cleaned.enumerated().filter { !dropIdx.contains($0.offset) }.map(\.element)
         }
 
         copy.qbankModules = cleaned

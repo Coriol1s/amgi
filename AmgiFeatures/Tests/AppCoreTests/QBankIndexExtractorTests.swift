@@ -564,4 +564,32 @@ struct QBankIndexExtractorTests {
         ]
         #expect(QBankIndexExtractor.classifyScreen(from: lines) == .transitionOrIgnored)
     }
+
+    @Test func duplicateNumbersAndOrphanSystemsAreReconciled() {
+        func e(_ n: Int?, _ title: String, _ sys: String) -> ExtractedQBankEntry {
+            ExtractedQBankEntry(number: n, title: title, questionCount: 10, systemName: sys)
+        }
+        let frame = [
+            e(38, "Vasculitis Overview", "Rheumatology"),
+            e(39, "Seronegative Spondylarthritides", "Nephrology"),
+            e(40, "Gout And Crystal Arthropathies", "Rheumatology"),
+        ]
+        let merged = QBankIndexExtractor.mergeFrames([frame, frame])
+        #expect(merged.count == 3)
+        #expect(merged.allSatisfy { $0.systemName == "Rheumatology" })
+
+        var systems: [String?] = ["A", "A", "B", "A", "C", "C", "C", "C"]
+        QBankIndexExtractor.smoothSystemRuns(&systems)
+        #expect(systems == ["A", "A", "A", "A", "C", "C", "C", "C"])
+
+        let subject = PlanSubject(
+            id: "m", name: "M", source: .tags,
+            qbankModules: [
+                PlanQBankModule(id: "x", number: 12, title: "Heart Failure", questionCount: 20, schemaTopics: ["a"]),
+                PlanQBankModule(id: "y", number: 12, title: "Totally Different Words", questionCount: 20),
+            ]
+        )
+        var progress = PlanProgress()
+        #expect(QBankIndexExtractor.deduplicateModules(in: subject, progress: &progress).subject.qbankModules.count == 1)
+    }
 }

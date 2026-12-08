@@ -1675,7 +1675,7 @@ public enum QBankIndexExtractor {
 
     private static func isStatusPillText(_ lower: String) -> Bool {
         let t = lower.trimmingCharacters(in: .whitespacesAndNewlines)
-        if ["paused", "pause", "pau", "paus", "resume", "unattempted", "in progress", "pro", "a pro", "free", "new",
+        return ["paused", "pause", "pau", "paus", "resume", "unattempted", "in progress", "pro", "a pro", "free", "new",
             "rating", "rated", "attempted"].contains(t)
     }
 

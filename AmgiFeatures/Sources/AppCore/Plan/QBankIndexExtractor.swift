@@ -216,7 +216,7 @@ public enum QBankIndexExtractor {
             return .transitionOrIgnored
         }
         if hasSchemaCues {
-            if let minX = schemaHeadingMinX, minX > 0.36 {
+            if let minX = schemaHeadingMinX, minX > 0.26 {
                 return .transitionOrIgnored
             }
             return .schemaDetail
@@ -461,13 +461,26 @@ public enum QBankIndexExtractor {
         // First pass: carry `lastSystem` forward sequentially across frames.
         var normalizedFrames: [[ExtractedQBankEntry]] = []
         var stickySystem: String?
+        var minNumberBySystem: [String: Int] = [:]
         for frame in frames {
             var adjusted: [ExtractedQBankEntry] = []
-            for var item in frame {
+            for (itemIdx, var item) in frame.enumerated() {
+                if let sys = item.systemName, !sys.isEmpty, isNoiseSystemName(sys) {
+                    item.systemName = nil
+                }
                 if let sys = item.systemName, !sys.isEmpty {
                     stickySystem = sys
-                } else if let stickySystem {
-                    item.systemName = stickySystem
+                    if let n = item.number {
+                        minNumberBySystem[sys] = min(minNumberBySystem[sys] ?? n, n)
+                    }
+                } else if let sticky = stickySystem {
+                    // A headerless row sitting ABOVE the sticky system's header (boundary frame)
+                    // belongs to the previous system, never the sticky one.
+                    let headerBelow = frame[(itemIdx + 1)...].contains { $0.systemName == sticky }
+                    let precedes = item.number.flatMap { n in minNumberBySystem[sticky].map { n < $0 } } ?? false
+                    if !headerBelow, !precedes {
+                        item.systemName = sticky
+                    }
                 }
                 adjusted.append(item)
             }
@@ -719,6 +732,8 @@ public enum QBankIndexExtractor {
                 || lower == "solve now"
                 || lower == "review"
                 || lower.contains("this module covers")
+                || isStatusPillText(lower)
+                || hasBadgeToken(lower)
                 || r.text.count > 90 {
                 continue
             }
@@ -740,7 +755,11 @@ public enum QBankIndexExtractor {
         let resolvedTitle = titleCandidates
             .compactMap { $0 }
             .map { cleanTitle($0) }
-            .first { $0.count >= 3 && !isNoiseTitle($0) && !isClippedOrDetailFragment($0) && $0.lowercased() != "schema" }
+            .first {
+                $0.count >= 3 && !isNoiseTitle($0) && !isClippedOrDetailFragment($0)
+                    && $0.lowercased() != "schema" && !isRawClippedTitle($0) && isPredominantlyLatin($0)
+                    && isPlausibleModuleTitle($0)
+            }
         guard let moduleTitle = resolvedTitle else { return nil }
 
         // Find where the Schema topic list begins & ends.
@@ -772,7 +791,8 @@ public enum QBankIndexExtractor {
                 break
             }
             let cleanedTopic = cleanSchemaTopicRow(text)
-            guard cleanedTopic.count >= 3, !isSchemaChrome(cleanedTopic) else { continue }
+            guard cleanedTopic.count >= 3, !isSchemaChrome(cleanedTopic), isPredominantlyLatin(cleanedTopic),
+                  !isStatusPillText(cleanedTopic.lowercased()) else { continue }
             let formatted = SyllabusBuilder.medicalTitleCase(cleanedTopic)
             if seen.insert(SyllabusBuilder.normalise(formatted)).inserted {
                 topics.append(formatted)
@@ -977,6 +997,10 @@ public enum QBankIndexExtractor {
                 || mod.title.trimmingCharacters(in: .whitespaces).hasPrefix("-")
                 || mod.title.trimmingCharacters(in: .whitespaces).hasPrefix("°")
                 || isNoiseTitle(mod.systemName ?? "")
+                || isNoiseSystemName(mod.systemName ?? "")
+                || !isPredominantlyLatin(mod.title)
+                || isClippedTitleFragment(mod.title)
+                || isMidWordFragment(mod, of: subject.qbankModules)
         }.count
     }
 
@@ -992,13 +1016,51 @@ public enum QBankIndexExtractor {
 
         var removedNoise = 0
         var valid: [PlanQBankModule] = []
+        var rejected: [PlanQBankModule] = []
         for mod in rawModules {
             if isPlausibleModuleTitle(mod.title) && !isClippedOrDetailFragment(mod.title) {
                 valid.append(mod)
             } else {
-                removedNoise += 1
-                progress[qbankModule: mod.id] = QBankModuleProgress(updatedAt: .distantPast)
+                rejected.append(mod)
             }
+        }
+        // Left-clipped fragments that still look like words ("Yperte" of "Hypertension").
+        let allTitles = valid
+        valid.removeAll { mod in
+            guard isMidWordFragment(mod, of: allTitles) else { return false }
+            rejected.append(mod)
+            return true
+        }
+        // Clipped fragments ("Yperte", "Uillain-") donate their schema to the full module they belong to.
+        for frag in rejected {
+            removedNoise += 1
+            let fragKey = SyllabusBuilder.normalizedTitleKey(frag.title.trimmingCharacters(in: CharacterSet(charactersIn: "-–— /&(")))
+            if fragKey.count >= 4, isPredominantlyLatin(frag.title), !frag.schemaTopics.isEmpty,
+               let target = valid.indices.first(where: { i in
+                   let k = SyllabusBuilder.normalizedTitleKey(valid[i].title)
+                   let qOK = frag.questionCount == 0 || valid[i].questionCount == 0 || frag.questionCount == valid[i].questionCount
+                   return qOK && k.count >= fragKey.count + 2 && k.contains(fragKey)
+               }) {
+                var seen = Set(valid[target].schemaTopics.map(SyllabusBuilder.normalise))
+                for t in frag.schemaTopics where seen.insert(SyllabusBuilder.normalise(t)).inserted {
+                    valid[target].schemaTopics.append(t)
+                }
+                for l in frag.linkedChapterIDs where !valid[target].linkedChapterIDs.contains(l) {
+                    valid[target].linkedChapterIDs.append(l)
+                }
+            }
+            progress[qbankModule: frag.id] = QBankModuleProgress(updatedAt: .distantPast)
+        }
+        // Strip badge-chrome system names ("Vil Pro") and backfill from the nearest numbered neighbour.
+        var clearedSystem = Set<Int>()
+        for i in valid.indices where isNoiseSystemName(valid[i].systemName ?? "") {
+            valid[i].systemName = nil
+            valid[i].systemID = nil
+            clearedSystem.insert(i)
+        }
+        for i in clearedSystem.sorted() {
+            let before = (0..<i).reversed().first { !(valid[$0].systemName ?? "").isEmpty }
+            if let b = before { valid[i].systemName = valid[b].systemName; valid[i].systemID = valid[b].systemID }
         }
 
         let clusters = buildModuleClusters(valid)
@@ -1322,7 +1384,8 @@ public enum QBankIndexExtractor {
             return false
         }
         // Covers the full thumbnail column (x ~ 0.220..0.282 on iPad landscape when titleColumnMinX ~ 0.291)
-        let inCardBand = metaLines.contains { abs($0.midY - line.midY) < 0.055 }
+        let bandHeight = line.text.count <= 12 ? 0.072 : 0.055
+        let inCardBand = metaLines.contains { abs($0.midY - line.midY) < bandHeight }
         guard inCardBand else { return false }
         return line.minX < titleColumnMinX - 0.008 && line.maxX < titleColumnMinX + 0.012
     }
@@ -1331,6 +1394,7 @@ public enum QBankIndexExtractor {
         let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = t.lowercased()
         if ["pro", "a pro", "free", "new", "attempted", "paus"].contains(lower) { return true }
+        if hasBadgeToken(lower) { return true }
         if filterBarWords.contains(lower), line.minY < 0.22 {
             return true
         }
@@ -1350,6 +1414,7 @@ public enum QBankIndexExtractor {
         let lower = text.lowercased()
         guard meta[index] == nil else { return nil }
         guard !isThumbnailNoiseTitle(text), !isClippedOrDetailFragment(text) else { return nil }
+        guard isPredominantlyLatin(text), !isNoiseSystemName(text) else { return nil }
 
         // Allow `"GENERAL"` (or `"General Medicine"`) as a section header even though standalone `"general"` is filtered as a module title.
         let isExplicitGeneralHeader = (lower == "general" || lower == "general medicine")
@@ -1466,7 +1531,7 @@ public enum QBankIndexExtractor {
         if ["paus", "stool", "tool", "ample stool", "sample stool", "a pro", "pro", "00"].contains(lower) {
             return true
         }
-        return false
+        return hasBadgeToken(lower)
     }
 
     private static func isClippedOrDetailFragment(_ raw: String) -> Bool {
@@ -1492,7 +1557,109 @@ public enum QBankIndexExtractor {
     public static func isPlausibleModuleTitle(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !isNoiseTitle(trimmed), !isThumbnailNoiseTitle(trimmed), !isClippedOrDetailFragment(trimmed) else { return false }
+        guard isPredominantlyLatin(trimmed), !isClippedTitleFragment(trimmed) else { return false }
         return trimmed.filter(\.isLetter).count >= 3
+    }
+
+    // MARK: - OCR hygiene helpers
+
+    private static let badgeTokens: Set<String> = ["pro", "free", "paus", "pause", "paused", "resume", "pau"]
+
+    /// Short line (≤ 3 words) containing a standalone thumbnail/status badge token (`"Vil Pro"`, `"Pause"`).
+    private static func hasBadgeToken(_ lower: String) -> Bool {
+        let words = lower.split(whereSeparator: { !$0.isLetter }).map(String.init)
+        guard !words.isEmpty, words.count <= 3 else { return false }
+        return words.contains { badgeTokens.contains($0) }
+    }
+
+    private static func isStatusPillText(_ lower: String) -> Bool {
+        let t = lower.trimmingCharacters(in: .whitespacesAndNewlines)
+        if ["paused", "pause", "pau", "paus", "resume", "unattempted", "in progress", "pro", "a pro", "free", "new",
+            "rating", "rated", "attempted"].contains(t)
+    }
+
+    /// `true` for system-header names that are really badge/status chrome (`"Vil Pro"`, `"Pause"`).
+    public static func isNoiseSystemName(_ raw: String) -> Bool {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.isEmpty { return false }
+        if ["modules", "new", "all", "completed", "unattempted"].contains(lower) { return true }
+        return hasBadgeToken(lower)
+    }
+
+    /// Raw (pre title-case) title that is a clipped fragment: starts lowercase or ends with a dangling dash.
+    private static func isRawClippedTitle(_ raw: String) -> Bool {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let first = t.first(where: \.isLetter), first.isLowercase { return true }
+        return isClippedTitleFragment(t)
+    }
+
+    /// `mod`'s title appears inside another module's title starting mid-word (left-clipped OCR) with a compatible count.
+    private static func isMidWordFragment(_ mod: PlanQBankModule, of others: [PlanQBankModule]) -> Bool {
+        let short = mod.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard short.count >= 4 else { return false }
+        for other in others where other.id != mod.id {
+            let long = other.title.lowercased()
+            guard long.count >= short.count + 2, let range = long.range(of: short) else { continue }
+            let startsMidWord = range.lowerBound > long.startIndex
+                && long[long.index(before: range.lowerBound)].isLetter
+            let countsOK = mod.questionCount == 0 || other.questionCount == 0 || mod.questionCount == other.questionCount
+            if startsMidWord, countsOK { return true }
+        }
+        return false
+    }
+
+    /// Titles that end mid-word/connector or are known status words.
+    public static func isClippedTitleFragment(_ raw: String) -> Bool {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let last = t.last else { return true }
+        if "-–—/(&,".contains(last) { return true }
+        return ["pause", "paused", "pau", "stem"].contains(t.lowercased())
+    }
+
+    /// At least 85% of letters are Latin (incl. diacritics) or medical Greek; rejects Cyrillic/CJK hallucinations.
+    public static func isPredominantlyLatin(_ text: String) -> Bool {
+        var latin = 0
+        var total = 0
+        for scalar in text.unicodeScalars where scalar.properties.isAlphabetic {
+            total += 1
+            let v = scalar.value
+            if (0x41...0x5A).contains(v) || (0x61...0x7A).contains(v)
+                || (0xC0...0x24F).contains(v) || (0x370...0x3FF).contains(v) {
+                latin += 1
+            }
+        }
+        guard total > 0 else { return true }
+        return Double(latin) / Double(total) >= 0.85
+    }
+
+    /// Finds the existing module a (possibly clipped) schema belongs to, or `nil`.
+    public static func matchSchemaTargetIndex(for schema: ExtractedQBankSchema, in modules: [PlanQBankModule]) -> Int? {
+        let sKey = SyllabusBuilder.normalizedTitleKey(schema.moduleTitle)
+        guard !sKey.isEmpty else { return nil }
+        func countsCompatible(_ m: PlanQBankModule) -> Bool {
+            guard let q = schema.questionCount, q > 0, m.questionCount > 0 else { return true }
+            return q == m.questionCount
+        }
+        var best: (idx: Int, score: Double)?
+        for (i, m) in modules.enumerated() {
+            let mKey = SyllabusBuilder.normalizedTitleKey(m.title)
+            guard !mKey.isEmpty else { continue }
+            var score = titleSimilarity(m.title, schema.moduleTitle)
+            if score < 0.78 {
+                let (short, long) = sKey.count <= mKey.count ? (sKey, mKey) : (mKey, sKey)
+                if short.count >= 5, long.contains(short), countsCompatible(m) {
+                    score = max(score, 0.80 + Double(short.count) / Double(long.count) * 0.1)
+                } else if !schema.schemaTopics.isEmpty, !m.schemaTopics.isEmpty, countsCompatible(m),
+                          schema.questionCount != nil {
+                    let a = Set(schema.schemaTopics.map(SyllabusBuilder.normalise))
+                    let b = Set(m.schemaTopics.map(SyllabusBuilder.normalise))
+                    let overlap = Double(a.intersection(b).count) / Double(min(a.count, b.count))
+                    if overlap >= 0.6 { score = max(score, 0.79) }
+                }
+            }
+            if score >= 0.78, score > (best?.score ?? 0) { best = (i, score) }
+        }
+        return best?.idx
     }
 
     private static func isNoiseTitle(_ raw: String) -> Bool {

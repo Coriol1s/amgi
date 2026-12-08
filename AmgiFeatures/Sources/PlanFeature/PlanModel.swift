@@ -1462,7 +1462,11 @@ extension PlanModel {
     }
 
     @discardableResult
-    func applyQBankSchemas(subjectID: String, schemas: [ExtractedQBankSchema]) async -> (updated: Int, matchedLectures: Int) {
+    func applyQBankSchemas(
+        subjectID: String,
+        schemas: [ExtractedQBankSchema],
+        allowCreatingMissingModules: Bool = true
+    ) async -> (updated: Int, matchedLectures: Int) {
         guard let idx = state.syllabus.subjects.firstIndex(where: { $0.id == subjectID }),
               !schemas.isEmpty else { return (0, 0) }
         mutationGeneration += 1
@@ -1475,8 +1479,12 @@ extension PlanModel {
         for schema in schemas {
             let formattedTitle = SyllabusBuilder.medicalTitleCase(schema.moduleTitle)
             let formattedTopics = schema.schemaTopics.map(SyllabusBuilder.medicalTitleCase)
-            let existingIdx = subject.qbankModules.firstIndex { mod in
-                QBankIndexExtractor.titleSimilarity(mod.title, formattedTitle) >= 0.80
+            let existingIdx = QBankIndexExtractor.matchSchemaTargetIndex(for: schema, in: subject.qbankModules)
+            if existingIdx == nil {
+                // Never invent phantom modules from clipped / noisy / non-Latin OCR fragments.
+                let clean = QBankIndexExtractor.isPlausibleModuleTitle(formattedTitle)
+                    && !QBankIndexExtractor.isClippedTitleFragment(formattedTitle)
+                guard allowCreatingMissingModules, clean else { continue }
             }
 
             let targetModuleID: String
@@ -1687,7 +1695,11 @@ extension PlanModel {
             await saveQBankModules(subjectID: subjectID, modules: modules, replace: replace)
         }
         if !schemas.isEmpty {
-            _ = await applyQBankSchemas(subjectID: subjectID, schemas: schemas)
+            _ = await applyQBankSchemas(
+                subjectID: subjectID,
+                schemas: schemas,
+                allowCreatingMissingModules: modules.isEmpty
+            )
         }
     }
 

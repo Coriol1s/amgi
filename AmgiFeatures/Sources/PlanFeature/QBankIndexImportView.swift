@@ -154,7 +154,7 @@ private enum QBankIndexScanner {
             let isSteady: Bool = if i == 0 || i + 1 == samples.count {
                 (madPrev ?? 0) < 15.0 || (madNext ?? 0) < 15.0
             } else {
-                min(madPrev ?? 99, madNext ?? 99) < 14.0
+                min(madPrev ?? 99, madNext ?? 99) < 6.5
             }
             guard isSteady else { continue }
             if let prevAcc = lastAcceptedSig, meanAbsDiff(cur.sig, prevAcc) < 3.0 {
@@ -167,7 +167,7 @@ private enum QBankIndexScanner {
         if candidateTimes.count < 8 {
             candidateTimes = probeTimes
         }
-        let maxOCRFrames = 280
+        let maxOCRFrames = 360
         if candidateTimes.count > maxOCRFrames {
             let strideStep = Double(candidateTimes.count) / Double(maxOCRFrames)
             candidateTimes = (0..<maxOCRFrames).map { i in
@@ -294,6 +294,7 @@ private enum QBankIndexScanner {
     private static func recognizeLines(in cgImage: CGImage) async throws -> [LectureOCRLine] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
+        request.automaticallyDetectsLanguage = false
         request.usesLanguageCorrection = true
         request.recognitionLanguages = ["en-US"]
         try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])

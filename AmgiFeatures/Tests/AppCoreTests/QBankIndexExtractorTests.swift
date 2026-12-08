@@ -469,4 +469,99 @@ struct QBankIndexExtractorTests {
         #expect((scores["c-glom"] ?? 0) > (scores["c-uti"] ?? 0))
         #expect(scores["c-hf"] == nil || (scores["c-glom"] ?? 0) > (scores["c-hf"] ?? 0))
     }
+
+    // MARK: - Regression: iPad screenshots IMG_0692–0696
+
+    @Test func badgeLikeVilProIsNotASectionHeaderAndIsStrippedFromSavedModules() {
+        #expect(QBankIndexExtractor.isNoiseSystemName("Vil Pro"))
+        #expect(QBankIndexExtractor.isNoiseSystemName("Pause"))
+        #expect(!QBankIndexExtractor.isNoiseSystemName("Rheumatology"))
+        let mods = [
+            PlanQBankModule(id: "a", number: 38, title: "Vasculitis Overview", systemName: "Rheumatology", questionCount: 10),
+            PlanQBankModule(id: "b", number: 39, title: "Seronegative Spondylarthritides", systemName: "Vil Pro", questionCount: 12),
+        ]
+        let subject = PlanSubject(id: "med", name: "Medicine", source: .tags, qbankModules: mods)
+        #expect(QBankIndexExtractor.suspiciousModuleCount(in: subject) == 1)
+        var progress = PlanProgress()
+        let result = QBankIndexExtractor.deduplicateModules(in: subject, progress: &progress)
+        #expect(result.subject.qbankModules.allSatisfy { $0.systemName == "Rheumatology" })
+    }
+
+    @Test func schemaIgnoresPausedPillAndClippedLowercaseTitles() throws {
+        let lines: [LectureOCRLine] = [
+            LectureOCRLine(text: "Paused", minX: 0.15, minY: 0.11, maxX: 0.25, maxY: 0.13),
+            LectureOCRLine(text: "Rheumatoid Arthritis", minX: 0.15, minY: 0.15, maxX: 0.60, maxY: 0.18),
+            LectureOCRLine(text: "10/12 MCQs", minX: 0.15, minY: 0.22, maxX: 0.36, maxY: 0.24),
+            LectureOCRLine(text: "SCHEMA NEW", minX: 0.15, minY: 0.34, maxX: 0.42, maxY: 0.36),
+            LectureOCRLine(text: "Rheumatoid factor 2/3 >", minX: 0.15, minY: 0.42, maxX: 0.65, maxY: 0.44),
+        ]
+        let schema = try #require(QBankIndexExtractor.extractSchema(from: lines))
+        #expect(schema.moduleTitle == "Rheumatoid Arthritis")
+
+        let clipped: [LectureOCRLine] = [
+            LectureOCRLine(text: "yperte", minX: 0.15, minY: 0.15, maxX: 0.40, maxY: 0.18),
+            LectureOCRLine(text: "SCHEMA NEW", minX: 0.15, minY: 0.34, maxX: 0.42, maxY: 0.36),
+            LectureOCRLine(text: "Essential hypertension 2/3 >", minX: 0.15, minY: 0.42, maxX: 0.65, maxY: 0.44),
+        ]
+        #expect(QBankIndexExtractor.extractSchema(from: clipped) == nil)
+        #expect(QBankIndexExtractor.isClippedTitleFragment("Uillain-"))
+        #expect(QBankIndexExtractor.isClippedTitleFragment("Pause"))
+    }
+
+    @Test func clippedSchemaFragmentsMatchFullModulesInsteadOfCreatingPhantoms() throws {
+        let modules = [
+            PlanQBankModule(id: "h", number: 110, title: "Hypertension", questionCount: 23),
+            PlanQBankModule(id: "g", number: 112, title: "Guillain-Barre Syndrome", questionCount: 16),
+        ]
+        let s1 = ExtractedQBankSchema(moduleTitle: "Yperte", subjectName: nil, questionCount: 23, isCompleted: false, schemaTopics: ["A"])
+        let s2 = ExtractedQBankSchema(moduleTitle: "Uillain-", subjectName: nil, questionCount: 16, isCompleted: false, schemaTopics: ["B"])
+        #expect(QBankIndexExtractor.matchSchemaTargetIndex(for: s1, in: modules) == 0)
+        #expect(QBankIndexExtractor.matchSchemaTargetIndex(for: s2, in: modules) == 1)
+
+        let phantoms = [
+            PlanQBankModule(id: "p1", title: "Yperte", questionCount: 23, schemaTopics: ["Essential Hypertension"]),
+            PlanQBankModule(id: "p2", title: "Pause", questionCount: 29, schemaTopics: ["Junk"]),
+        ]
+        let subject = PlanSubject(id: "med", name: "Medicine", source: .tags, qbankModules: [modules[0]] + phantoms)
+        var progress = PlanProgress()
+        let out = QBankIndexExtractor.deduplicateModules(in: subject, progress: &progress).subject
+        #expect(out.qbankModules.count == 1)
+        #expect(out.qbankModules[0].schemaTopics.contains("Essential Hypertension"))
+    }
+
+    @Test func cyrillicOCRGarbageIsRejectedButLatinDiacriticsSurvive() {
+        #expect(!QBankIndexExtractor.isPredominantlyLatin("Петоуис Апенна"))
+        #expect(!QBankIndexExtractor.isPlausibleModuleTitle("Петоуис Апенна"))
+        #expect(QBankIndexExtractor.isPredominantlyLatin("Sjögren's Syndrome"))
+        #expect(QBankIndexExtractor.isPlausibleModuleTitle("Guillain-Barré Syndrome"))
+        let subject = PlanSubject(
+            id: "med", name: "Medicine", source: .tags,
+            qbankModules: [PlanQBankModule(id: "x", number: 95, title: "Петоуис Апенна", questionCount: 23)]
+        )
+        #expect(QBankIndexExtractor.suspiciousModuleCount(in: subject) == 1)
+    }
+
+    @Test func boundaryFrameDoesNotStealPreviousSystemModule() {
+        let f1 = [
+            ExtractedQBankEntry(number: 98, title: "Haemoglobinopathies", questionCount: 20, systemName: "Hematology"),
+            ExtractedQBankEntry(number: 99, title: "Blood Bank & Transfusion Medicine", questionCount: 14, systemName: "Hematology"),
+            ExtractedQBankEntry(number: 100, title: "HIV / AIDS", questionCount: 13, systemName: "Infectious Diseases"),
+        ]
+        let f2 = [
+            ExtractedQBankEntry(number: 99, title: "Blood Bank & Transfusion Medicine", questionCount: 14, systemName: nil),
+            ExtractedQBankEntry(number: 100, title: "HIV / AIDS", questionCount: 13, systemName: "Infectious Diseases"),
+        ]
+        let merged = QBankIndexExtractor.mergeFrames([f1, f2, f2, f2])
+        #expect(merged.first { $0.number == 99 }?.systemName == "Hematology")
+        #expect(merged.first { $0.number == 100 }?.systemName == "Infectious Diseases")
+    }
+
+    @Test func midSlideSchemaHeadingIsTransition() {
+        let lines: [LectureOCRLine] = [
+            LectureOCRLine(text: "SCHEMA NEW", minX: 0.30, minY: 0.32, maxX: 0.50, maxY: 0.35),
+            LectureOCRLine(text: "Topic one 2/3 >", minX: 0.30, minY: 0.40, maxX: 0.80, maxY: 0.42),
+            LectureOCRLine(text: "Topic two 1/3 >", minX: 0.30, minY: 0.46, maxX: 0.80, maxY: 0.48),
+        ]
+        #expect(QBankIndexExtractor.classifyScreen(from: lines) == .transitionOrIgnored)
+    }
 }

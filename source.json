@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.59",
+          "buildVersion": "59",
+          "date": "2026-12-08T11:16:27Z",
+          "localizedDescription": "Fix Swift switch expression in Text arguments in QBankIndexImportView",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-59/Vitals.ipa",
+          "size": 24293506,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.57",
           "buildVersion": "57",
           "date": "2026-12-08T08:53:33Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Fix Brown Noise mini stop bar and Open Marrow prompt; add subject Up Next toggles and Marrow video duration import & estimation",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-50/Vitals.ipa",
           "size": 23256465,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.49",
-          "buildVersion": "49",
-          "date": "2026-12-05T20:04:18Z",
-          "localizedDescription": "Add huge flipclock, brown noise, break & chapter chaining, per-system Up Next, study hour goals, and free-time scheduling",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-49/Vitals.ipa",
-          "size": 23097586,
           "minOSVersion": "18.0"
         }
       ],

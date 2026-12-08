@@ -122,7 +122,7 @@ public enum QBankIndexExtractor {
         static let internalFraction = try? NSRegularExpression(pattern: #"\b\d{1,2}\s*/\s*\d{1,2}\b"#)
         static let trailingArrow = try? NSRegularExpression(pattern: #"\s*[>›]\s*$"#)
         static let pastedMCQ = try? NSRegularExpression(pattern: #"(?i)\(\s*(\d{1,3}\s*/\s*)?\d{1,3}\s*(?:mcqs?|questions?|qs?)\s*\)"#)
-        static let pastedMCQSuffix = try? NSRegularExpression(pattern: #"(?i)\s*[-–|·,]\s*(\d{1,3}\s*/\s*)?\d{1,3}\s*(?:mcqs?|questions?|qs?)\s*$"#)
+        static let pastedMCQSuffix = try? NSRegularExpression(pattern: #"(?i)(?:\s*[-–|·,]\s*|\s+)(\d{1,3}\s*/\s*)?\d{1,3}\s*(?:mcqs?|questions?|qs?)\s*$"#)
         static let pastedNumber = try? NSRegularExpression(pattern: #"^(\d{1,3})[.)\-\s]+(.+)$"#)
         static let parenthetical = try? NSRegularExpression(pattern: #"\(([^)]*)\)"#)
         static let trailingBadge = try? NSRegularExpression(pattern: #"(?i)\b(a\s+pro|pro|free)\b\s*$"#)
@@ -649,27 +649,119 @@ public enum QBankIndexExtractor {
         }
     }
 
-    // MARK: - Pasted text list
+    // MARK: - Pasted / Exported Text & JSON Lists
 
-    /// Parses lines such as:
-    /// `# Endocrine System`
-    /// `3. General Principles of Endocrinology - 13 MCQs`
-    /// `Disorders of Anterior Pituitary (16 Qs)`
+    public static let aiFormatPrompt: String = """
+Extract every QBank system header, module title, MCQ count, and Schema topic in exact app order using ONLY this Markdown format (no extra commentary):
+
+# System Name
+
+Module Title - 20 MCQs
+- Schema Topic 1
+- Schema Topic 2
+
+Rules:
+- Put each system or unit header on its own line starting with `# ` (for example `# General` or `# Endocrine System`).
+- Put each QBank module on its own line as `Module Title - NN MCQs` using the exact question count shown.
+- List every Schema topic under its module using `- Topic Name`. Omit the `N/M` fractions.
+"""
+
+    private static let bulletPrefixes = ["- ", "* ", "• ", "◦ ", "▪ ", "– ", "— "]
+
+    private static func splitBulletLine(_ trimmed: String) -> String? {
+        for prefix in bulletPrefixes where trimmed.hasPrefix(prefix) {
+            return String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if trimmed.hasPrefix("-"), trimmed.dropFirst().first?.isLetter == true {
+            return String(trimmed.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return nil
+    }
+
+    private static func stripMarkdownEmphasis(_ text: String) -> String {
+        text.replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Parses structured Markdown (`# System`, `Module - NN MCQs`, `- Schema Topic`), plain lists,
+    /// or JSON directly in order without running fuzzy OCR merging.
     public static func parseTextList(_ text: String) -> [ExtractedQBankEntry] {
+        let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedText.isEmpty else { return [] }
+        if trimmedText.hasPrefix("{") || trimmedText.hasPrefix("[") {
+            let jsonEntries = parseJSONList(trimmedText)
+            if !jsonEntries.isEmpty {
+                return jsonEntries
+            }
+        }
+
+        let rawLines = trimmedText.components(separatedBy: .newlines)
+        let hasMCQModuleLines = rawLines.contains { raw in
+            let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty, splitBulletLine(t) == nil else { return false }
+            return parseMCQCounts(t) != nil
+        }
+
         var results: [ExtractedQBankEntry] = []
         var system: String?
-        for raw in text.components(separatedBy: .newlines) {
+        var lastModuleHadExplicitMCQ = false
+
+        for raw in rawLines {
             let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
-            if line.hasPrefix("#") || line.hasSuffix(":") {
-                let h = line.trimmingCharacters(in: CharacterSet(charactersIn: "#:").union(.whitespaces))
-                if !h.isEmpty { system = SyllabusBuilder.medicalTitleCase(h) }
+            if line == "---" || line == "***" || line == "===" { continue }
+
+            let isIndented = raw.first == " " || raw.first == "\t"
+            let bulletBody = splitBulletLine(line).map(stripMarkdownEmphasis)
+            let candidateForHeading = stripMarkdownEmphasis(
+                line.trimmingCharacters(in: CharacterSet(charactersIn: "#:").union(.whitespaces))
+            )
+            let headingLower = candidateForHeading.lowercased()
+            if ["schema", "schema topics", "topics", "schema topic"].contains(headingLower),
+               parseMCQCounts(line) == nil {
                 continue
             }
-            let counts = parseMCQCounts(line)
-            var cleaned = replaceRegex(Regex.pastedMCQ, in: line, with: "")
+
+            let countsInLine = parseMCQCounts(line)
+            let looksLikeHeading = bulletBody == nil
+                && countsInLine == nil
+                && (line.hasPrefix("#")
+                    || (line.hasSuffix(":") && line.split(whereSeparator: \.isWhitespace).count <= 6))
+            if looksLikeHeading {
+                let h = candidateForHeading
+                if !h.isEmpty && !isNoiseSystemName(h) {
+                    system = SyllabusBuilder.medicalTitleCase(h)
+                }
+                continue
+            }
+
+            if let body = bulletBody {
+                let bodyCounts = parseMCQCounts(body)
+                if !results.isEmpty,
+                   bodyCounts == nil,
+                   (isIndented || lastModuleHadExplicitMCQ || hasMCQModuleLines) {
+                    let topic = cleanSchemaTopicRow(body)
+                    let topicLower = topic.lowercased()
+                    if topic.count >= 2,
+                       !["schema", "new", "review", "solve", "solve now"].contains(topicLower),
+                       !topicLower.contains("completed this module") {
+                        let formattedTopic = SyllabusBuilder.medicalTitleCase(topic)
+                        let key = SyllabusBuilder.normalise(formattedTopic)
+                        if !key.isEmpty && !results[results.count - 1].schemaTopics.contains(where: { SyllabusBuilder.normalise($0) == key }) {
+                            results[results.count - 1].schemaTopics.append(formattedTopic)
+                        }
+                    }
+                    continue
+                }
+            }
+
+            let rawModuleText = stripMarkdownEmphasis(bulletBody ?? line)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "#").union(.whitespaces))
+            let counts = parseMCQCounts(rawModuleText)
+            var cleaned = replaceRegex(Regex.pastedMCQ, in: rawModuleText, with: "")
             cleaned = replaceRegex(Regex.pastedMCQSuffix, in: cleaned, with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "-–|·,").union(.whitespacesAndNewlines))
 
             var parsedNumber: Int?
             if let numMatch = firstCaptures(in: cleaned, regex: Regex.pastedNumber),
@@ -679,7 +771,10 @@ public enum QBankIndexExtractor {
             }
 
             let finalTitle = cleanTitle(cleaned)
-            guard isPlausibleModuleTitle(finalTitle), !isClippedOrDetailFragment(finalTitle) else { continue }
+            guard finalTitle.filter(\.isLetter).count >= 2,
+                  !isNoiseTitle(finalTitle),
+                  !isClippedOrDetailFragment(finalTitle) else { continue }
+
             results.append(
                 ExtractedQBankEntry(
                     number: parsedNumber,
@@ -689,8 +784,167 @@ public enum QBankIndexExtractor {
                     systemName: system
                 )
             )
+            lastModuleHadExplicitMCQ = (counts != nil)
         }
-        return mergeFrames([results])
+
+        if !results.isEmpty && results.allSatisfy({ $0.number == nil }) {
+            for idx in results.indices {
+                results[idx].number = idx + 1
+            }
+        }
+        return results
+    }
+
+    private static func parseJSONList(_ text: String) -> [ExtractedQBankEntry] {
+        guard let data = text.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) else {
+            return []
+        }
+
+        func intValue(_ raw: Any?) -> Int? {
+            if let n = raw as? Int { return n }
+            if let n = raw as? NSNumber { return n.intValue }
+            if let s = raw as? String { return Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            return nil
+        }
+
+        func boolValue(_ raw: Any?) -> Bool {
+            if let b = raw as? Bool { return b }
+            if let n = raw as? NSNumber { return n.boolValue }
+            return false
+        }
+
+        func topicsArray(_ raw: Any?) -> [String] {
+            guard let arr = raw as? [Any] else { return [] }
+            var out: [String] = []
+            var seen = Set<String>()
+            for item in arr {
+                guard let s = item as? String else { continue }
+                let cleaned = SyllabusBuilder.medicalTitleCase(cleanSchemaTopicRow(s))
+                let key = SyllabusBuilder.normalise(cleaned)
+                if cleaned.count >= 2 && !key.isEmpty && seen.insert(key).inserted {
+                    out.append(cleaned)
+                }
+            }
+            return out
+        }
+
+        func parseModuleDict(_ dict: [String: Any], fallbackSystem: String?) -> ExtractedQBankEntry? {
+            guard let rawTitle = (dict["title"] as? String) ?? (dict["name"] as? String) else { return nil }
+            let title = cleanTitle(rawTitle)
+            guard !title.isEmpty, title.filter(\.isLetter).count >= 2 else { return nil }
+
+            let rawSys = (dict["system"] as? String) ?? (dict["systemName"] as? String) ?? fallbackSystem
+            let sys = rawSys.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap {
+                $0.isEmpty || isNoiseSystemName($0) ? nil : SyllabusBuilder.medicalTitleCase($0)
+            }
+            let mcqs = intValue(dict["mcqs"] ?? dict["questionCount"] ?? dict["questions"] ?? dict["count"]) ?? 20
+            let solved = intValue(dict["solved"] ?? dict["solvedCount"])
+            let number = intValue(dict["number"] ?? dict["index"])
+            let completed = boolValue(dict["completed"] ?? dict["isCompleted"])
+            let rawTopics = dict["schemaTopics"] ?? dict["schema"] ?? dict["topics"] ?? dict["schema_topics"]
+            return ExtractedQBankEntry(
+                number: number,
+                title: SyllabusBuilder.medicalTitleCase(title),
+                questionCount: max(1, mcqs),
+                solvedCount: solved,
+                systemName: sys,
+                isCompleted: completed,
+                schemaTopics: topicsArray(rawTopics)
+            )
+        }
+
+        var entries: [ExtractedQBankEntry] = []
+
+        func ingestArray(_ array: [Any], fallbackSystem: String?) {
+            for element in array {
+                guard let dict = element as? [String: Any] else { continue }
+                if let subModules = (dict["modules"] as? [Any]) ?? (dict["qbankModules"] as? [Any]) {
+                    let sys = (dict["system"] as? String) ?? (dict["name"] as? String) ?? fallbackSystem
+                    ingestArray(subModules, fallbackSystem: sys)
+                } else if let mod = parseModuleDict(dict, fallbackSystem: fallbackSystem) {
+                    entries.append(mod)
+                }
+            }
+        }
+
+        if let arr = root as? [Any] {
+            ingestArray(arr, fallbackSystem: nil)
+        } else if let dict = root as? [String: Any] {
+            let topSys = (dict["system"] as? String) ?? (dict["systemName"] as? String)
+            if let systemsArr = dict["systems"] as? [Any] {
+                ingestArray(systemsArr, fallbackSystem: topSys)
+            } else if let modArr = (dict["modules"] as? [Any]) ?? (dict["qbankModules"] as? [Any]) {
+                ingestArray(modArr, fallbackSystem: topSys)
+            } else if let single = parseModuleDict(dict, fallbackSystem: topSys) {
+                entries.append(single)
+            }
+        }
+
+        if !entries.isEmpty && entries.allSatisfy({ $0.number == nil }) {
+            for idx in entries.indices {
+                entries[idx].number = idx + 1
+            }
+        }
+        return entries
+    }
+
+    /// Exports `modules` into the exact structured Markdown format accepted by `parseTextList`.
+    public static func exportMarkdown(for modules: [PlanQBankModule]) -> String {
+        var lines: [String] = []
+        var lastSystemKey: String?
+        for mod in modules {
+            let rawSys = mod.systemName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let formattedSys = rawSys.isEmpty ? nil : SyllabusBuilder.medicalTitleCase(rawSys)
+            let sysKey = formattedSys.map(SyllabusBuilder.normalise)
+            if let formattedSys, sysKey != lastSystemKey {
+                if !lines.isEmpty { lines.append("") }
+                lines.append("# \(formattedSys)")
+                lines.append("")
+                lastSystemKey = sysKey
+            } else if !lines.isEmpty && !(mod.schemaTopics.isEmpty && lines.last?.hasPrefix("- ") != true) {
+                lines.append("")
+            }
+
+            let title = SyllabusBuilder.medicalTitleCase(mod.title)
+            let countText = mod.questionCount > 0 ? " - \(mod.questionCount) MCQs" : ""
+            lines.append("\(title)\(countText)")
+            for topic in mod.schemaTopics {
+                let t = SyllabusBuilder.medicalTitleCase(topic)
+                if !t.isEmpty {
+                    lines.append("- \(t)")
+                }
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Exports `modules` grouped by contiguous system section as pretty-printed JSON.
+    public static func exportJSON(for modules: [PlanQBankModule]) -> String {
+        var sections: [(system: String, modules: [[String: Any]])] = []
+        for mod in modules {
+            let rawSys = mod.systemName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let sys = rawSys.isEmpty ? "General" : SyllabusBuilder.medicalTitleCase(rawSys)
+            var modDict: [String: Any] = [
+                "title": SyllabusBuilder.medicalTitleCase(mod.title),
+                "mcqs": mod.questionCount,
+                "schemaTopics": mod.schemaTopics.map(SyllabusBuilder.medicalTitleCase),
+            ]
+            if let num = mod.number {
+                modDict["number"] = num
+            }
+            if let last = sections.last, SyllabusBuilder.normalise(last.system) == SyllabusBuilder.normalise(sys) {
+                sections[sections.count - 1].modules.append(modDict)
+            } else {
+                sections.append((sys, [modDict]))
+            }
+        }
+        let payload: [[String: Any]] = sections.map { ["system": $0.system, "modules": $0.modules] }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
+              let json = String(data: data, encoding: .utf8) else {
+            return "[]"
+        }
+        return json
     }
 
     // MARK: - Marrow Schema Screen Extraction
@@ -921,6 +1175,16 @@ public enum QBankIndexExtractor {
         "epidemiology and clinical features", "epidemiology & clinical features",
         "classification, markers & histopathology", "classification, markers and histopathology",
         "prevention, management & complications", "prevention, management and complications",
+        "types, clinical features and management", "complications and their management",
+        "complications and management", "complications and treatment",
+        "presentation and diagnosis", "risk assessment and prevention",
+        "prophylaxis & management", "prophylaxis and management",
+        "pathophysiology and classification", "pathophysiology & stages",
+        "etiology, clinical features & workup", "extraintestinal manifestations",
+        "articular manifestations", "extra articular manifestations",
+        "management/dmards", "defining illnesses and opportunistic infections",
+        "adverse effects & toxicity", "moa & uses", "moa and uses",
+        "their management", "related disorders", "tests of liver function",
         "treatment guidelines", "uses", "toxicity", "deficiency", "miscellaneous",
         "management", "treatment", "diagnosis", "complications",
         "introduction", "overview", "classification", "pathophysiology",
@@ -932,8 +1196,29 @@ public enum QBankIndexExtractor {
         "causes", "features", "types", "type", "prophylaxis", "pathology",
     ]
 
-    /// Splits a Schema topic such as `"Arginine Vasopressin / AVP / Antidiuretic Hormone / ADH"`
-    /// or `"1. WPW Syndrome, AVRT & AVNRT - Clinical Features & Management"` into clean Anki search phrases.
+    /// Single overly-broad modifiers or anatomical words that must never be issued alone as Anki queries.
+    private static let broadStandaloneTerms: Set<String> = [
+        "respiratory", "metabolic", "renal", "cardiac", "cardiovascular", "pulmonary",
+        "vascular", "systemic", "clinical", "neurological", "endocrine", "gastrointestinal",
+        "hepatic", "hematologic", "hematological", "infectious", "autoimmune", "congenital",
+        "acquired", "hereditary", "idiopathic", "inflammatory", "malignant", "benign",
+        "upper", "lower", "anterior", "posterior", "central", "peripheral", "left", "right",
+        "analysis", "workup", "stages", "stage", "score", "scores", "criteria", "guidelines",
+        "drugs", "therapy", "endogenous", "exogenous", "basics", "principles", "staging",
+        "presentation", "nutritional", "non-nutritional", "massive", "other", "others",
+        "physiological", "movement", "blood",
+    ]
+
+    private static let trailingMetaSuffixes: [String] = [
+        " analysis", " workup", " evaluation", " overview", " staging",
+        " guidelines", " criteria", " score", " scores", " toxicity",
+        " deficiency", " management", " complications", " treatment", " diagnosis",
+        " disorders", " disorder", " diseases", " disease",
+    ]
+
+    /// Splits a Schema topic such as `"Arginine Vasopressin / AVP / Antidiuretic Hormone / ADH"`,
+    /// `"Acidosis: Metabolic & Respiratory"`, or `"1. WPW Syndrome, AVRT & AVNRT - Clinical Features & Management"`
+    /// into clean Anki search phrases while blocking bare broad words like `"Respiratory"`.
     public static func schemaSearchTerms(from topic: String) -> [String] {
         var terms: [String] = []
         var seen = Set<String>()
@@ -952,7 +1237,7 @@ public enum QBankIndexExtractor {
             .flatMap { $0.components(separatedBy: " – ") }
             .flatMap { $0.components(separatedBy: " — ") }
 
-        func addCandidate(_ raw: String) {
+        func addCandidate(_ raw: String, allowDerived: Bool = true) {
             let collapsed = raw
                 .split(whereSeparator: \.isWhitespace)
                 .joined(separator: " ")
@@ -961,9 +1246,24 @@ public enum QBankIndexExtractor {
             let letterCount = collapsed.filter(\.isLetter).count
             guard collapsed.count >= 3,
                   letterCount >= 3,
-                  !genericSchemaSegments.contains(norm) else { return }
+                  !genericSchemaSegments.contains(norm),
+                  !broadStandaloneTerms.contains(norm) else { return }
             if seen.insert(norm).inserted {
                 terms.append(collapsed)
+            }
+            guard allowDerived else { return }
+
+            for suffix in trailingMetaSuffixes where norm.hasSuffix(suffix) {
+                let stem = String(collapsed.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if stem.filter(\.isLetter).count >= 3 {
+                    addCandidate(stem, allowDerived: false)
+                }
+            }
+            if norm.hasPrefix("physiological ") {
+                let core = String(collapsed.dropFirst("physiological ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if core.filter(\.isLetter).count >= 5 {
+                    addCandidate(core, allowDerived: false)
+                }
             }
         }
 
@@ -985,6 +1285,40 @@ public enum QBankIndexExtractor {
             }
 
             let withoutParens = replaceRegex(Regex.parenthetical, in: rawPart, with: " ")
+
+            // Handle `<Head>: <Mod1> & <Mod2>` patterns (e.g. `"Acidosis: Metabolic & Respiratory"`
+            // -> `"Metabolic Acidosis"`, `"Respiratory Acidosis"`, `"Acidosis"`).
+            if let colonIdx = withoutParens.firstIndex(of: ":") {
+                let head = withoutParens[..<colonIdx]
+                    .split(whereSeparator: \.isWhitespace)
+                    .joined(separator: " ")
+                    .trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
+                let tail = String(withoutParens[withoutParens.index(after: colonIdx)...])
+                addCandidate(head)
+                let headWordCount = head.split(whereSeparator: \.isWhitespace).count
+
+                let tailMods = tail
+                    .components(separatedBy: ",")
+                    .flatMap { $0.components(separatedBy: " & ") }
+                    .flatMap { $0.components(separatedBy: " and ") }
+                for rawMod in tailMods {
+                    let mod = rawMod
+                        .split(whereSeparator: \.isWhitespace)
+                        .joined(separator: " ")
+                        .trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
+                    let modLower = mod.lowercased()
+                    guard !mod.isEmpty, !genericSchemaSegments.contains(modLower) else { continue }
+                    let modWords = mod.split(whereSeparator: \.isWhitespace)
+                    if !head.isEmpty, headWordCount <= 3, modWords.count <= 2,
+                       broadStandaloneTerms.contains(modLower) || modWords.count == 1 {
+                        addCandidate("\(mod) \(head)", allowDerived: false)
+                    } else {
+                        addCandidate(mod)
+                    }
+                }
+                continue
+            }
+
             let subParts = withoutParens
                 .components(separatedBy: ",")
                 .flatMap { $0.components(separatedBy: " & ") }
@@ -1010,36 +1344,62 @@ public enum QBankIndexExtractor {
         return groups
     }
 
+    private static let systemTitleStopWords: Set<String> = [
+        "system", "medicine", "disorders", "disorder", "diseases", "disease",
+        "regulation", "general", "conditions", "principles", "basics",
+    ]
+
     /// Computes lexical overlap between a QBank module's title + Schema topics and each
-    /// lecture chapter name in `subject`. Used as a tie-breaker alongside Anki flashcard hits
-    /// and as fallback when a chapter has no linked Anki tags yet.
+    /// lecture chapter name in `subject`. Single isolated Schema topics cannot clear the
+    /// threshold alone; multi-topic agreement + system-title alignment rank the true system highest.
     public static func scoreSchemaAgainstChapterTitles(
         moduleTitle: String,
         schemaTopics: [String],
         in subject: PlanSubject,
         preferredSystemID: String?
     ) -> [String: Double] {
-        var modTokens = meaningfulTokens(moduleTitle)
-        for topic in schemaTopics.prefix(20) {
-            modTokens.formUnion(meaningfulTokens(topic))
-        }
-        guard !modTokens.isEmpty else { return [:] }
+        let titleTokens = meaningfulTokens(moduleTitle).subtracting(["disorder", "disease", "system"])
+        let topicTokenSets = schemaTopics.prefix(20)
+            .map { meaningfulTokens($0).subtracting(["disorder", "disease", "system"]) }
+            .filter { !$0.isEmpty }
+        guard !titleTokens.isEmpty || !topicTokenSets.isEmpty else { return [:] }
 
         let titleNorm = SyllabusBuilder.normalizedTitleKey(moduleTitle)
         var scores: [String: Double] = [:]
 
         for system in subject.systems {
             let sameSys = (system.id == preferredSystemID)
+            let sysTokens = meaningfulTokens(system.name).subtracting(systemTitleStopWords)
+            let sysShared = titleTokens.intersection(sysTokens)
+            let strongSystemMatch = !sysTokens.isEmpty && (
+                sysShared.count >= 2 || (sysShared.count == 1 && sysTokens.count == 1)
+            )
+            let sysTitleBoost = strongSystemMatch ? 0.45 : 0.0
+
             for chapter in system.chapters {
-                let cTokens = meaningfulTokens(chapter.name)
+                let cTokens = meaningfulTokens(chapter.name).subtracting(["disorder", "disease", "system"])
                 guard !cTokens.isEmpty else { continue }
-                let inter = modTokens.intersection(cTokens).count
-                guard inter > 0 else { continue }
-                let recallOnChapter = Double(inter) / Double(cTokens.count)
-                let dice = (2.0 * Double(inter)) / Double(modTokens.count + cTokens.count)
+
+                let titleInter = titleTokens.intersection(cTokens).count
+                let titleRecall = titleTokens.isEmpty
+                    ? 0.0
+                    : Double(titleInter) / Double(max(1, min(titleTokens.count, cTokens.count)))
                 let exact = SyllabusBuilder.normalizedTitleKey(chapter.name) == titleNorm ? 0.45 : 0.0
-                let sysBonus = sameSys ? 0.12 : 0.0
-                let score = max(recallOnChapter * 0.75, dice) + exact + sysBonus
+
+                var topicHits = 0
+                for tTokens in topicTokenSets {
+                    let inter = tTokens.intersection(cTokens).count
+                    guard inter > 0 else { continue }
+                    let ratio = Double(inter) / Double(min(tTokens.count, cTokens.count))
+                    if inter >= 2 || ratio >= 0.5 {
+                        topicHits += 1
+                    }
+                }
+                let topicScore = topicHits == 1 ? 0.28 : min(1.0, Double(topicHits) * 0.28)
+                guard titleRecall > 0 || exact > 0 || topicHits > 0 || strongSystemMatch else { continue }
+
+                let sysBonus = sameSys ? 0.18 : 0.0
+                let score = titleRecall * 0.85 + exact + topicScore + sysTitleBoost + sysBonus
                 if score >= 0.35 {
                     scores[chapter.id] = score
                 }
@@ -1066,7 +1426,6 @@ public enum QBankIndexExtractor {
                 || isClippedOrDetailFragment(mod.title)
                 || mod.title.trimmingCharacters(in: .whitespaces).hasPrefix("-")
                 || mod.title.trimmingCharacters(in: .whitespaces).hasPrefix("°")
-                || isNoiseTitle(mod.systemName ?? "")
                 || isNoiseSystemName(mod.systemName ?? "")
                 || !isPredominantlyLatin(mod.title)
                 || isClippedTitleFragment(mod.title)
@@ -1195,6 +1554,7 @@ public enum QBankIndexExtractor {
         smoothSystemRuns(&sys)
         for i in cleaned.indices where sys[i] != cleaned[i].systemName {
             cleaned[i].systemName = sys[i]
+            cleaned[i].systemID = nil
             cleaned[i].systemID = copy.resolvedSystemID(for: cleaned[i])
         }
         // Module numbers are unique: collapse leftovers sharing a number (keep done / richest / longest title).
@@ -1264,7 +1624,11 @@ public enum QBankIndexExtractor {
     ) -> [String] {
         let qTokens = meaningfulTokens(entry.title)
         guard !qTokens.isEmpty else { return [] }
-        let matchedSystemID = SyllabusBuilder.matchSystemID(forQBankSystemName: entry.systemName, in: subject)
+        let matchedSystemID = SyllabusBuilder.matchSystemID(
+            forModuleTitle: entry.title,
+            qbankSystemName: entry.systemName,
+            in: subject
+        )
         let entrySys = entry.systemName.map(SyllabusBuilder.normalise) ?? ""
 
         var scored: [(id: String, score: Double)] = []
@@ -1439,7 +1803,9 @@ public enum QBankIndexExtractor {
     }
 
     private static func chooseConsensusString(_ values: [String]) -> String? {
-        let trimmed = values.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty && !isNoiseTitle($0) }
+        let trimmed = values
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !isNoiseSystemName($0) && isPredominantlyLatin($0) }
         guard !trimmed.isEmpty else { return nil }
         var freq: [String: Int] = [:]
         for v in trimmed { freq[v, default: 0] += 1 }

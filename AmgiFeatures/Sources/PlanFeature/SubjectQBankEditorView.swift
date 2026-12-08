@@ -9,10 +9,12 @@
 
 import AppCore
 import AppShared
+import CoreTransferable
 import Foundation
 import SwiftUI
 import Theme
 import UI
+import UniformTypeIdentifiers
 
 struct SubjectQBankEditorView: View {
     let model: PlanModel
@@ -226,6 +228,22 @@ struct SubjectQBankEditorView: View {
             } label: {
                 Label("Renumber Modules Cleanly (01, 02, …)", systemImage: "list.number")
             }
+
+            ShareLink(
+                item: QBankMarkdownExport(modules: subject.qbankModules),
+                preview: SharePreview("\(subject.name) QBank.md")
+            ) {
+                Label("Export QBank (Markdown)", systemImage: "square.and.arrow.up")
+            }
+            .disabled(subject.qbankModules.isEmpty)
+
+            ShareLink(
+                item: QBankJSONExport(modules: subject.qbankModules),
+                preview: SharePreview("\(subject.name) QBank.json")
+            ) {
+                Label("Export QBank (JSON)", systemImage: "curlybraces")
+            }
+            .disabled(subject.qbankModules.isEmpty)
         } header: {
             Text("Repair Tools")
         }
@@ -596,11 +614,13 @@ private struct QBankModuleEditSheet: View {
                         Task {
                             isRematching = true
                             defer { isRematching = false }
+                            let trimmedSys = customSystemName.trimmingCharacters(in: .whitespacesAndNewlines)
                             let matched = await PlanRepository.matchQBankSchemaToChapters(
                                 schemaTopics: schemaTopics,
                                 in: subject,
                                 preferredSystemID: systemID,
-                                moduleTitle: title
+                                moduleTitle: title,
+                                systemName: trimmedSys.isEmpty ? module.systemName : trimmedSys
                             )
                             if !matched.isEmpty {
                                 linkedChapterIDs = matched
@@ -707,5 +727,25 @@ private struct QBankModuleEditSheet: View {
         copy.qbankModules[mIdx] = edited
         onApply(copy)
         dismiss()
+    }
+}
+
+private struct QBankMarkdownExport: Transferable, Sendable {
+    let modules: [PlanQBankModule]
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .plainText) { item in
+            Data(QBankIndexExtractor.exportMarkdown(for: item.modules).utf8)
+        }
+    }
+}
+
+private struct QBankJSONExport: Transferable, Sendable {
+    let modules: [PlanQBankModule]
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .json) { item in
+            Data(QBankIndexExtractor.exportJSON(for: item.modules).utf8)
+        }
     }
 }

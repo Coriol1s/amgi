@@ -260,7 +260,7 @@ public enum PlanRepository {
             var seenModTerms = Set<String>()
             let groups = QBankIndexExtractor.schemaTermGroups(from: mod.schemaTopics)
 
-            for group in groups.prefix(16) {
+            for group in groups.prefix(20) {
                 for rawTerm in group.terms {
                     let escaped = sanitizeTerm(rawTerm)
                     guard escaped.count >= 3 else { continue }
@@ -271,22 +271,21 @@ public enum PlanRepository {
                     if seenQueries.insert(query).inserted {
                         uniqueQueries.append(query)
                     }
-                    if prepared.count >= 24 { break }
+                    if prepared.count >= 34 { break }
                 }
-                if prepared.count >= 24 { break }
+                if prepared.count >= 34 { break }
             }
 
-            if mod.schemaTopics.count < 3 {
-                for rawTerm in QBankIndexExtractor.schemaSearchTerms(from: mod.title) {
-                    let escaped = sanitizeTerm(rawTerm)
-                    guard escaped.count >= 3 else { continue }
-                    let lower = escaped.lowercased()
-                    guard seenModTerms.insert(lower).inserted else { continue }
-                    let query = "\(subjectScope)\"\(escaped)\""
-                    prepared.append(PreparedTerm(topicIdx: -1, query: query))
-                    if seenQueries.insert(query).inserted {
-                        uniqueQueries.append(query)
-                    }
+            var seenTitleTerms = Set<String>()
+            for rawTerm in QBankIndexExtractor.schemaSearchTerms(from: mod.title) {
+                let escaped = sanitizeTerm(rawTerm)
+                guard escaped.count >= 3 else { continue }
+                let lower = escaped.lowercased()
+                guard seenTitleTerms.insert(lower).inserted else { continue }
+                let query = "\(subjectScope)\"\(escaped)\""
+                prepared.append(PreparedTerm(topicIdx: -1, query: query))
+                if seenQueries.insert(query).inserted {
+                    uniqueQueries.append(query)
                 }
             }
             moduleTermsByID[mod.id] = prepared
@@ -344,12 +343,28 @@ public enum PlanRepository {
             }
         }
 
-        // Phase 3: Score each module via TF-IDF topic voting + lexical lecture-title fallback.
+        // Phase 3: Normalized per-topic voting, strict system gating, and up to 4 linked lectures.
         let totalChapters = max(1, subject.chapters.count)
         var results: [String: [String]] = [:]
 
+        struct MatchCandidate {
+            let id: String
+            let systemID: String?
+            let baseScore: Double
+            let distinctTopics: Int
+            let hasAnki: Bool
+            let hasTitleAnki: Bool
+        }
+
         for mod in modules {
-            let preferredSystemID = subject.resolvedSystemID(for: mod)
+            let explicitSystemID = subject.resolvedSystemID(for: mod)
+            let titleMatchedSystemID = SyllabusBuilder.matchSystemID(
+                forModuleTitle: mod.title,
+                qbankSystemName: nil,
+                in: subject
+            )
+            let hasStrictSystem = explicitSystemID != nil
+                && (!SyllabusBuilder.isBroadQBankSystemName(mod.systemName) || titleMatchedSystemID != nil)
             let prepared = moduleTermsByID[mod.id] ?? []
 
             var topicBestScores: [Int: [String: Double]] = [:]
@@ -387,9 +402,20 @@ public enum PlanRepository {
             }
 
             var ankiScores: [String: Double] = [:]
-            for (_, perChapter) in topicBestScores {
-                for (cid, score) in perChapter {
-                    ankiScores[cid, default: 0] += score
+            var distinctTopics: [String: Int] = [:]
+            var titleMatchedChapters = Set<String>()
+
+            for (topicIdx, perChapter) in topicBestScores {
+                guard let peak = perChapter.values.max(), peak > 0 else { continue }
+                let strength = min(1.0, peak / 4.0)
+                let topicWeight = (topicIdx == -1) ? (1.8 * strength) : strength
+                for (cid, raw) in perChapter where raw >= peak * 0.25 {
+                    ankiScores[cid, default: 0] += topicWeight * (raw / peak)
+                    if topicIdx >= 0, raw >= peak * 0.35 {
+                        distinctTopics[cid, default: 0] += 1
+                    } else if topicIdx == -1, raw >= peak * 0.35 {
+                        titleMatchedChapters.insert(cid)
+                    }
                 }
             }
 
@@ -397,7 +423,7 @@ public enum PlanRepository {
                 moduleTitle: mod.title,
                 schemaTopics: mod.schemaTopics,
                 in: subject,
-                preferredSystemID: preferredSystemID
+                preferredSystemID: explicitSystemID
             )
 
             let allCandidateIDs = Set(ankiScores.keys).union(titleScores.keys)
@@ -406,26 +432,78 @@ public enum PlanRepository {
                 continue
             }
 
-            let ranked: [(id: String, score: Double, hasAnki: Bool)] = allCandidateIDs.map { cid in
+            let candidates: [MatchCandidate] = allCandidateIDs.map { cid in
                 let a = ankiScores[cid] ?? 0
                 let t = titleScores[cid] ?? 0
-                var combined = a + t * 1.2
-                if let preferredSystemID, chapterSystemByID[cid] == preferredSystemID {
-                    combined *= 1.15
-                }
-                return (cid, combined, a > 0)
+                let topicCount = distinctTopics[cid] ?? 0
+                let baseScore = a + t * 1.15 + Double(max(0, topicCount - 1)) * 0.35
+                return MatchCandidate(
+                    id: cid,
+                    systemID: chapterSystemByID[cid],
+                    baseScore: baseScore,
+                    distinctTopics: topicCount,
+                    hasAnki: a > 0,
+                    hasTitleAnki: titleMatchedChapters.contains(cid)
+                )
             }
-            .sorted { a, b in
+
+            var inferredSystemID: String?
+            if explicitSystemID == nil {
+                var totalScore = 0.0
+                var scoreBySystem: [String: Double] = [:]
+                var maxTopicsBySystem: [String: Int] = [:]
+                var titleHitSystems = Set<String>()
+                for c in candidates {
+                    totalScore += c.baseScore
+                    guard let sysID = c.systemID else { continue }
+                    scoreBySystem[sysID, default: 0] += c.baseScore
+                    maxTopicsBySystem[sysID] = max(maxTopicsBySystem[sysID] ?? 0, c.distinctTopics)
+                    if c.hasTitleAnki { titleHitSystems.insert(sysID) }
+                }
+                if totalScore > 0,
+                   let topSys = scoreBySystem.max(by: { $0.value < $1.value }),
+                   topSys.value >= totalScore * 0.45,
+                   (maxTopicsBySystem[topSys.key] ?? 0) >= 2 || titleHitSystems.contains(topSys.key) {
+                    inferredSystemID = topSys.key
+                }
+            }
+
+            let primarySystemID = explicitSystemID ?? inferredSystemID
+            var gated: [(id: String, score: Double, hasAnki: Bool)] = []
+            if let primarySystemID {
+                let inSystem = candidates.filter { $0.systemID == primarySystemID }
+                let bestInSystem = inSystem.map(\.baseScore).max() ?? 0
+                if bestInSystem >= 0.85 {
+                    for c in inSystem {
+                        gated.append((c.id, c.baseScore * 1.50, c.hasAnki))
+                    }
+                    // Strict cross-system gating: drop all out-of-system candidates when a specific
+                    // system is known, and require >= 3 distinct matching topics on unmapped # General modules.
+                    if !hasStrictSystem {
+                        for c in candidates where c.systemID != primarySystemID {
+                            if c.distinctTopics >= 3 && c.baseScore >= bestInSystem * 0.85 && c.baseScore >= 2.2 {
+                                gated.append((c.id, c.baseScore, c.hasAnki))
+                            }
+                        }
+                    }
+                } else {
+                    gated = candidates.map { ($0.id, $0.baseScore, $0.hasAnki) }
+                }
+            } else {
+                gated = candidates.map { ($0.id, $0.baseScore, $0.hasAnki) }
+            }
+
+            let ranked = gated.sorted { a, b in
                 if a.score != b.score { return a.score > b.score }
                 return a.id < b.id
             }
 
             let topScore = ranked.first?.score ?? 0
             let anyAnki = ranked.contains(where: \.hasAnki)
-            let floor = anyAnki ? max(1.2, topScore * 0.45) : max(0.65, topScore * 0.60)
+            let floor = anyAnki ? max(1.15, topScore * 0.38) : max(0.60, topScore * 0.55)
             results[mod.id] = ranked
                 .filter { $0.score >= floor }
-                .prefix(3)
+                .prefix(4)
                 .map(\.id)
         }
 
@@ -434,17 +512,19 @@ public enum PlanRepository {
     }
 
     /// Queries the local Anki collection (`searchNoteIDsBatch` / `noteTags`) for each Schema topic
-    /// extracted from a single Marrow QBank module and returns the top 1...3 lecture chapters.
+    /// extracted from a single Marrow QBank module and returns the top 1...4 lecture chapters.
     public static func matchQBankSchemaToChapters(
         schemaTopics: [String],
         in subject: PlanSubject,
         preferredSystemID: String?,
-        moduleTitle: String = ""
+        moduleTitle: String = "",
+        systemName: String? = nil
     ) async -> [String] {
         guard !schemaTopics.isEmpty || !moduleTitle.isEmpty else { return [] }
         let synthetic = PlanQBankModule(
             id: "schema-probe",
             title: moduleTitle,
+            systemName: systemName,
             systemID: preferredSystemID,
             schemaTopics: schemaTopics
         )

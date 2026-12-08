@@ -1432,8 +1432,18 @@ extension PlanModel {
                     }
                     existing[eIdx].number = existing[eIdx].number ?? item.number
                     if item.questionCount > 0 { existing[eIdx].questionCount = item.questionCount }
-                    if let sys = item.systemName, !sys.isEmpty { existing[eIdx].systemName = sys }
-                    if let sid = item.systemID { existing[eIdx].systemID = sid }
+                    if let sys = item.systemName, !sys.isEmpty {
+                        let changed = existing[eIdx].systemName?.caseInsensitiveCompare(sys) != .orderedSame
+                        existing[eIdx].systemName = sys
+                        if changed && item.systemID == nil {
+                            existing[eIdx].systemID = nil
+                        }
+                    }
+                    if let sid = item.systemID {
+                        existing[eIdx].systemID = sid
+                    } else if existing[eIdx].systemID == nil {
+                        existing[eIdx].systemID = subject.resolvedSystemID(for: existing[eIdx])
+                    }
                     var mergedLinks = existing[eIdx].linkedChapterIDs
                     for cid in item.linkedChapterIDs where !mergedLinks.contains(cid) {
                         mergedLinks.append(cid)
@@ -1551,7 +1561,9 @@ extension PlanModel {
                    let topChapterID = matchedIDs.first,
                    let sys = subject.systems.first(where: { $0.chapters.contains { $0.id == topChapterID } }) {
                     subject.qbankModules[mIdx].systemID = sys.id
-                    subject.qbankModules[mIdx].systemName = sys.name
+                    if (subject.qbankModules[mIdx].systemName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        subject.qbankModules[mIdx].systemName = sys.name
+                    }
                 }
             }
         }
@@ -1612,7 +1624,9 @@ extension PlanModel {
                let topChapterID = matchedIDs.first,
                let sys = subject.systems.first(where: { $0.chapters.contains { $0.id == topChapterID } }) {
                 subject.qbankModules[mIdx].systemID = sys.id
-                subject.qbankModules[mIdx].systemName = sys.name
+                if (subject.qbankModules[mIdx].systemName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    subject.qbankModules[mIdx].systemName = sys.name
+                }
             }
         }
 
@@ -1654,7 +1668,8 @@ extension PlanModel {
             schemaTopics: mod.schemaTopics,
             in: subject,
             preferredSystemID: subject.resolvedSystemID(for: mod),
-            moduleTitle: mod.title
+            moduleTitle: mod.title,
+            systemName: mod.systemName
         )
         schemaMatchProgress = 1.0
 
@@ -1671,7 +1686,9 @@ extension PlanModel {
            let topChapterID = matchedIDs.first,
            let sys = subject.systems.first(where: { $0.chapters.contains { $0.id == topChapterID } }) {
             subject.qbankModules[latestMIdx].systemID = sys.id
-            subject.qbankModules[latestMIdx].systemName = sys.name
+            if (subject.qbankModules[latestMIdx].systemName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                subject.qbankModules[latestMIdx].systemName = sys.name
+            }
         }
         state.syllabus.subjects[latestIdx] = SyllabusBuilder.normalizeCapitalization(in: subject)
         do {

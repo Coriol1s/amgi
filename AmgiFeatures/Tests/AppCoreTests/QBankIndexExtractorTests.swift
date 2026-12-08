@@ -592,4 +592,178 @@ struct QBankIndexExtractorTests {
         var progress = PlanProgress()
         #expect(QBankIndexExtractor.deduplicateModules(in: subject, progress: &progress).subject.qbankModules.count == 1)
     }
+
+    // MARK: - Option 1: Structured Markdown/JSON + General System Preservation + Acid-Base Matching
+
+    @Test func markdownAndJSONImportPreserveGeneralSystemAndAttachSchemaTopics() {
+        let markdown = """
+        # General
+
+        Clinical examination - 20 MCQs
+        - Cardiac Murmurs
+        - Cirrhosis
+        - Pulse
+
+        Acid-Base Disorders - 25 MCQs
+        - Acidosis: Metabolic & Respiratory
+        - Alkalosis: Metabolic & Respiratory
+        - Anion Gap
+
+        # Endocrine System
+
+        General Principles of Endocrinology - 13 MCQs
+        - Adrenaline / Epinephrine
+        - Prolactin
+        """
+
+        let parsed = QBankIndexExtractor.parseTextList(markdown)
+        #expect(parsed.count == 3)
+        #expect(parsed[0].number == 1)
+        #expect(parsed[0].title == "Clinical Examination")
+        #expect(parsed[0].systemName == "General")
+        #expect(parsed[0].questionCount == 20)
+        #expect(parsed[0].schemaTopics == ["Cardiac Murmurs", "Cirrhosis", "Pulse"])
+
+        #expect(parsed[1].number == 2)
+        #expect(parsed[1].title == "Acid-Base Disorders")
+        #expect(parsed[1].systemName == "General")
+        #expect(parsed[1].questionCount == 25)
+        #expect(parsed[1].schemaTopics.count == 3)
+
+        #expect(parsed[2].number == 3)
+        #expect(parsed[2].title == "General Principles of Endocrinology")
+        #expect(parsed[2].systemName == "Endocrine System")
+        #expect(parsed[2].questionCount == 13)
+        #expect(parsed[2].schemaTopics == ["Adrenaline / Epinephrine", "Prolactin"])
+
+        // Export to Markdown and JSON and re-parse losslessly.
+        let asModels = parsed.map { entry in
+            PlanQBankModule(
+                number: entry.number,
+                title: entry.title,
+                systemName: entry.systemName,
+                questionCount: entry.questionCount,
+                schemaTopics: entry.schemaTopics
+            )
+        }
+        let exportedMD = QBankIndexExtractor.exportMarkdown(for: asModels)
+        let roundTripMD = QBankIndexExtractor.parseTextList(exportedMD)
+        #expect(roundTripMD.count == 3)
+        #expect(roundTripMD.map(\.title) == parsed.map(\.title))
+        #expect(roundTripMD.map(\.systemName) == parsed.map(\.systemName))
+        #expect(roundTripMD.map(\.schemaTopics) == parsed.map(\.schemaTopics))
+
+        let exportedJSON = QBankIndexExtractor.exportJSON(for: asModels)
+        let roundTripJSON = QBankIndexExtractor.parseTextList(exportedJSON)
+        #expect(roundTripJSON.count == 3)
+        #expect(roundTripJSON.map(\.title) == parsed.map(\.title))
+        #expect(roundTripJSON.map(\.systemName) == parsed.map(\.systemName))
+        #expect(roundTripJSON.map(\.schemaTopics) == parsed.map(\.schemaTopics))
+    }
+
+    @Test func mergeFramesAndSuspiciousCheckPreserveGeneralSystem() {
+        let f1 = [
+            ExtractedQBankEntry(number: 1, title: "Clinical Examination", questionCount: 20, systemName: "General"),
+            ExtractedQBankEntry(number: 2, title: "Acid-Base Disorders", questionCount: 25, systemName: "General"),
+        ]
+        let f2 = [
+            ExtractedQBankEntry(number: 3, title: "General Principles of Endocrinology", questionCount: 13, systemName: "Endocrine System"),
+        ]
+        let merged = QBankIndexExtractor.mergeFrames([f1, f1, f2, f2])
+        #expect(merged.count == 3)
+        #expect(merged[0].systemName == "General")
+        #expect(merged[1].systemName == "General")
+        #expect(merged[2].systemName == "Endocrine System")
+
+        let subject = PlanSubject(
+            id: "med",
+            name: "Medicine",
+            source: .tags,
+            qbankModules: [
+                PlanQBankModule(number: 1, title: "Clinical Examination", systemName: "General", questionCount: 20),
+                PlanQBankModule(number: 2, title: "Acid-Base Disorders", systemName: "General", questionCount: 25),
+            ]
+        )
+        #expect(QBankIndexExtractor.suspiciousModuleCount(in: subject) == 0)
+    }
+
+    @Test func schemaTermsExpandColonModifiersAndTitleResolutionMapsAcidBase() {
+        let acidosisTerms = QBankIndexExtractor.schemaSearchTerms(from: "Acidosis: Metabolic & Respiratory")
+        #expect(acidosisTerms.contains("Acidosis"))
+        #expect(acidosisTerms.contains("Metabolic Acidosis"))
+        #expect(acidosisTerms.contains("Respiratory Acidosis"))
+        #expect(!acidosisTerms.contains("Respiratory"))
+        #expect(!acidosisTerms.contains("Acidosis Metabolic"))
+
+        let abgTerms = QBankIndexExtractor.schemaSearchTerms(from: "Arterial Blood Gas / ABG Analysis")
+        #expect(abgTerms.contains("Arterial Blood Gas"))
+        #expect(abgTerms.contains("ABG"))
+
+        let subject = PlanSubject(
+            id: "med",
+            name: "Medicine",
+            source: .tags,
+            systems: [
+                PlanSystem(
+                    id: "sys-acid",
+                    name: "Acid Base Regulation",
+                    chapters: [
+                        PlanChapter(id: "c-ab1", name: "01 Metabolic Acidosis & Alkalosis"),
+                        PlanChapter(id: "c-ab2", name: "02 Respiratory Acidosis & Alkalosis"),
+                        PlanChapter(id: "c-ab3", name: "03 Anion Gap & ABG Interpretation"),
+                    ]
+                ),
+                PlanSystem(
+                    id: "sys-resp",
+                    name: "Respiratory Medicine",
+                    chapters: [
+                        PlanChapter(id: "c-asthma", name: "01 Bronchial Asthma"),
+                    ]
+                ),
+                PlanSystem(
+                    id: "sys-renal",
+                    name: "Nephrology",
+                    chapters: [
+                        PlanChapter(id: "c-ns", name: "03 Nephrotic Syndrome"),
+                    ]
+                ),
+                PlanSystem(
+                    id: "sys-cvs",
+                    name: "Cardiology",
+                    chapters: [
+                        PlanChapter(id: "c-htn", name: "01 Hypertension"),
+                    ]
+                ),
+            ]
+        )
+
+        #expect(
+            SyllabusBuilder.matchSystemID(forModuleTitle: "Acid-Base Disorders", qbankSystemName: "General", in: subject) == "sys-acid"
+        )
+        #expect(
+            SyllabusBuilder.matchSystemID(forModuleTitle: "Clinical Examination", qbankSystemName: "General", in: subject) != "sys-acid"
+        )
+        #expect(
+            SyllabusBuilder.matchSystemID(forModuleTitle: "Pulmonary Hypertension", qbankSystemName: "Cardiovascular System", in: subject) == "sys-cvs"
+        )
+
+        let scores = QBankIndexExtractor.scoreSchemaAgainstChapterTitles(
+            moduleTitle: "Acid-Base Disorders",
+            schemaTopics: [
+                "Acidosis: Metabolic & Respiratory",
+                "Alkalosis: Metabolic & Respiratory",
+                "Anion Gap",
+                "Arterial Blood Gas / ABG Analysis",
+                "Asthma - Pathophysiology & Clinical Features",
+                "Nephrotic Syndrome",
+                "Physiological Buffers",
+                "Renal Tubular Acidosis / RTA",
+            ],
+            in: subject,
+            preferredSystemID: "sys-acid"
+        )
+        #expect((scores["c-ab1"] ?? 0) > (scores["c-asthma"] ?? 0))
+        #expect((scores["c-ab2"] ?? 0) > (scores["c-asthma"] ?? 0))
+        #expect((scores["c-ab3"] ?? 0) > (scores["c-ns"] ?? 0))
+    }
 }

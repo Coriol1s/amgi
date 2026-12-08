@@ -437,7 +437,7 @@ struct AddSubjectView: View {
             } header: {
                 Text("Chapters")
             } footer: {
-                Text("Paste the contents page of your notes. Page numbers, dot leaders, bullets and lines like \"Contents\" are removed. Headings in CAPITALS, ending with a colon, or starting with # begin a system. Check the preview, and fix the text above if something landed in the wrong place.")
+                Text("Format:\n# System Name\n01 Chapter One\n02 Chapter Two\n\nLines starting with `#` (or in CAPITALS, ending with `:`) start a system; lines underneath become chapters. Page numbers, dot leaders, bullets, and \"Contents\" are stripped automatically.")
             }
             if !text.isEmpty {
                 let p = preview

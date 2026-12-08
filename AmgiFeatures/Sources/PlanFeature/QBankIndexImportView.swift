@@ -18,6 +18,7 @@ import PhotosUI
 import SwiftUI
 import Theme
 import UI
+import UIKit
 import UniformTypeIdentifiers
 import Vision
 
@@ -338,6 +339,7 @@ struct QBankIndexImportView: View {
         var systemID: String?
         var questionCount: Int
         var isCompleted: Bool
+        var schemaTopics: [String] = []
         var linkedChapterIDs: [String]
         var include: Bool
     }
@@ -368,6 +370,7 @@ struct QBankIndexImportView: View {
     @State private var listText = ""
     @State private var showFileImporter = false
     @State private var showSystemMapSheet = false
+    @State private var copiedPrompt = false
 
     @State private var scanning = false
     @State private var saving = false
@@ -398,7 +401,7 @@ struct QBankIndexImportView: View {
         case .unified:
             let listCount = drafts.filter { $0.include && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
             let schemaCount = schemaDrafts.filter { $0.include && !$0.schemaTopics.isEmpty }.count
-            return listCount + schemaCount
+            return listCount > 0 ? listCount : schemaCount
         }
     }
 
@@ -468,17 +471,19 @@ struct QBankIndexImportView: View {
         .onChange(of: selectedSubjectID) { _, _ in
             recomputeMappings()
         }
-        .onChange(of: importKind) { _, newKind in
+        .onChange(of: importKind) { _, _ in
             hasScanned = false
             drafts = []
             schemaDrafts = []
-            if newKind == .schemaTopics && mode == .textList {
-                mode = .screenshots
-            }
         }
         .fileImporter(
             isPresented: $showFileImporter,
-            allowedContentTypes: [.plainText, .commaSeparatedText]
+            allowedContentTypes: [
+                .plainText,
+                .json,
+                .commaSeparatedText,
+                UTType(filenameExtension: "md") ?? .plainText,
+            ]
         ) { result in
             handleFileImport(result)
         }
@@ -534,9 +539,8 @@ struct QBankIndexImportView: View {
 
     private var inputSection: some View {
         Section {
-            let modes = importKind == .schemaTopics ? [SourceMode.screenshots, .recording] : SourceMode.allCases
             Picker("Source", selection: $mode) {
-                ForEach(modes) { m in
+                ForEach(SourceMode.allCases) { m in
                     Text(m.rawValue).tag(m)
                 }
             }
@@ -580,11 +584,47 @@ struct QBankIndexImportView: View {
                 .disabled(scanning || saving)
 
             case .textList:
-                Text("Paste lines like \"General Principles of Endocrinology - 13 MCQs\" or \"# Endocrine System\".")
-                    .amgiFont(.caption)
-                    .foregroundStyle(palette.textSecondary)
+                VStack(alignment: .leading, spacing: AmgiSpacing.xs) {
+                    Text("Topic Hierarchy Format (Markdown or JSON)")
+                        .amgiFont(.captionBold)
+                        .foregroundStyle(palette.textPrimary)
+                    Text("• `# System Name` starts a QBank section (e.g. `# General`, `# Endocrine System`).")
+                    Text("• `Module Title - 20 MCQs` creates a module in exact order (numbers like `1.` are optional).")
+                    Text("• `- Schema Topic` bullet lines underneath attach Schema topics for Anki flashcard matching.")
+                    Text("• Or import/paste a structured `.md`, `.txt`, or `.json` file.")
+                    Text("# General\nAcid-Base Disorders - 25 MCQs\n- Acidosis: Metabolic & Respiratory\n- Anion Gap")
+                        .amgiFont(.micro, .monospaced)
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(AmgiSpacing.sm)
+                        .background(
+                            RoundedRectangle(cornerRadius: AmgiRadius.control, style: .continuous)
+                                .fill(palette.surfaceElevated)
+                        )
+                }
+                .amgiFont(.micro)
+                .foregroundStyle(palette.textSecondary)
+
+                Button {
+                    UIPasteboard.general.string = QBankIndexExtractor.aiFormatPrompt
+                    copiedPrompt = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(2))
+                        copiedPrompt = false
+                    }
+                } label: {
+                    Label(
+                        copiedPrompt ? "Format Prompt Copied" : "Copy AI Format Prompt",
+                        systemImage: copiedPrompt ? "checkmark" : "doc.on.doc"
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.bordered)
+                .tint(palette.accent)
+                .disabled(scanning || saving)
+
                 TextEditor(text: $listText)
-                    .frame(minHeight: 130)
+                    .frame(minHeight: 150)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                 HStack(spacing: AmgiSpacing.md) {
@@ -663,6 +703,11 @@ struct QBankIndexImportView: View {
                             Text("→ \(mappedName)")
                                 .amgiFont(.micro)
                                 .foregroundStyle(palette.info)
+                        }
+                        if !draft.schemaTopics.isEmpty {
+                            Text("\(draft.schemaTopics.count) schema")
+                                .amgiFont(.micro, .monospacedDigits)
+                                .foregroundStyle(palette.cardStateMature)
                         }
                         Stepper(
                             "\(draft.questionCount) MCQs",
@@ -833,7 +878,30 @@ struct QBankIndexImportView: View {
     }
 
     private func parsePastedText() {
-        applyExtracted(QBankIndexExtractor.parseTextList(listText))
+        let entries = QBankIndexExtractor.parseTextList(listText)
+        let subjectName = selectedSubject?.name
+        let extractedSchemas: [ExtractedQBankSchema] = entries.compactMap { entry in
+            guard !entry.schemaTopics.isEmpty else { return nil }
+            return ExtractedQBankSchema(
+                moduleTitle: entry.title,
+                subjectName: subjectName,
+                questionCount: entry.questionCount,
+                isCompleted: entry.isCompleted,
+                schemaTopics: entry.schemaTopics
+            )
+        }
+
+        if importKind == .schemaTopics {
+            drafts = []
+            applySchemas(extractedSchemas)
+        } else {
+            applyExtracted(entries, skipWeakTitleLinks: !extractedSchemas.isEmpty)
+            if importKind == .unified {
+                applySchemas(extractedSchemas)
+            } else {
+                schemaDrafts = []
+            }
+        }
     }
 
     private func handleFileImport(_ result: Result<URL, any Error>) {
@@ -862,7 +930,13 @@ struct QBankIndexImportView: View {
 
     private func applyExtracted(_ entries: [ExtractedQBankEntry], skipWeakTitleLinks: Bool = false) {
         drafts = entries.map { entry in
-            let sysID = selectedSubject.flatMap { SyllabusBuilder.matchSystemID(forQBankSystemName: entry.systemName, in: $0) }
+            let sysID = selectedSubject.flatMap {
+                SyllabusBuilder.matchSystemID(
+                    forModuleTitle: entry.title,
+                    qbankSystemName: entry.systemName,
+                    in: $0
+                )
+            }
             let links = skipWeakTitleLinks
                 ? []
                 : (selectedSubject.map { QBankIndexExtractor.suggestLectureLinks(for: entry, in: $0) } ?? [])
@@ -874,6 +948,7 @@ struct QBankIndexImportView: View {
                 systemID: sysID,
                 questionCount: entry.questionCount,
                 isCompleted: entry.isCompleted,
+                schemaTopics: entry.schemaTopics.map(SyllabusBuilder.medicalTitleCase),
                 linkedChapterIDs: links,
                 include: true
             )
@@ -897,9 +972,13 @@ struct QBankIndexImportView: View {
 
     private func recomputeMappings() {
         guard let subject = selectedSubject else { return }
-        let skipWeakTitleLinks = importKind == .unified && !schemaDrafts.isEmpty
+        let skipWeakTitleLinks = importKind == .unified && (!schemaDrafts.isEmpty || drafts.contains { !$0.schemaTopics.isEmpty })
         for i in drafts.indices {
-            drafts[i].systemID = SyllabusBuilder.matchSystemID(forQBankSystemName: drafts[i].systemName, in: subject)
+            drafts[i].systemID = SyllabusBuilder.matchSystemID(
+                forModuleTitle: drafts[i].title,
+                qbankSystemName: drafts[i].systemName,
+                in: subject
+            )
             if skipWeakTitleLinks {
                 drafts[i].linkedChapterIDs = []
             } else {
@@ -938,9 +1017,25 @@ struct QBankIndexImportView: View {
                 number: d.number,
                 title: formattedTitle,
                 systemName: formattedSys,
-                systemID: d.systemID ?? SyllabusBuilder.matchSystemID(forQBankSystemName: formattedSys, in: subject),
+                systemID: d.systemID ?? SyllabusBuilder.matchSystemID(
+                    forModuleTitle: formattedTitle,
+                    qbankSystemName: formattedSys,
+                    in: subject
+                ),
                 questionCount: max(1, d.questionCount),
+                schemaTopics: d.schemaTopics.map(SyllabusBuilder.medicalTitleCase),
                 linkedChapterIDs: d.linkedChapterIDs
+            )
+        }
+
+        let synthesizedSchemas: [ExtractedQBankSchema] = modules.compactMap { mod in
+            guard !mod.schemaTopics.isEmpty else { return nil }
+            return ExtractedQBankSchema(
+                moduleTitle: mod.title,
+                subjectName: subject.name,
+                questionCount: mod.questionCount,
+                isCompleted: false,
+                schemaTopics: mod.schemaTopics
             )
         }
 
@@ -951,12 +1046,22 @@ struct QBankIndexImportView: View {
             case .schemaTopics:
                 _ = await model.applyQBankSchemas(subjectID: subject.id, schemas: chosenSchemas)
             case .moduleList:
-                await model.saveQBankModules(subjectID: subject.id, modules: modules, replace: replaceExisting)
+                if !synthesizedSchemas.isEmpty {
+                    await model.saveUnifiedQBankImport(
+                        subjectID: subject.id,
+                        modules: modules,
+                        schemas: synthesizedSchemas,
+                        replace: replaceExisting
+                    )
+                } else {
+                    await model.saveQBankModules(subjectID: subject.id, modules: modules, replace: replaceExisting)
+                }
             case .unified:
+                let schemasToApply = chosenSchemas.isEmpty ? synthesizedSchemas : chosenSchemas
                 await model.saveUnifiedQBankImport(
                     subjectID: subject.id,
                     modules: modules,
-                    schemas: chosenSchemas,
+                    schemas: schemasToApply,
                     replace: replaceExisting
                 )
             }

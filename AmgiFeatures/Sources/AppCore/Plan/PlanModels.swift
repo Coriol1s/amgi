@@ -370,12 +370,17 @@ public struct PlanSubject: Codable, Sendable, Hashable, Identifiable {
     /// True once independent QBank modules have been imported or added for this subject.
     public var usesIndependentQBank: Bool { !qbankModules.isEmpty }
 
-    /// Resolves the matching `PlanSystem.id` for `module` from explicit mapping or medical synonyms.
+    /// Resolves the matching `PlanSystem.id` for `module` from explicit mapping, QBank section name,
+    /// or module-title inference when under a broad section like `"General"`.
     public func resolvedSystemID(for module: PlanQBankModule) -> String? {
         if let sid = module.systemID, systems.contains(where: { $0.id == sid }) {
             return sid
         }
-        return SyllabusBuilder.matchSystemID(forQBankSystemName: module.systemName, in: self)
+        return SyllabusBuilder.matchSystemID(
+            forModuleTitle: module.title,
+            qbankSystemName: module.systemName,
+            in: self
+        )
     }
 
     /// Anki search for every card in this subject, derived from linked chapter tags.

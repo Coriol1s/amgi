@@ -276,15 +276,107 @@ public enum SyllabusBuilder {
         ["git", "gi", "gastro", "gastrointestinal", "gastrointestinaltract", "gastroenterology", "hepatology", "hepatobiliary", "liver", "digestive", "digestivesystem"],
         ["respiratory", "respiratorysystem", "pulmonary", "pulmonology", "chest", "lung", "lungs"],
         ["neuro", "neurology", "cns", "nervous", "nervoussystem", "centralnervoussystem", "brain"],
-        ["hematology", "haematology", "heme", "hematologysystem", "blood"],
+        ["hematology", "haematology", "heme", "hematologysystem", "blood", "blooddisorders"],
         ["rheumatology", "immunology", "connectivetissue", "autoimmune", "musculoskeletal", "msk"],
         ["infectious", "infections", "infection", "infectiousdiseases", "infectiousdisease", "microbiology", "covid", "covid19", "coronavirus", "sarscov2"],
-        ["general", "generalmedicine", "fluidelectrolyte", "acidbase", "fluidandelectrolytes", "emergency", "emergencymedicine", "criticalcare", "toxicology", "miscellaneous"],
+        ["acidbase", "acidbaseregulation", "acidbasedisorders", "fluidelectrolyte", "fluidandelectrolytes", "electrolytes"],
+        ["general", "generalmedicine", "clinicalexamination", "basics", "miscellaneous"],
+        ["emergency", "emergencymedicine", "criticalcare", "toxicology"],
         ["oncology", "neoplasia", "cancer"],
         ["dermatology", "skin"],
         ["psychiatry", "behavioral", "mentalhealth"],
         ["obstetrics", "gynecology", "gynaecology", "obg", "obgyn"],
     ]
+
+    /// True when `name` is missing or a broad catch-all QBank bucket (like `"General"` or
+    /// `"Miscellaneous"`) that can hold modules belonging to more specific Lecture systems.
+    public static func isBroadQBankSystemName(_ name: String?) -> Bool {
+        guard let name else { return true }
+        let norm = normalise(name)
+        if norm.isEmpty { return true }
+        return ["general", "generalmedicine", "misc", "miscellaneous", "other", "others", "modules", "unassigned"].contains(norm)
+    }
+
+    private static let systemMatchStopWords: Set<String> = [
+        "system", "disorders", "disorder", "diseases", "disease", "medicine", "regulation",
+        "general", "clinical", "syndromes", "syndrome", "principles", "basics", "other",
+        "others", "and", "of", "the", "in", "conditions", "related",
+    ]
+
+    /// Resolves a module's Lecture `PlanSystem.id` using `qbankSystemName` when specific, or
+    /// falling back to the module title when the QBank section is missing or broad (`"General"`).
+    public static func matchSystemID(
+        forModuleTitle title: String,
+        qbankSystemName: String?,
+        in subject: PlanSubject
+    ) -> String? {
+        guard !subject.systems.isEmpty else { return nil }
+        if !isBroadQBankSystemName(qbankSystemName),
+           let direct = matchSystemID(forQBankSystemName: qbankSystemName, in: subject) {
+            return direct
+        }
+
+        let titleNorm = normalise(title)
+        if !titleNorm.isEmpty {
+            // 1. Direct normalized containment (e.g. "Acid Base Regulation" inside title)
+            for sys in subject.systems {
+                let sCore = normalise(sys.name).replacingOccurrences(of: "system", with: "")
+                if sCore.count >= 4, titleNorm.contains(sCore) {
+                    return sys.id
+                }
+            }
+
+            // 2. Synonym group match between module title and lecture system name
+            let titleGroups = systemSynonymGroups.filter { group in
+                group.contains { term in
+                    titleNorm == term || (term.count >= 5 && titleNorm.contains(term))
+                }
+            }
+            for group in titleGroups {
+                for sys in subject.systems {
+                    let sNorm = normalise(sys.name)
+                    let sCore = sNorm.replacingOccurrences(of: "system", with: "")
+                    if group.contains(where: { term in
+                        sNorm == term || sCore == term || (term.count >= 5 && sNorm.contains(term))
+                    }) {
+                        return sys.id
+                    }
+                }
+            }
+
+            // 3. Meaningful token overlap (e.g. "Acid-Base Disorders" <-> "Acid Base Regulation")
+            let titleTokens = Set(
+                title.lowercased()
+                    .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                    .filter { $0.count >= 3 && !systemMatchStopWords.contains($0) }
+            )
+            if !titleTokens.isEmpty {
+                var bestMatch: (id: String, score: Int)?
+                for sys in subject.systems {
+                    let sysTokens = Set(
+                        sys.name.lowercased()
+                            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                            .filter { $0.count >= 3 && !systemMatchStopWords.contains($0) }
+                    )
+                    guard !sysTokens.isEmpty else { continue }
+                    let shared = titleTokens.intersection(sysTokens)
+                    let qualifies = shared.count >= 2
+                        || (shared.count == 1 && sysTokens.count == 1 && (shared.first?.count ?? 0) >= 5)
+                    if qualifies {
+                        let score = shared.count * 10 - sysTokens.count
+                        if score > (bestMatch?.score ?? Int.min) {
+                            bestMatch = (sys.id, score)
+                        }
+                    }
+                }
+                if let bestMatch {
+                    return bestMatch.id
+                }
+            }
+        }
+
+        return matchSystemID(forQBankSystemName: qbankSystemName, in: subject)
+    }
 
     /// Maps a QBank section header (e.g. `"Endocrine System"`, `"Renal System"`, `"CVS"`)
     /// to the matching `PlanSystem.id` inside `subject`.

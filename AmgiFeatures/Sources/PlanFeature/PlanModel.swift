@@ -41,28 +41,33 @@ package final class PlanModel {
     /// shows in the other straight away.
     package static let shared = PlanModel()
 
-    package var state = PlanState()
+    package var state = PlanState() { didSet { stateVersion &+= 1 } }
     /// Subject tags and their colours.
     package var subjectTags = SubjectTagList()
     package var loaded = false
     var errorMessage: String?
     var cards = PlanCardsSummary()
     /// Card counts per chapter id, filled lazily as subjects are opened.
-    var chapterCards: [String: PlanRepository.CardCounts] = [:]
+    var chapterCards: [String: PlanRepository.CardCounts] = [:] { didSet { cardsVersion &+= 1 } }
     /// Card counts per subject id.
     var subjectCards: [String: PlanRepository.CardCounts] = [:]
     /// Planner tasks.
-    package var tasks = PlanTaskList()
+    package var tasks = PlanTaskList() { didSet { tasksVersion &+= 1 } }
     /// Flashcard weakness per chapter id (last computed results).
     var weakness: [String: ChapterWeakness] = WeaknessCache.load()
     /// 0…1 while weak areas are being worked out.
     var weaknessProgress: Double?
+    /// True while batch-matching Schema topics against Anki flashcards.
+    var isMatchingSchemas = false
+    var schemaMatchProgress: Double = 0
     /// A finished chapter, system or subject to celebrate.
     var celebration: PlanCelebration?
     /// A short note shown after an action (e.g. cards unsuspended).
     var toast: String?
     /// Total focused seconds logged today across completed, non-deleted tasks.
-    var todayStudySeconds: TimeInterval = 0
+    var todayStudySeconds: TimeInterval = 0 { didSet { studyTimeVersion &+= 1 } }
+    /// Cached deck review active days from widget snapshot (refreshed off main render pass).
+    private var cachedReviewActiveDays: Set<Date> = []
     /// Deep-linked target when tapping the Planning Reminder notification.
     package var pendingPlanDayTarget: PlanReminderTargetDay?
 
@@ -70,30 +75,95 @@ package final class PlanModel {
     @ObservationIgnored private var mutationGeneration = 0
     /// Chapters opened via `chapterDeck(chapterID:)`, keyed by the built filtered deck ID.
     @ObservationIgnored var openedChapterByDeckID: [DeckID: String] = [:]
+    @ObservationIgnored private var stateVersion: Int = 0
+    @ObservationIgnored private var tasksVersion: Int = 0
+    @ObservationIgnored private var cardsVersion: Int = 0
+    @ObservationIgnored private var studyTimeVersion: Int = 0
+    @ObservationIgnored private var widgetWriteTask: Task<Void, Never>?
+    @ObservationIgnored private var derivedCache = DerivedCache()
+
+    private struct DerivedCache {
+        var tally: (ver: Int, value: PlanTally)?
+        var overallFraction: (ver: Int, value: Double)?
+        var pace: (ver: Int, value: PlanPace)?
+        var nextPerSystem: (stateVer: Int, cardsVer: Int, value: [PlanMath.SystemNextItem])?
+        var videoWorkload: (ver: Int, value: VideoWorkload)?
+        var dueRevisions: (ver: Int, value: [SpacedRevisionItem])?
+        var currentProjection: (stateVer: Int, studyVer: Int, value: TimeframeProjection?)?
+        var streak: (ver: Int, reviewDays: Set<Date>, value: Int)?
+        var locationMap: (ver: Int, map: [String: (subject: PlanSubject, system: PlanSystem, chapter: PlanChapter)])?
+        var qbankLocationMap: (ver: Int, map: [String: (subject: PlanSubject, module: PlanQBankModule)])?
+        var qbankHealthBySubject: [String: (modules: [PlanQBankModule], duplicates: Int, noisy: Int)] = [:]
+        var lectureDupsBySubject: [String: (systems: [PlanSystem], duplicates: Int)] = [:]
+    }
 
     // MARK: Derived
 
-    var tally: PlanTally { PlanMath.tally(state.syllabus.allChapters, progress: state.progress) }
-    var pace: PlanPace { PlanMath.pace(state) }
+    var tally: PlanTally {
+        _ = state
+        if let c = derivedCache.tally, c.ver == stateVersion { return c.value }
+        let value = PlanMath.tally(state.syllabus.allChapters, progress: state.progress)
+        derivedCache.tally = (stateVersion, value)
+        return value
+    }
+
+    var overallFraction: Double {
+        _ = state
+        if let c = derivedCache.overallFraction, c.ver == stateVersion { return c.value }
+        let value = PlanMath.overallFraction(in: state)
+        derivedCache.overallFraction = (stateVersion, value)
+        return value
+    }
+
+    var pace: PlanPace {
+        _ = state
+        if let c = derivedCache.pace, c.ver == stateVersion { return c.value }
+        let value = PlanMath.pace(state)
+        derivedCache.pace = (stateVersion, value)
+        return value
+    }
+
     var next: PlanNextItem? { PlanMath.next(in: state) }
     var nextVideo: PlanNextItem? { PlanMath.next(in: state, preferring: .video) }
+
     var nextPerSystem: [PlanMath.SystemNextItem] {
-        PlanMath.nextPerSystem(in: state) { chapter in
+        _ = state
+        _ = chapterCards
+        if let c = derivedCache.nextPerSystem, c.stateVer == stateVersion, c.cardsVer == cardsVersion {
+            return c.value
+        }
+        let value = PlanMath.nextPerSystem(in: state) { chapter in
             self.hasCards(chapter) ?? (!chapter.allTags.isEmpty)
         }
+        derivedCache.nextPerSystem = (stateVersion, cardsVersion, value)
+        return value
     }
+
     var missedTodayTasks: [PlanTask] {
         PlanSchedule.missedToday(in: tasks, progress: state.progress)
     }
     var today: (videos: Int, qbanks: Int) { PlanMath.today(state.progress) }
     var daysLeft: Int? { PlanMath.daysUntilExam(state.settings) }
+
     var streak: Int {
-        PlanMath.streak(activeDays: PlanMath.activeDays(state.progress).union(PlanRepository.reviewActiveDays()))
+        _ = state
+        let reviewDays = cachedReviewActiveDays
+        if let c = derivedCache.streak, c.ver == stateVersion, c.reviewDays == reviewDays {
+            return c.value
+        }
+        let value = PlanMath.streak(activeDays: PlanMath.activeDays(state.progress).union(reviewDays))
+        derivedCache.streak = (stateVersion, reviewDays, value)
+        return value
     }
+
     var needsSetup: Bool { loaded && state.settings.examDate == nil }
 
     var videoWorkload: VideoWorkload {
-        PlanMath.remainingVideoWorkload(in: state)
+        _ = state
+        if let c = derivedCache.videoWorkload, c.ver == stateVersion { return c.value }
+        let value = PlanMath.remainingVideoWorkload(in: state)
+        derivedCache.videoWorkload = (stateVersion, value)
+        return value
     }
 
     func videoWorkload(for chapters: [PlanChapter]) -> VideoWorkload {
@@ -101,15 +171,27 @@ package final class PlanModel {
     }
 
     var dueRevisions: [SpacedRevisionItem] {
-        PlanMath.dueSpacedRevisions(in: state)
+        _ = state
+        if let c = derivedCache.dueRevisions, c.ver == stateVersion { return c.value }
+        let value = PlanMath.dueSpacedRevisions(in: state)
+        derivedCache.dueRevisions = (stateVersion, value)
+        return value
     }
 
     var currentProjection: TimeframeProjection? {
-        guard !state.syllabus.allChapters.isEmpty else { return nil }
+        _ = state
+        _ = todayStudySeconds
+        if let c = derivedCache.currentProjection, c.stateVer == stateVersion, c.studyVer == studyTimeVersion {
+            return c.value
+        }
+        guard !state.syllabus.allChapters.isEmpty else {
+            derivedCache.currentProjection = (stateVersion, studyTimeVersion, nil)
+            return nil
+        }
         let targetDate = state.settings.effectiveTargetDate
             ?? Calendar.current.date(byAdding: .month, value: 3, to: Date())
             ?? Date()
-        return PlanMath.timeframeProjection(
+        let value = PlanMath.timeframeProjection(
             state: state,
             targetDate: targetDate,
             studyDaysPerWeek: state.settings.studyDaysPerWeek,
@@ -119,9 +201,64 @@ package final class PlanModel {
             flashcardsMinutesPerDay: state.settings.calculatorFlashcardsMinutesPerDay,
             studiedTodaySeconds: todayStudySeconds
         )
+        derivedCache.currentProjection = (stateVersion, studyTimeVersion, value)
+        return value
     }
 
     func progress(_ chapterID: String) -> ChapterProgress { state.progress[chapterID] }
+
+    func qbankHealth(for subject: PlanSubject) -> (duplicates: Int, noisy: Int) {
+        if let cached = derivedCache.qbankHealthBySubject[subject.id],
+           cached.modules == subject.qbankModules {
+            return (cached.duplicates, cached.noisy)
+        }
+        let dups = QBankIndexExtractor.duplicateModuleGroupCount(in: subject)
+        let noisy = QBankIndexExtractor.suspiciousModuleCount(in: subject)
+        derivedCache.qbankHealthBySubject[subject.id] = (subject.qbankModules, dups, noisy)
+        return (dups, noisy)
+    }
+
+    func lectureDuplicateCount(for subject: PlanSubject) -> Int {
+        if let cached = derivedCache.lectureDupsBySubject[subject.id],
+           cached.systems == subject.systems {
+            return cached.duplicates
+        }
+        let dups = SyllabusBuilder.duplicateGroupCount(in: subject)
+        derivedCache.lectureDupsBySubject[subject.id] = (subject.systems, dups)
+        return dups
+    }
+
+    func cachedLocation(of chapterID: String) -> (subject: PlanSubject, system: PlanSystem, chapter: PlanChapter)? {
+        _ = state
+        if let cache = derivedCache.locationMap, cache.ver == stateVersion {
+            return cache.map[chapterID]
+        }
+        var map: [String: (PlanSubject, PlanSystem, PlanChapter)] = [:]
+        for subject in state.syllabus.subjects {
+            for system in subject.systems {
+                for chapter in system.chapters {
+                    map[chapter.id] = (subject, system, chapter)
+                }
+            }
+        }
+        derivedCache.locationMap = (stateVersion, map)
+        return map[chapterID]
+    }
+
+    func cachedQBankLocation(of moduleID: String) -> (subject: PlanSubject, module: PlanQBankModule)? {
+        _ = state
+        if let cache = derivedCache.qbankLocationMap, cache.ver == stateVersion {
+            return cache.map[moduleID]
+        }
+        var map: [String: (PlanSubject, PlanQBankModule)] = [:]
+        for subject in state.syllabus.subjects {
+            for mod in subject.qbankModules {
+                map[mod.id] = (subject, mod)
+            }
+        }
+        derivedCache.qbankLocationMap = (stateVersion, map)
+        return map[moduleID]
+    }
 
     // MARK: Loading
 
@@ -152,6 +289,17 @@ package final class PlanModel {
         subjectTags = cache.subjectTags
         cards = cache.cards
         loaded = true
+        refreshReviewActiveDaysInBackground()
+    }
+
+    private func refreshReviewActiveDaysInBackground() {
+        Task { [weak self] in
+            let days = await Task.detached(priority: .utility) {
+                PlanRepository.reviewActiveDays()
+            }.value
+            guard let self, self.cachedReviewActiveDays != days else { return }
+            self.cachedReviewActiveDays = days
+        }
     }
 
     private func saveCache() {
@@ -213,8 +361,9 @@ package final class PlanModel {
         _ = await PlanRepository.loadReminderSettings()
         _ = await PlanRepository.loadRingSettings()
         await refreshTodayStudySeconds()
+        refreshReviewActiveDaysInBackground()
         saveCache()
-        PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks, tags: subjectTags)
+        scheduleWidgetSnapshotWrite()
         await PlanNotifications.reschedule(state: state, tasks: tasks, cardsDue: cards.total)
     }
 
@@ -238,12 +387,22 @@ package final class PlanModel {
     /// Re-run after any change: widgets and notifications follow the plan.
     func afterChange() {
         saveCache()
-        PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks, tags: subjectTags)
+        scheduleWidgetSnapshotWrite()
         let state = self.state, tasks = self.tasks, due = cards.total
         Task { await PlanNotifications.reschedule(state: state, tasks: tasks, cardsDue: due) }
         Task { await self.refreshTodayStudySeconds() }
         // Send the change to the other device soon, batching quick edits.
         PlanSyncHook.request(after: .seconds(5))
+    }
+
+    private func scheduleWidgetSnapshotWrite() {
+        widgetWriteTask?.cancel()
+        let state = self.state, tasks = self.tasks, due = cards.total, tags = self.subjectTags
+        widgetWriteTask = Task.detached(priority: .utility) {
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            PlanRepository.writeWidgetSnapshot(state, cardsDue: due, tasks: tasks, tags: tags)
+        }
     }
 
     /// Re-reads progress, tasks and tag colours after a sync, without the
@@ -258,8 +417,9 @@ package final class PlanModel {
         _ = await PlanRepository.loadReminderSettings()
         _ = await PlanRepository.loadRingSettings()
         await refreshTodayStudySeconds()
+        refreshReviewActiveDaysInBackground()
         saveCache()
-        PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks, tags: subjectTags)
+        scheduleWidgetSnapshotWrite()
         await PlanNotifications.reschedule(state: state, tasks: tasks, cardsDue: cards.total)
     }
 
@@ -299,10 +459,11 @@ package final class PlanModel {
             subjectTags = loadedTags
             changed = true
         }
+        refreshReviewActiveDaysInBackground()
         await refreshTodayStudySeconds()
         if changed {
             saveCache()
-            PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks, tags: subjectTags)
+            scheduleWidgetSnapshotWrite()
             await PlanNotifications.reschedule(state: state, tasks: tasks, cardsDue: cards.total)
         }
     }
@@ -334,24 +495,41 @@ package final class PlanModel {
 
     /// Counts for a few chapters only, e.g. one system in the task editor.
     func loadCardCounts(chapters: [PlanChapter]) async {
+        var batch: [String: PlanRepository.CardCounts] = [:]
         for chapter in chapters where chapterCards[chapter.id] == nil {
+            if Task.isCancelled { break }
             guard let query = PlanRepository.tagQuery(for: chapter) else { continue }
             if let counts = await PlanRepository.cardCounts(forTagQuery: query) {
-                chapterCards[chapter.id] = counts
+                batch[chapter.id] = counts
+                if batch.count >= 15 {
+                    chapterCards.merge(batch) { _, new in new }
+                    batch.removeAll(keepingCapacity: true)
+                }
             }
+        }
+        if !batch.isEmpty {
+            chapterCards.merge(batch) { _, new in new }
         }
     }
 
-    func loadCardCounts(for subject: PlanSubject) async {
+    func loadCardCounts(for subject: PlanSubject, prioritizedSystemIDs: Set<String> = []) async {
         if let query = subject.cardQuery, subjectCards[subject.id] == nil {
+            if Task.isCancelled { return }
             subjectCards[subject.id] = await PlanRepository.cardCounts(forTagQuery: query)
         }
-        for chapter in subject.chapters where chapterCards[chapter.id] == nil {
-            guard let query = PlanRepository.tagQuery(for: chapter) else { continue }
-            if let counts = await PlanRepository.cardCounts(forTagQuery: query) {
-                chapterCards[chapter.id] = counts
+        var prioritized: [PlanChapter] = []
+        var remaining: [PlanChapter] = []
+        for system in subject.systems {
+            let isPriority = prioritizedSystemIDs.contains(system.id)
+            for chapter in system.chapters where chapterCards[chapter.id] == nil {
+                if isPriority {
+                    prioritized.append(chapter)
+                } else {
+                    remaining.append(chapter)
+                }
             }
         }
+        await loadCardCounts(chapters: prioritized + remaining)
     }
 
     // MARK: Editing
@@ -476,7 +654,7 @@ package final class PlanModel {
         } catch {
             errorMessage = "Couldn't save the syllabus."
         }
-        PlanRepository.writeWidgetSnapshot(state, cardsDue: cards.total, tasks: tasks, tags: subjectTags)
+        scheduleWidgetSnapshotWrite()
     }
 
     // MARK: Planner
@@ -580,10 +758,10 @@ extension PlanModel {
     /// its chapter's or QBank module's subject.
     func tag(for task: PlanTask) -> SubjectTag? {
         if let tag = subjectTags[task.subjectTagID] { return tag }
-        if let qid = task.qbankModuleID, let subject = state.syllabus.qbankLocation(of: qid)?.subject {
+        if let qid = task.qbankModuleID, let subject = cachedQBankLocation(of: qid)?.subject {
             return subjectTags.tag(forSubjectName: subject.name)
         }
-        if let chapterID = task.chapterID, let subject = state.syllabus.location(of: chapterID)?.subject {
+        if let chapterID = task.chapterID, let subject = cachedLocation(of: chapterID)?.subject {
             return subjectTags.tag(forSubjectName: subject.name)
         }
         return nil
@@ -602,6 +780,26 @@ extension PlanModel {
 
     func plannedTasks(on day: Date) -> [PlanTask] {
         PlanSchedule.planned(on: day, in: tasks)
+    }
+
+    func plannedTasksByDay(for days: [Date], calendar: Calendar = .current) -> [Date: [PlanTask]] {
+        let wanted = Set(days.map { calendar.startOfDay(for: $0) })
+        guard !wanted.isEmpty else { return [:] }
+        var grouped: [Date: [PlanTask]] = [:]
+        for task in tasks.tasks {
+            guard let rawDay = task.day else { continue }
+            let day = calendar.startOfDay(for: rawDay)
+            if wanted.contains(day) {
+                grouped[day, default: []].append(task)
+            }
+        }
+        for day in grouped.keys {
+            grouped[day]?.sort {
+                ($0.startMinutes ?? Int.max, $0.priority, $0.createdAt)
+                    < ($1.startMinutes ?? Int.max, $1.priority, $1.createdAt)
+            }
+        }
+        return grouped
     }
 
     var overdueTasks: [PlanTask] {
@@ -1106,9 +1304,12 @@ extension PlanModel {
         guard let idx = state.syllabus.subjects.firstIndex(where: { $0.id == updated.id }) else { return }
         mutationGeneration += 1
         let normalized = SyllabusBuilder.normalizeCapitalization(in: updated)
+        let chaptersChanged = state.syllabus.subjects[idx].systems != normalized.systems
         state.syllabus.subjects[idx] = normalized
-        subjectCards[normalized.id] = nil
-        for ch in normalized.chapters { chapterCards[ch.id] = nil }
+        if chaptersChanged {
+            subjectCards[normalized.id] = nil
+            for ch in normalized.chapters { chapterCards[ch.id] = nil }
+        }
         do {
             try await PlanRepository.saveSyllabus(state.syllabus)
         } catch {
@@ -1116,7 +1317,9 @@ extension PlanModel {
             errorMessage = "Couldn't save syllabus changes."
         }
         afterChange()
-        await loadCardCounts(for: normalized)
+        if chaptersChanged {
+            await loadCardCounts(for: normalized)
+        }
     }
 
     @discardableResult
@@ -1265,7 +1468,8 @@ extension PlanModel {
         mutationGeneration += 1
         var subject = state.syllabus.subjects[idx]
         var updatedCount = 0
-        var totalLinked = 0
+        var touchedIDs: [String] = []
+        var seenTouched = Set<String>()
         let now = Date()
 
         for schema in schemas {
@@ -1276,53 +1480,33 @@ extension PlanModel {
             }
 
             let targetModuleID: String
-            let preferredSysID: String?
             if let mIdx = existingIdx {
                 var mod = subject.qbankModules[mIdx]
                 var seenSchema = Set(mod.schemaTopics.map(SyllabusBuilder.normalise))
                 for topic in formattedTopics where seenSchema.insert(SyllabusBuilder.normalise(topic)).inserted {
                     mod.schemaTopics.append(topic)
                 }
-                if mod.questionCount == 0, let q = schema.questionCount { mod.questionCount = q }
-                preferredSysID = subject.resolvedSystemID(for: mod)
-                let matchedIDs = await PlanRepository.matchQBankSchemaToChapters(
-                    schemaTopics: mod.schemaTopics,
-                    in: subject,
-                    preferredSystemID: preferredSysID
-                )
-                var links = mod.linkedChapterIDs
-                for cid in matchedIDs where !links.contains(cid) {
-                    links.append(cid)
-                    totalLinked += 1
+                if mod.questionCount == 0, let q = schema.questionCount {
+                    mod.questionCount = q
                 }
-                mod.linkedChapterIDs = links
                 subject.qbankModules[mIdx] = mod
                 targetModuleID = mod.id
             } else {
-                let matchedIDs = await PlanRepository.matchQBankSchemaToChapters(
-                    schemaTopics: formattedTopics,
-                    in: subject,
-                    preferredSystemID: nil
-                )
-                totalLinked += matchedIDs.count
-                let resolvedSysID = matchedIDs.first.flatMap { cid in
-                    subject.systems.first { $0.chapters.contains { $0.id == cid } }?.id
-                }
-                let sysName = resolvedSysID.flatMap { sid in
-                    subject.systems.first { $0.id == sid }?.name
-                }
                 let created = PlanQBankModule(
                     title: formattedTitle,
-                    systemName: sysName,
-                    systemID: resolvedSysID,
+                    systemName: nil,
+                    systemID: nil,
                     questionCount: schema.questionCount ?? 0,
                     schemaTopics: formattedTopics,
-                    linkedChapterIDs: matchedIDs
+                    linkedChapterIDs: []
                 )
                 subject.qbankModules.append(created)
                 targetModuleID = created.id
             }
 
+            if seenTouched.insert(targetModuleID).inserted {
+                touchedIDs.append(targetModuleID)
+            }
             if schema.isCompleted && !state.progress[qbankModule: targetModuleID].isDone {
                 state.progress[qbankModule: targetModuleID] = QBankModuleProgress(
                     completedAt: now,
@@ -1331,6 +1515,37 @@ extension PlanModel {
                 )
             }
             updatedCount += 1
+        }
+
+        subject = SyllabusBuilder.normalizeCapitalization(in: subject)
+        let touchedSet = Set(touchedIDs)
+        let targetModules = subject.qbankModules.filter { touchedSet.contains($0.id) }
+
+        isMatchingSchemas = true
+        schemaMatchProgress = 0
+        let matchedByModule = await PlanRepository.matchQBankSchemasToChapters(
+            modules: targetModules,
+            in: subject
+        ) { [weak self] progress in
+            self?.schemaMatchProgress = progress
+        }
+        isMatchingSchemas = false
+        schemaMatchProgress = 0
+
+        var totalLinked = 0
+        for mIdx in subject.qbankModules.indices where touchedSet.contains(subject.qbankModules[mIdx].id) {
+            let modID = subject.qbankModules[mIdx].id
+            let matchedIDs = matchedByModule[modID] ?? []
+            if !matchedIDs.isEmpty {
+                subject.qbankModules[mIdx].linkedChapterIDs = matchedIDs
+                totalLinked += matchedIDs.count
+                if subject.qbankModules[mIdx].systemID == nil,
+                   let topChapterID = matchedIDs.first,
+                   let sys = subject.systems.first(where: { $0.chapters.contains { $0.id == topChapterID } }) {
+                    subject.qbankModules[mIdx].systemID = sys.id
+                    subject.qbankModules[mIdx].systemName = sys.name
+                }
+            }
         }
 
         state.syllabus.subjects[idx] = SyllabusBuilder.normalizeCapitalization(in: subject)
@@ -1349,6 +1564,131 @@ extension PlanModel {
         }
         afterChange()
         return (updatedCount, totalLinked)
+    }
+
+    @discardableResult
+    func rematchAllQBankSchemas(subjectID: String) async -> Int {
+        guard !isMatchingSchemas,
+              let idx = state.syllabus.subjects.firstIndex(where: { $0.id == subjectID }) else { return 0 }
+        var subject = state.syllabus.subjects[idx]
+        let modulesWithSchema = subject.qbankModules.filter { !$0.schemaTopics.isEmpty }
+        guard !modulesWithSchema.isEmpty else {
+            toast = "No Schema topics available to match yet."
+            return 0
+        }
+
+        mutationGeneration += 1
+        isMatchingSchemas = true
+        schemaMatchProgress = 0
+        defer {
+            isMatchingSchemas = false
+            schemaMatchProgress = 0
+        }
+
+        let matchedByModule = await PlanRepository.matchQBankSchemasToChapters(
+            modules: modulesWithSchema,
+            in: subject
+        ) { [weak self] progress in
+            self?.schemaMatchProgress = progress
+        }
+
+        var matchedModules = 0
+        var totalLinked = 0
+        for mIdx in subject.qbankModules.indices {
+            let modID = subject.qbankModules[mIdx].id
+            guard let matchedIDs = matchedByModule[modID], !matchedIDs.isEmpty else { continue }
+            subject.qbankModules[mIdx].linkedChapterIDs = matchedIDs
+            matchedModules += 1
+            totalLinked += matchedIDs.count
+            if subject.qbankModules[mIdx].systemID == nil,
+               let topChapterID = matchedIDs.first,
+               let sys = subject.systems.first(where: { $0.chapters.contains { $0.id == topChapterID } }) {
+                subject.qbankModules[mIdx].systemID = sys.id
+                subject.qbankModules[mIdx].systemName = sys.name
+            }
+        }
+
+        guard let latestIdx = state.syllabus.subjects.firstIndex(where: { $0.id == subjectID }) else { return 0 }
+        state.syllabus.subjects[latestIdx] = SyllabusBuilder.normalizeCapitalization(in: subject)
+        do {
+            try await PlanRepository.saveSyllabus(state.syllabus)
+            toast = matchedModules > 0
+                ? "Matched \(matchedModules) QBank\(matchedModules == 1 ? "" : "s") · \(totalLinked) lecture link\(totalLinked == 1 ? "" : "s")"
+                : "No confident lecture matches found from Schema topics."
+        } catch {
+            Log.plan.error("Rematching QBank schemas failed: \(error)")
+            errorMessage = "Couldn't save Schema lecture links."
+        }
+        afterChange()
+        return matchedModules
+    }
+
+    @discardableResult
+    func rematchSingleQBankSchema(subjectID: String, moduleID: String) async -> [String] {
+        guard !isMatchingSchemas,
+              let idx = state.syllabus.subjects.firstIndex(where: { $0.id == subjectID }),
+              let mIdx = state.syllabus.subjects[idx].qbankModules.firstIndex(where: { $0.id == moduleID }) else {
+            return []
+        }
+        var subject = state.syllabus.subjects[idx]
+        let mod = subject.qbankModules[mIdx]
+        guard !mod.schemaTopics.isEmpty else { return [] }
+
+        mutationGeneration += 1
+        isMatchingSchemas = true
+        schemaMatchProgress = 0.25
+        defer {
+            isMatchingSchemas = false
+            schemaMatchProgress = 0
+        }
+
+        let matchedIDs = await PlanRepository.matchQBankSchemaToChapters(
+            schemaTopics: mod.schemaTopics,
+            in: subject,
+            preferredSystemID: subject.resolvedSystemID(for: mod),
+            moduleTitle: mod.title
+        )
+        schemaMatchProgress = 1.0
+
+        guard !matchedIDs.isEmpty,
+              let latestIdx = state.syllabus.subjects.firstIndex(where: { $0.id == subjectID }),
+              let latestMIdx = state.syllabus.subjects[latestIdx].qbankModules.firstIndex(where: { $0.id == moduleID }) else {
+            toast = "No confident lecture matches found for \(mod.title)."
+            return []
+        }
+
+        subject = state.syllabus.subjects[latestIdx]
+        subject.qbankModules[latestMIdx].linkedChapterIDs = matchedIDs
+        if subject.qbankModules[latestMIdx].systemID == nil,
+           let topChapterID = matchedIDs.first,
+           let sys = subject.systems.first(where: { $0.chapters.contains { $0.id == topChapterID } }) {
+            subject.qbankModules[latestMIdx].systemID = sys.id
+            subject.qbankModules[latestMIdx].systemName = sys.name
+        }
+        state.syllabus.subjects[latestIdx] = SyllabusBuilder.normalizeCapitalization(in: subject)
+        do {
+            try await PlanRepository.saveSyllabus(state.syllabus)
+            toast = "Linked \(matchedIDs.count) lecture\(matchedIDs.count == 1 ? "" : "s") for \(mod.title)"
+        } catch {
+            Log.plan.error("Rematching QBank schema failed: \(error)")
+            errorMessage = "Couldn't save Schema lecture link."
+        }
+        afterChange()
+        return matchedIDs
+    }
+
+    func saveUnifiedQBankImport(
+        subjectID: String,
+        modules: [PlanQBankModule],
+        schemas: [ExtractedQBankSchema],
+        replace: Bool
+    ) async {
+        if !modules.isEmpty {
+            await saveQBankModules(subjectID: subjectID, modules: modules, replace: replace)
+        }
+        if !schemas.isEmpty {
+            _ = await applyQBankSchemas(subjectID: subjectID, schemas: schemas)
+        }
     }
 
     func qbankSchemaDeck(for module: PlanQBankModule, in subject: PlanSubject) async -> DeckID? {

@@ -28,6 +28,8 @@ struct SubjectQBankEditorView: View {
     @State private var showSchemaImporter = false
     @State private var showAddAlert = false
     @State private var newModuleTitle = ""
+    @State private var duplicateCount = 0
+    @State private var suspiciousCount = 0
 
     private struct ModuleEditRef: Identifiable { let id: String }
 
@@ -41,21 +43,24 @@ struct SubjectQBankEditorView: View {
         model.state.syllabus.subjects.first { $0.id == subjectID }
     }
 
-    private var duplicateCount: Int {
-        draft.map(QBankIndexExtractor.duplicateModuleGroupCount) ?? 0
-    }
-
-    private var suspiciousCount: Int {
-        draft.map(QBankIndexExtractor.suspiciousModuleCount) ?? 0
+    private func recomputeHealth() {
+        guard let subject = draft else {
+            duplicateCount = 0
+            suspiciousCount = 0
+            return
+        }
+        duplicateCount = QBankIndexExtractor.duplicateModuleGroupCount(in: subject)
+        suspiciousCount = QBankIndexExtractor.suspiciousModuleCount(in: subject)
     }
 
     var body: some View {
         Group {
             if let subject = draft {
+                let systemNameByID = Dictionary(uniqueKeysWithValues: subject.systems.map { ($0.id, $0.name) })
                 List {
                     repairToolsSection(subject)
                     ForEach(groupedSections(subject.qbankModules)) { group in
-                        moduleSection(group, in: subject)
+                        moduleSection(group, in: subject, systemNameByID: systemNameByID)
                     }
                     Section {
                         Button {
@@ -86,6 +91,10 @@ struct SubjectQBankEditorView: View {
         }
         .onAppear {
             if draft == nil { draft = liveSubject }
+            recomputeHealth()
+        }
+        .onChange(of: draft?.qbankModules) { _, _ in
+            recomputeHealth()
         }
         .sheet(item: Binding(
             get: { editingModuleID.map(ModuleEditRef.init) },
@@ -141,7 +150,8 @@ struct SubjectQBankEditorView: View {
     // MARK: - Sections
 
     private func repairToolsSection(_ subject: PlanSubject) -> some View {
-        Section {
+        let hasAnySchema = subject.qbankModules.contains { !$0.schemaTopics.isEmpty }
+        return Section {
             if duplicateCount > 0 || suspiciousCount > 0 {
                 VStack(alignment: .leading, spacing: AmgiSpacing.sm) {
                     Text(bannerHeadline)
@@ -167,6 +177,30 @@ struct SubjectQBankEditorView: View {
                     .tint(palette.warning)
                 }
                 .padding(.vertical, AmgiSpacing.xs)
+            }
+
+            if model.isMatchingSchemas {
+                VStack(alignment: .leading, spacing: AmgiSpacing.xs) {
+                    ProgressView(value: model.schemaMatchProgress)
+                    Text("Matching Schema topics with Anki flashcards…")
+                        .amgiFont(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                }
+                .padding(.vertical, 4)
+            } else {
+                Button {
+                    Task {
+                        if dirty, let d = draft {
+                            await model.updateSubject(d)
+                            dirty = false
+                        }
+                        _ = await model.rematchAllQBankSchemas(subjectID: subject.id)
+                        draft = liveSubject
+                    }
+                } label: {
+                    Label("Match Lectures Using Schema", systemImage: "sparkles")
+                }
+                .disabled(!hasAnySchema)
             }
 
             Button {
@@ -207,7 +241,11 @@ struct SubjectQBankEditorView: View {
         return "\(suspiciousCount) noisy OCR row\(suspiciousCount == 1 ? "" : "s") detected"
     }
 
-    private func moduleSection(_ group: QBankSectionGroup, in subject: PlanSubject) -> some View {
+    private func moduleSection(
+        _ group: QBankSectionGroup,
+        in subject: PlanSubject,
+        systemNameByID: [String: String]
+    ) -> some View {
         Section {
             ForEach(group.modules) { mod in
                 Button {
@@ -229,13 +267,17 @@ struct SubjectQBankEditorView: View {
                                 Text("\(mod.questionCount) MCQs")
                                     .foregroundStyle(palette.textSecondary)
                                 if let sid = subject.resolvedSystemID(for: mod),
-                                   let sys = subject.systems.first(where: { $0.id == sid }) {
-                                    Text("→ \(sys.name)")
+                                   let sysName = systemNameByID[sid] {
+                                    Text("→ \(sysName)")
                                         .foregroundStyle(palette.info)
                                 }
                                 if !mod.schemaTopics.isEmpty {
                                     Text("\(mod.schemaTopics.count) schema")
                                         .foregroundStyle(palette.cardStateMature)
+                                }
+                                if !mod.linkedChapterIDs.isEmpty {
+                                    Text("\(mod.linkedChapterIDs.count) lecture\(mod.linkedChapterIDs.count == 1 ? "" : "s")")
+                                        .foregroundStyle(palette.info)
                                 }
                             }
                             .amgiFont(.micro, .monospacedDigits)
@@ -457,6 +499,8 @@ private struct QBankModuleEditSheet: View {
     @State private var linkedChapterIDs: [String]
     @State private var showLecturePicker = false
     @State private var mergeTargetID: String?
+    @State private var isRematching = false
+    @State private var rematchMessage: String?
 
     init(subject: PlanSubject, module: PlanQBankModule, onApply: @escaping (PlanSubject) -> Void) {
         self.subject = subject
@@ -527,6 +571,16 @@ private struct QBankModuleEditSheet: View {
             }
 
             Section {
+                let linkedChapters = linkedChapterIDs.compactMap { cid in
+                    subject.chapters.first { $0.id == cid }
+                }
+                if !linkedChapters.isEmpty {
+                    ForEach(linkedChapters) { ch in
+                        Text(ch.name)
+                            .amgiFont(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                }
                 Button {
                     showLecturePicker = true
                 } label: {
@@ -537,6 +591,48 @@ private struct QBankModuleEditSheet: View {
                         systemImage: "link"
                     )
                 }
+                if !schemaTopics.isEmpty {
+                    Button {
+                        Task {
+                            isRematching = true
+                            defer { isRematching = false }
+                            let matched = await PlanRepository.matchQBankSchemaToChapters(
+                                schemaTopics: schemaTopics,
+                                in: subject,
+                                preferredSystemID: systemID,
+                                moduleTitle: title
+                            )
+                            if !matched.isEmpty {
+                                linkedChapterIDs = matched
+                                if systemID == nil,
+                                   let topID = matched.first,
+                                   let sys = subject.systems.first(where: { $0.chapters.contains { $0.id == topID } }) {
+                                    systemID = sys.id
+                                }
+                                rematchMessage = "Matched \(matched.count) lecture\(matched.count == 1 ? "" : "s") from Schema."
+                            } else {
+                                rematchMessage = "No confident lecture matches found."
+                            }
+                        }
+                    } label: {
+                        if isRematching {
+                            HStack(spacing: AmgiSpacing.sm) {
+                                ProgressView()
+                                Text("Matching from Schema…")
+                            }
+                        } else {
+                            Label("Re-match Lectures from Schema", systemImage: "sparkles")
+                        }
+                    }
+                    .disabled(isRematching)
+                }
+                if let rematchMessage {
+                    Text(rematchMessage)
+                        .amgiFont(.micro)
+                        .foregroundStyle(palette.textSecondary)
+                }
+            } header: {
+                Text("Linked Lectures")
             }
 
             let others = subject.qbankModules.filter { $0.id != module.id }

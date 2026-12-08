@@ -20,17 +20,24 @@ struct StatsHubView: View {
     private enum Section: String, CaseIterable, Identifiable {
         case overview = "Overview", syllabus = "Syllabus", qbank = "QBank", cards = "Cards"
         var id: String { rawValue }
+        var planSection: PlanStatsSection? {
+            switch self {
+            case .overview: .overview
+            case .syllabus: .syllabus
+            case .qbank: .qbank
+            case .cards: nil
+            }
+        }
     }
 
     private var section: Section { Section(rawValue: sectionRaw) ?? .overview }
 
     var body: some View {
         Group {
-            switch section {
-            case .overview: PlanStatsView(section: .overview, refreshID: refreshID, onStudyDeck: onStudyDeck)
-            case .syllabus: PlanStatsView(section: .syllabus, refreshID: refreshID, onStudyDeck: onStudyDeck)
-            case .qbank: PlanStatsView(section: .qbank, refreshID: refreshID, onStudyDeck: onStudyDeck)
-            case .cards: StatsDashboardView(refreshID: refreshID)
+            if let planSection = section.planSection {
+                PlanStatsView(section: planSection, refreshID: refreshID, onStudyDeck: onStudyDeck)
+            } else {
+                StatsDashboardView(refreshID: refreshID)
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {

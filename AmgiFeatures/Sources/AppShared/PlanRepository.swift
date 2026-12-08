@@ -176,94 +176,280 @@ public enum PlanRepository {
         return (try? await client.allTags()) ?? []
     }
 
-    /// Queries the local Anki collection (`noteTags`) for each Schema topic extracted from
-    /// a Marrow QBank module and returns the top 1...3 lecture chapters weighted by specificity
-    /// (IDF) and same-system affinity.
-    public static func matchQBankSchemaToChapters(
-        schemaTopics: [String],
+    /// Matches a batch of QBank modules (using their Schema topics and titles) to the best
+    /// 1...3 lecture chapters in `subject` via a single inverted `NoteID -> [chapterID]` index
+    /// over `searchNoteIDsBatch` (zero `getNote` calls) plus lexical lecture-title scoring.
+    public static func matchQBankSchemasToChapters(
+        modules: [PlanQBankModule],
         in subject: PlanSubject,
-        preferredSystemID: String?
-    ) async -> [String] {
-        guard !schemaTopics.isEmpty, !subject.chapters.isEmpty else { return [] }
+        onProgress: (@MainActor @Sendable (Double) -> Void)? = nil
+    ) async -> [String: [String]] {
+        guard !modules.isEmpty, !subject.chapters.isEmpty else {
+            await onProgress?(1.0)
+            return [:]
+        }
         @Dependency(\.planDataClient) var client
 
-        var chaptersByTag: [String: [String]] = [:]
+        var chaptersWithQuery: [(id: String, systemID: String, query: String, tagsLower: [String])] = []
+        var chaptersByTagExact: [String: [String]] = [:]
         var chapterSystemByID: [String: String] = [:]
+
         for sys in subject.systems {
             for ch in sys.chapters {
                 chapterSystemByID[ch.id] = sys.id
-                for t in ch.allTags {
-                    chaptersByTag[t.lowercased(), default: []].append(ch.id)
+                let lowerTags = ch.allTags.map { $0.lowercased() }
+                for tagLower in lowerTags {
+                    chaptersByTagExact[tagLower, default: []].append(ch.id)
+                }
+                if let query = ch.cardQuery {
+                    chaptersWithQuery.append((ch.id, sys.id, query, lowerTags))
                 }
             }
         }
-        guard !chaptersByTag.isEmpty else { return [] }
 
-        // Scope search to the subject's Anki cards when available.
-        let subjectScope: String = {
-            if let firstTag = chaptersByTag.keys.first {
-                let parts = firstTag.components(separatedBy: "::")
-                if parts.count >= 2 {
-                    return "\"tag:\(parts[0])::\(parts[1])::*\" "
+        let subjectScope = subject.cardQuery.map { "\($0) " } ?? ""
+
+        // Phase 1: Build NoteID -> [chapterID] map once across all chapters with card queries.
+        var noteToChapters: [NoteID: [String]] = [:]
+        var usedBatchIndex = false
+
+        if !chaptersWithQuery.isEmpty {
+            usedBatchIndex = true
+            var offset = 0
+            while offset < chaptersWithQuery.count {
+                let end = min(chaptersWithQuery.count, offset + 60)
+                let slice = Array(chaptersWithQuery[offset..<end])
+                do {
+                    let batchResult = try await client.searchNoteIDsBatch(slice.map(\.query))
+                    guard batchResult.count == slice.count else {
+                        usedBatchIndex = false
+                        break
+                    }
+                    for (localIdx, noteIDs) in batchResult.enumerated() {
+                        let cid = slice[localIdx].id
+                        for nid in noteIDs {
+                            noteToChapters[nid, default: []].append(cid)
+                        }
+                    }
+                } catch {
+                    usedBatchIndex = false
+                    break
                 }
+                offset = end
             }
-            return ""
-        }()
-
-        // Build up to 18 unique specific search terms across the module's Schema list.
-        var searchTerms: [(topicIdx: Int, term: String)] = []
-        var seenTerms = Set<String>()
-        for (idx, topic) in schemaTopics.enumerated() {
-            for term in QBankIndexExtractor.schemaSearchTerms(from: topic) {
-                let lower = term.lowercased()
-                guard seenTerms.insert(lower).inserted else { continue }
-                searchTerms.append((idx, term))
-                if searchTerms.count >= 18 { break }
-            }
-            if searchTerms.count >= 18 { break }
         }
-        guard !searchTerms.isEmpty else { return [] }
+        await onProgress?(0.25)
 
-        var chapterScore: [String: Double] = [:]
-        var chapterMatchedTopics: [String: Set<Int>] = [:]
+        // Phase 2: Collect per-module term groups and deduplicate Anki queries across all modules.
+        struct PreparedTerm {
+            var topicIdx: Int
+            var query: String
+        }
+        var moduleTermsByID: [String: [PreparedTerm]] = [:]
+        var uniqueQueries: [String] = []
+        var seenQueries = Set<String>()
 
-        for item in searchTerms {
-            let escaped = String(item.term.map { "\"*_:\\()".contains($0) ? " " : $0 })
-                .trimmingCharacters(in: .whitespaces)
-            guard !escaped.isEmpty else { continue }
-            let query = "\(subjectScope)\"\(escaped)\""
-            let tagLists = (try? await client.noteTags(query, 80)) ?? []
-            var hitChapters = Set<String>()
-            for tagLine in tagLists {
-                for rawTag in tagLine.split(whereSeparator: \.isWhitespace) {
-                    if let cids = chaptersByTag[String(rawTag).lowercased()] {
-                        hitChapters.formUnion(cids)
+        func sanitizeTerm(_ raw: String) -> String {
+            String(raw.map { "\"*_:\\()".contains($0) ? " " : $0 })
+                .split(whereSeparator: \.isWhitespace)
+                .joined(separator: " ")
+        }
+
+        for mod in modules {
+            var prepared: [PreparedTerm] = []
+            var seenModTerms = Set<String>()
+            let groups = QBankIndexExtractor.schemaTermGroups(from: mod.schemaTopics)
+
+            for group in groups.prefix(16) {
+                for rawTerm in group.terms {
+                    let escaped = sanitizeTerm(rawTerm)
+                    guard escaped.count >= 3 else { continue }
+                    let lower = escaped.lowercased()
+                    guard seenModTerms.insert(lower).inserted else { continue }
+                    let query = "\(subjectScope)\"\(escaped)\""
+                    prepared.append(PreparedTerm(topicIdx: group.topicIndex, query: query))
+                    if seenQueries.insert(query).inserted {
+                        uniqueQueries.append(query)
+                    }
+                    if prepared.count >= 24 { break }
+                }
+                if prepared.count >= 24 { break }
+            }
+
+            if mod.schemaTopics.count < 3 {
+                for rawTerm in QBankIndexExtractor.schemaSearchTerms(from: mod.title) {
+                    let escaped = sanitizeTerm(rawTerm)
+                    guard escaped.count >= 3 else { continue }
+                    let lower = escaped.lowercased()
+                    guard seenModTerms.insert(lower).inserted else { continue }
+                    let query = "\(subjectScope)\"\(escaped)\""
+                    prepared.append(PreparedTerm(topicIdx: -1, query: query))
+                    if seenQueries.insert(query).inserted {
+                        uniqueQueries.append(query)
                     }
                 }
             }
-            guard !hitChapters.isEmpty else { continue }
-            // Inverse-document-frequency weight so common words ("Insulin") don't over-match.
-            let idf = 1.0 / log2(2.0 + Double(hitChapters.count))
-            for cid in hitChapters {
-                let sysBoost = (preferredSystemID != nil && chapterSystemByID[cid] == preferredSystemID) ? 0.18 : 0.0
-                chapterScore[cid, default: 0] += idf + sysBoost
-                chapterMatchedTopics[cid, default: []].insert(item.topicIdx)
+            moduleTermsByID[mod.id] = prepared
+        }
+
+        var termToNoteIDs: [String: [NoteID]] = [:]
+        var termToChapterHits: [String: [String: Int]] = [:]
+
+        if !uniqueQueries.isEmpty && !chaptersWithQuery.isEmpty {
+            if usedBatchIndex {
+                var offset = 0
+                while offset < uniqueQueries.count {
+                    let end = min(uniqueQueries.count, offset + 50)
+                    let slice = Array(uniqueQueries[offset..<end])
+                    if let results = try? await client.searchNoteIDsBatch(slice), results.count == slice.count {
+                        for (i, ids) in results.enumerated() {
+                            termToNoteIDs[slice[i]] = ids
+                        }
+                    } else {
+                        usedBatchIndex = false
+                        break
+                    }
+                    offset = end
+                    let frac = 0.25 + 0.65 * (Double(end) / Double(uniqueQueries.count))
+                    await onProgress?(frac)
+                }
+            }
+
+            if !usedBatchIndex {
+                for (i, query) in uniqueQueries.enumerated() {
+                    let tagLines = (try? await client.noteTags(query, 80)) ?? []
+                    var counts: [String: Int] = [:]
+                    for line in tagLines {
+                        var noteChapters = Set<String>()
+                        for raw in line.split(whereSeparator: \.isWhitespace) {
+                            let tagLower = String(raw).lowercased()
+                            if let exact = chaptersByTagExact[tagLower] {
+                                noteChapters.formUnion(exact)
+                            } else {
+                                for ch in chaptersWithQuery where ch.tagsLower.contains(where: { tagLower.hasPrefix($0 + "::") }) {
+                                    noteChapters.insert(ch.id)
+                                }
+                            }
+                        }
+                        for cid in noteChapters {
+                            counts[cid, default: 0] += 1
+                        }
+                    }
+                    termToChapterHits[query] = counts
+                    if i % 8 == 0 || i + 1 == uniqueQueries.count {
+                        let frac = 0.25 + 0.65 * (Double(i + 1) / Double(uniqueQueries.count))
+                        await onProgress?(frac)
+                    }
+                }
             }
         }
 
-        let ranked = chapterScore
-            .filter { cid, score in
-                let topicsHit = chapterMatchedTopics[cid]?.count ?? 0
-                return score >= 0.72 || topicsHit >= 2
+        // Phase 3: Score each module via TF-IDF topic voting + lexical lecture-title fallback.
+        let totalChapters = max(1, subject.chapters.count)
+        var results: [String: [String]] = [:]
+
+        for mod in modules {
+            let preferredSystemID = subject.resolvedSystemID(for: mod)
+            let prepared = moduleTermsByID[mod.id] ?? []
+
+            var topicBestScores: [Int: [String: Double]] = [:]
+            for item in prepared {
+                let hitsByChapter: [String: Int]
+                if let directHits = termToChapterHits[item.query] {
+                    hitsByChapter = directHits
+                } else if let noteIDs = termToNoteIDs[item.query], !noteIDs.isEmpty {
+                    var counts: [String: Int] = [:]
+                    for nid in noteIDs {
+                        if let cids = noteToChapters[nid] {
+                            for cid in cids { counts[cid, default: 0] += 1 }
+                        }
+                    }
+                    hitsByChapter = counts
+                } else {
+                    continue
+                }
+
+                let df = hitsByChapter.count
+                guard df > 0 else { continue }
+                if totalChapters >= 12 && df > (totalChapters * 45) / 100 {
+                    continue
+                }
+
+                let idf = log2(1.0 + Double(totalChapters) / Double(1 + df))
+                var topicScores = topicBestScores[item.topicIdx] ?? [:]
+                for (cid, count) in hitsByChapter {
+                    let score = log2(1.0 + Double(count)) * idf
+                    if score > (topicScores[cid] ?? 0) {
+                        topicScores[cid] = score
+                    }
+                }
+                topicBestScores[item.topicIdx] = topicScores
+            }
+
+            var ankiScores: [String: Double] = [:]
+            for (_, perChapter) in topicBestScores {
+                for (cid, score) in perChapter {
+                    ankiScores[cid, default: 0] += score
+                }
+            }
+
+            let titleScores = QBankIndexExtractor.scoreSchemaAgainstChapterTitles(
+                moduleTitle: mod.title,
+                schemaTopics: mod.schemaTopics,
+                in: subject,
+                preferredSystemID: preferredSystemID
+            )
+
+            let allCandidateIDs = Set(ankiScores.keys).union(titleScores.keys)
+            guard !allCandidateIDs.isEmpty else {
+                results[mod.id] = []
+                continue
+            }
+
+            let ranked: [(id: String, score: Double, hasAnki: Bool)] = allCandidateIDs.map { cid in
+                let a = ankiScores[cid] ?? 0
+                let t = titleScores[cid] ?? 0
+                var combined = a + t * 1.2
+                if let preferredSystemID, chapterSystemByID[cid] == preferredSystemID {
+                    combined *= 1.15
+                }
+                return (cid, combined, a > 0)
             }
             .sorted { a, b in
-                if a.value != b.value { return a.value > b.value }
-                return (chapterMatchedTopics[a.key]?.count ?? 0) > (chapterMatchedTopics[b.key]?.count ?? 0)
+                if a.score != b.score { return a.score > b.score }
+                return a.id < b.id
             }
-            .prefix(3)
-            .map(\.key)
 
-        return ranked
+            let topScore = ranked.first?.score ?? 0
+            let anyAnki = ranked.contains(where: \.hasAnki)
+            let floor = anyAnki ? max(1.2, topScore * 0.45) : max(0.65, topScore * 0.60)
+            results[mod.id] = ranked
+                .filter { $0.score >= floor }
+                .prefix(3)
+                .map(\.id)
+        }
+
+        await onProgress?(1.0)
+        return results
+    }
+
+    /// Queries the local Anki collection (`searchNoteIDsBatch` / `noteTags`) for each Schema topic
+    /// extracted from a single Marrow QBank module and returns the top 1...3 lecture chapters.
+    public static func matchQBankSchemaToChapters(
+        schemaTopics: [String],
+        in subject: PlanSubject,
+        preferredSystemID: String?,
+        moduleTitle: String = ""
+    ) async -> [String] {
+        guard !schemaTopics.isEmpty || !moduleTitle.isEmpty else { return [] }
+        let synthetic = PlanQBankModule(
+            id: "schema-probe",
+            title: moduleTitle,
+            systemID: preferredSystemID,
+            schemaTopics: schemaTopics
+        )
+        let matched = await matchQBankSchemasToChapters(modules: [synthetic], in: subject)
+        return matched[synthetic.id] ?? []
     }
 
     public static func saveSyllabusAndProgress(

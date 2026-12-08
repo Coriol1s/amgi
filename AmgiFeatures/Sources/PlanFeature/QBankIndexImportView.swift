@@ -42,6 +42,18 @@ private struct ImportedQBankRecording: Transferable, Sendable {
 }
 
 private enum QBankIndexScanner {
+    enum ScanMode: Sendable {
+        case unified
+        case listOnly
+        case schemaOnly
+    }
+
+    struct VideoScanResult: Sendable {
+        var entries: [ExtractedQBankEntry]
+        var schemas: [ExtractedQBankSchema]
+    }
+
+    @concurrent
     static func scanImage(_ data: Data) async throws -> [ExtractedQBankEntry] {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let cg = CGImageSourceCreateImageAtIndex(source, 0, nil)
@@ -50,96 +62,232 @@ private enum QBankIndexScanner {
         return QBankIndexExtractor.extractEntries(from: lines, cropScrollingEdges: false)
     }
 
-    static func scanSchemaImage(_ data: Data) async throws -> [ExtractedQBankSchema] {
+    @concurrent
+    static func scanSchemaImage(
+        _ data: Data,
+        knownSubjectName: String? = nil
+    ) async throws -> [ExtractedQBankSchema] {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let cg = CGImageSourceCreateImageAtIndex(source, 0, nil)
         else { return [] }
         let lines = try await recognizeLines(in: cg)
-        return QBankIndexExtractor.extractSchema(from: lines).map { [$0] } ?? []
+        return QBankIndexExtractor.extractSchema(from: lines, knownSubjectName: knownSubjectName).map { [$0] } ?? []
     }
 
+    @concurrent
+    static func scanImageUnified(
+        _ data: Data,
+        knownSubjectName: String?
+    ) async throws -> (entries: [ExtractedQBankEntry], schema: ExtractedQBankSchema?) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let cg = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        else { return ([], nil) }
+        let lines = try await recognizeLines(in: cg)
+        switch QBankIndexExtractor.classifyScreen(from: lines) {
+        case .schemaDetail:
+            return ([], QBankIndexExtractor.extractSchema(from: lines, knownSubjectName: knownSubjectName))
+        case .moduleList:
+            return (QBankIndexExtractor.extractEntries(from: lines, cropScrollingEdges: false), nil)
+        case .transitionOrIgnored:
+            let entries = QBankIndexExtractor.extractEntries(from: lines, cropScrollingEdges: false)
+            if !entries.isEmpty { return (entries, nil) }
+            return ([], QBankIndexExtractor.extractSchema(from: lines, knownSubjectName: knownSubjectName))
+        }
+    }
+
+    @concurrent
     static func scanVideo(
         at url: URL,
+        knownSubjectName: String?,
+        mode: ScanMode,
         onProgress: @MainActor @Sendable (Double) -> Void
-    ) async throws -> [ExtractedQBankEntry] {
+    ) async throws -> VideoScanResult {
         let asset = AVURLAsset(url: url)
         let durationTime = try await asset.load(.duration)
         let totalSeconds = CMTimeGetSeconds(durationTime)
-        guard totalSeconds.isFinite, totalSeconds > 0 else { return [] }
+        guard totalSeconds.isFinite, totalSeconds > 0 else {
+            return VideoScanResult(entries: [], schemas: [])
+        }
 
-        // Dense adaptive sampling up to 180 frames so long scrolling recordings
-        // capture every module cleanly while cropping partially scrolled edges.
-        let maxFrames = 180
-        let stepSeconds = max(0.45, totalSeconds / Double(maxFrames))
-        var times: [CMTime] = []
-        var t = 0.2
+        // Stage 1: Fast 240x240 scout pass to reject stationary pauses, blank frames, and fast-scroll blur.
+        let stepSeconds = max(0.35, totalSeconds / 900.0)
+        var probeTimes: [CMTime] = []
+        var t = 0.15
         while t <= totalSeconds {
-            times.append(CMTime(seconds: t, preferredTimescale: 600))
+            probeTimes.append(CMTime(seconds: t, preferredTimescale: 600))
             t += stepSeconds
         }
-        if times.isEmpty {
-            times = [CMTime(seconds: 0.1, preferredTimescale: 600)]
+        if probeTimes.isEmpty {
+            probeTimes = [CMTime(seconds: 0.1, preferredTimescale: 600)]
         }
 
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 1600, height: 1600)
-        generator.requestedTimeToleranceBefore = CMTime(seconds: 0.2, preferredTimescale: 600)
-        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.2, preferredTimescale: 600)
+        let scoutGen = AVAssetImageGenerator(asset: asset)
+        scoutGen.appliesPreferredTrackTransform = true
+        scoutGen.maximumSize = CGSize(width: 240, height: 240)
+        scoutGen.requestedTimeToleranceBefore = CMTime(seconds: 0.08, preferredTimescale: 600)
+        scoutGen.requestedTimeToleranceAfter = CMTime(seconds: 0.08, preferredTimescale: 600)
 
-        var frames: [[ExtractedQBankEntry]] = []
-        for (idx, time) in times.enumerated() {
-            if let result = try? await generator.image(at: time),
+        struct ScoutSample {
+            var time: CMTime
+            var sig: [UInt8]
+            var contrast: UInt8
+        }
+        var samples: [ScoutSample] = []
+        samples.reserveCapacity(probeTimes.count)
+        for (idx, time) in probeTimes.enumerated() {
+            if let res = try? await scoutGen.image(at: time),
+               let parsed = thumbnailSignature(from: res.image) {
+                samples.append(ScoutSample(time: time, sig: parsed.bytes, contrast: parsed.range))
+            }
+            if idx % 6 == 0 || idx + 1 == probeTimes.count {
+                await onProgress(0.22 * Double(idx + 1) / Double(probeTimes.count))
+            }
+        }
+
+        var candidateTimes: [CMTime] = []
+        var lastAcceptedSig: [UInt8]?
+        for i in samples.indices {
+            let cur = samples[i]
+            guard cur.contrast >= 18 else { continue }
+            let madPrev = i > 0 ? meanAbsDiff(cur.sig, samples[i - 1].sig) : nil
+            let madNext = i + 1 < samples.count ? meanAbsDiff(cur.sig, samples[i + 1].sig) : nil
+            let isSteady: Bool = if i == 0 || i + 1 == samples.count {
+                (madPrev ?? 0) < 15.0 || (madNext ?? 0) < 15.0
+            } else {
+                min(madPrev ?? 99, madNext ?? 99) < 14.0
+            }
+            guard isSteady else { continue }
+            if let prevAcc = lastAcceptedSig, meanAbsDiff(cur.sig, prevAcc) < 3.0 {
+                continue
+            }
+            candidateTimes.append(cur.time)
+            lastAcceptedSig = cur.sig
+        }
+
+        if candidateTimes.count < 8 {
+            candidateTimes = probeTimes
+        }
+        let maxOCRFrames = 280
+        if candidateTimes.count > maxOCRFrames {
+            let strideStep = Double(candidateTimes.count) / Double(maxOCRFrames)
+            candidateTimes = (0..<maxOCRFrames).map { i in
+                candidateTimes[min(candidateTimes.count - 1, Int(Double(i) * strideStep))]
+            }
+        }
+
+        // Stage 2: High-res (1800px) OCR only on distinct, steady frames, classified per frame.
+        let ocrGen = AVAssetImageGenerator(asset: asset)
+        ocrGen.appliesPreferredTrackTransform = true
+        ocrGen.maximumSize = CGSize(width: 1800, height: 1800)
+        ocrGen.requestedTimeToleranceBefore = CMTime(seconds: 0.08, preferredTimescale: 600)
+        ocrGen.requestedTimeToleranceAfter = CMTime(seconds: 0.08, preferredTimescale: 600)
+
+        var listFrames: [[ExtractedQBankEntry]] = []
+        var rawSchemas: [ExtractedQBankSchema] = []
+        var activeTitle: String?
+
+        for (idx, time) in candidateTimes.enumerated() {
+            if let result = try? await ocrGen.image(at: time),
                let lines = try? await recognizeLines(in: result.image) {
-                let frameEntries = QBankIndexExtractor.extractEntries(from: lines, cropScrollingEdges: true)
-                if !frameEntries.isEmpty {
-                    frames.append(frameEntries)
+                switch QBankIndexExtractor.classifyScreen(from: lines) {
+                case .transitionOrIgnored:
+                    break
+                case .moduleList:
+                    activeTitle = nil
+                    if mode != .schemaOnly {
+                        let entries = QBankIndexExtractor.extractEntries(from: lines, cropScrollingEdges: true)
+                        if !entries.isEmpty {
+                            listFrames.append(entries)
+                        }
+                    }
+                case .schemaDetail:
+                    if mode != .listOnly {
+                        if let extracted = QBankIndexExtractor.extractSchema(
+                            from: lines,
+                            activeModuleTitle: activeTitle,
+                            knownSubjectName: knownSubjectName
+                        ) {
+                            activeTitle = extracted.moduleTitle
+                            rawSchemas.append(extracted)
+                        }
+                    }
                 }
             }
-            await onProgress(Double(idx + 1) / Double(times.count))
+            if idx % 2 == 0 || idx + 1 == candidateTimes.count {
+                await onProgress(0.22 + 0.78 * Double(idx + 1) / Double(candidateTimes.count))
+            }
         }
-        return QBankIndexExtractor.mergeFrames(frames)
+
+        return VideoScanResult(
+            entries: QBankIndexExtractor.mergeFrames(listFrames),
+            schemas: QBankIndexExtractor.mergeSchemas(rawSchemas)
+        )
     }
 
-    static func scanSchemaVideo(
-        at url: URL,
-        onProgress: @MainActor @Sendable (Double) -> Void
-    ) async throws -> [ExtractedQBankSchema] {
-        let asset = AVURLAsset(url: url)
-        let durationTime = try await asset.load(.duration)
-        let totalSeconds = CMTimeGetSeconds(durationTime)
-        guard totalSeconds.isFinite, totalSeconds > 0 else { return [] }
-
-        let maxFrames = 180
-        let stepSeconds = max(0.45, totalSeconds / Double(maxFrames))
-        var times: [CMTime] = []
-        var t = 0.2
-        while t <= totalSeconds {
-            times.append(CMTime(seconds: t, preferredTimescale: 600))
-            t += stepSeconds
-        }
-        if times.isEmpty {
-            times = [CMTime(seconds: 0.1, preferredTimescale: 600)]
+    private static func thumbnailSignature(from cgImage: CGImage) -> (bytes: [UInt8], range: UInt8)? {
+        let width = cgImage.width
+        let height = cgImage.height
+        let bytesPerRow = cgImage.bytesPerRow
+        let bytesPerPixel = max(1, cgImage.bitsPerPixel / 8)
+        guard width >= 32, height >= 32,
+              bytesPerRow >= width * bytesPerPixel,
+              let data = cgImage.dataProvider?.data as Data?,
+              data.count >= bytesPerRow * height
+        else {
+            return nil
         }
 
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 1600, height: 1600)
-        generator.requestedTimeToleranceBefore = CMTime(seconds: 0.2, preferredTimescale: 600)
-        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.2, preferredTimescale: 600)
+        let isAlphaFirst = cgImage.alphaInfo == .first
+            || cgImage.alphaInfo == .premultipliedFirst
+            || cgImage.alphaInfo == .noneSkipFirst
+        let isLittleEndian = cgImage.bitmapInfo.contains(.byteOrder32Little)
+        let skipFirstByte = bytesPerPixel == 4
+            && ((isAlphaFirst && !isLittleEndian) || (!isAlphaFirst && isLittleEndian && cgImage.alphaInfo != .none))
+        let channelOffset = skipFirstByte ? 1 : 0
 
-        var schemas: [ExtractedQBankSchema] = []
-        var activeTitle: String?
-        for (idx, time) in times.enumerated() {
-            if let result = try? await generator.image(at: time),
-               let lines = try? await recognizeLines(in: result.image),
-               let extracted = QBankIndexExtractor.extractSchema(from: lines, activeModuleTitle: activeTitle) {
-                activeTitle = extracted.moduleTitle
-                schemas.append(extracted)
+        let grid = 32
+        var signature = [UInt8]()
+        signature.reserveCapacity(grid * grid)
+        var minVal: UInt8 = 255
+        var maxVal: UInt8 = 0
+
+        for gy in 0..<grid {
+            let yNorm = 0.10 + 0.82 * (Double(gy) / Double(grid - 1))
+            let py = min(height - 1, max(0, Int(yNorm * Double(height))))
+            let rowBase = py * bytesPerRow
+            for gx in 0..<grid {
+                let xNorm = 0.08 + 0.84 * (Double(gx) / Double(grid - 1))
+                let px = min(width - 1, max(0, Int(xNorm * Double(width))))
+                let offset = rowBase + px * bytesPerPixel
+                let luma: UInt8
+                if bytesPerPixel >= 3, offset + channelOffset + 2 < data.count {
+                    let c0 = Int(data[offset + channelOffset])
+                    let c1 = Int(data[offset + channelOffset + 1])
+                    let c2 = Int(data[offset + channelOffset + 2])
+                    luma = UInt8((c0 + c1 + c2) / 3)
+                } else if offset < data.count {
+                    luma = data[offset]
+                } else {
+                    luma = 0
+                }
+                if luma < minVal { minVal = luma }
+                if luma > maxVal { maxVal = luma }
+                signature.append(luma)
             }
-            await onProgress(Double(idx + 1) / Double(times.count))
         }
-        return QBankIndexExtractor.mergeSchemas(schemas)
+        return (signature, maxVal &- minVal)
+    }
+
+    private static func meanAbsDiff(_ a: [UInt8], _ b: [UInt8]) -> Double {
+        let count = min(a.count, b.count)
+        guard count > 0 else { return 0 }
+        var sum = 0
+        for i in 0..<count {
+            let va = Int(a[i])
+            let vb = Int(b[i])
+            sum += va >= vb ? (va - vb) : (vb - va)
+        }
+        return Double(sum) / Double(count)
     }
 
     @concurrent
@@ -166,6 +314,7 @@ private enum QBankIndexScanner {
 
 struct QBankIndexImportView: View {
     enum ImportKind: String, CaseIterable, Identifiable {
+        case unified = "Auto (List + Schema)"
         case moduleList = "QBank List"
         case schemaTopics = "Schema Topics"
 
@@ -203,7 +352,7 @@ struct QBankIndexImportView: View {
 
     let model: PlanModel
     var initialSubjectID: String
-    var initialKind: ImportKind = .moduleList
+    var initialKind: ImportKind = .unified
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.palette) private var palette
@@ -220,6 +369,7 @@ struct QBankIndexImportView: View {
     @State private var showSystemMapSheet = false
 
     @State private var scanning = false
+    @State private var saving = false
     @State private var scanProgress: Double = 0
     @State private var scanStatus = ""
     @State private var hasScanned = false
@@ -227,7 +377,7 @@ struct QBankIndexImportView: View {
     @State private var schemaDrafts: [DraftSchema] = []
     @State private var errorMessage: String?
 
-    init(model: PlanModel, initialSubjectID: String, initialKind: ImportKind = .moduleList) {
+    init(model: PlanModel, initialSubjectID: String, initialKind: ImportKind = .unified) {
         self.model = model
         self.initialSubjectID = initialSubjectID
         self.initialKind = initialKind
@@ -239,21 +389,58 @@ struct QBankIndexImportView: View {
     private var subjects: [PlanSubject] { model.state.syllabus.subjects }
     private var selectedSubject: PlanSubject? { subjects.first { $0.id == selectedSubjectID } }
     private var selectedCount: Int {
-        if importKind == .schemaTopics {
+        switch importKind {
+        case .schemaTopics:
             return schemaDrafts.filter { $0.include && !$0.schemaTopics.isEmpty }.count
+        case .moduleList:
+            return drafts.filter { $0.include && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
+        case .unified:
+            let listCount = drafts.filter { $0.include && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
+            let schemaCount = schemaDrafts.filter { $0.include && !$0.schemaTopics.isEmpty }.count
+            return listCount + schemaCount
         }
-        return drafts.filter { $0.include && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
     }
 
     var body: some View {
         List {
+            if saving {
+                Section {
+                    VStack(alignment: .leading, spacing: AmgiSpacing.xs) {
+                        if model.isMatchingSchemas {
+                            ProgressView(value: model.schemaMatchProgress)
+                            Text("Matching Schema topics with Anki flashcards…")
+                                .amgiFont(.caption)
+                                .foregroundStyle(palette.textSecondary)
+                        } else {
+                            HStack(spacing: AmgiSpacing.sm) {
+                                ProgressView()
+                                Text("Saving QBank import…")
+                                    .amgiFont(.caption)
+                                    .foregroundStyle(palette.textSecondary)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
             scopeSection
             inputSection
             if hasScanned {
-                if importKind == .schemaTopics {
+                switch importKind {
+                case .schemaTopics:
                     schemaReviewSection
-                } else {
+                case .moduleList:
                     reviewSection
+                case .unified:
+                    if !drafts.isEmpty {
+                        reviewSection
+                    }
+                    if !schemaDrafts.isEmpty {
+                        schemaReviewSection
+                    }
+                    if drafts.isEmpty && schemaDrafts.isEmpty {
+                        reviewSection
+                    }
                 }
             }
         }
@@ -262,10 +449,11 @@ struct QBankIndexImportView: View {
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { dismiss() }
+                    .disabled(saving)
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save \(selectedCount)") { saveAndClose() }
-                    .disabled(selectedCount == 0 || scanning || selectedSubject == nil)
+                    .disabled(selectedCount == 0 || scanning || saving || selectedSubject == nil)
             }
         }
         .onChange(of: pickedVideo) { _, item in
@@ -281,6 +469,8 @@ struct QBankIndexImportView: View {
         }
         .onChange(of: importKind) { _, newKind in
             hasScanned = false
+            drafts = []
+            schemaDrafts = []
             if newKind == .schemaTopics && mode == .textList {
                 mode = .screenshots
             }
@@ -313,21 +503,32 @@ struct QBankIndexImportView: View {
                 }
             }
             .pickerStyle(.segmented)
+            .disabled(scanning || saving)
 
             Picker("Subject", selection: $selectedSubjectID) {
                 ForEach(subjects) { subject in
                     Text(subject.name).tag(subject.id)
                 }
             }
-            if importKind == .moduleList {
+            .disabled(scanning || saving)
+
+            if importKind != .schemaTopics {
                 Toggle("Replace existing QBank list", isOn: $replaceExisting)
+                    .disabled(scanning || saving)
             }
         } header: {
             Text("Destination")
         } footer: {
-            Text(importKind == .schemaTopics
-                ? "Reads Marrow Schema topics from module screens and auto-links lectures via your Anki flashcards."
-                : "Extracts Marrow QBank modules & MCQ counts and maps each QBank section cleanly to your Lecture systems.")
+            Text(
+                switch importKind {
+                case .unified:
+                    "Automatically separates QBank module lists from opened Schema topic pages in one screen recording and matches lectures via Anki flashcards."
+                case .moduleList:
+                    "Extracts Marrow QBank modules & MCQ counts and maps each QBank section cleanly to your Lecture systems."
+                case .schemaTopics:
+                    "Reads Marrow Schema topics from module screens and auto-links lectures via your Anki flashcards."
+                }
+            )
         }
     }
 
@@ -346,29 +547,38 @@ struct QBankIndexImportView: View {
             switch mode {
             case .recording:
                 let buttonLabel = hasScanned ? "Scan Another Screen Recording…" : "Choose Screen Recording…"
-                Text(importKind == .schemaTopics
-                    ? "Record yourself tapping into Marrow QBank modules so the Schema list appears on screen."
-                    : "Record yourself scrolling slowly through Marrow's QBank list for this subject. Thumbnail text is filtered automatically.")
+                Text(
+                    switch importKind {
+                    case .unified:
+                        "Record scrolling through the QBank list and opening module Schema pages in a single recording."
+                    case .moduleList:
+                        "Record yourself scrolling slowly through Marrow's QBank list for this subject. Thumbnail text is filtered automatically."
+                    case .schemaTopics:
+                        "Record yourself tapping into Marrow QBank modules so the Schema list appears on screen."
+                    }
+                )
                     .amgiFont(.caption)
                     .foregroundStyle(palette.textSecondary)
                 PhotosPicker(selection: $pickedVideo, matching: .videos) {
                     Label(buttonLabel, systemImage: "record.circle")
                         .frame(minHeight: 44)
                 }
-                .disabled(scanning)
+                .disabled(scanning || saving)
 
             case .screenshots:
                 let photoLabel = hasScanned ? "Choose More Screenshots…" : "Choose Screenshots…"
-                Text(importKind == .schemaTopics
-                    ? "Select screenshots of Marrow's QBank Schema screen (shows module name + Schema topic rows)."
-                    : "Select screenshots of Marrow's QBank topic list.")
+                Text(
+                    importKind == .schemaTopics
+                        ? "Select screenshots of Marrow's QBank Schema screen (shows module name + Schema topic rows)."
+                        : "Select screenshots of Marrow's QBank list or opened Schema screens."
+                )
                     .amgiFont(.caption)
                     .foregroundStyle(palette.textSecondary)
                 PhotosPicker(selection: $pickedPhotos, maxSelectionCount: 35, matching: .images) {
                     Label(photoLabel, systemImage: "photo.on.rectangle")
                         .frame(minHeight: 44)
                 }
-                .disabled(scanning)
+                .disabled(scanning || saving)
 
             case .textList:
                 Text("Paste lines like \"General Principles of Endocrinology - 13 MCQs\" or \"# Endocrine System\".")
@@ -386,7 +596,7 @@ struct QBankIndexImportView: View {
                             .frame(maxWidth: .infinity, minHeight: 40)
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(listText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || scanning)
+                    .disabled(listText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || scanning || saving)
 
                     Button {
                         showFileImporter = true
@@ -395,7 +605,7 @@ struct QBankIndexImportView: View {
                             .frame(minHeight: 40)
                     }
                     .buttonStyle(.bordered)
-                    .disabled(scanning)
+                    .disabled(scanning || saving)
                 }
             }
 
@@ -519,7 +729,11 @@ struct QBankIndexImportView: View {
     private func importVideo(_ item: PhotosPickerItem) async {
         scanning = true
         scanProgress = 0
-        scanStatus = importKind == .schemaTopics ? "Scanning Schema frames…" : "Scanning QBank recording frames…"
+        scanStatus = switch importKind {
+        case .unified: "Scanning QBank list & Schema frames…"
+        case .moduleList: "Scanning QBank recording frames…"
+        case .schemaTopics: "Scanning Schema frames…"
+        }
         defer {
             scanning = false
             pickedVideo = nil
@@ -531,16 +745,33 @@ struct QBankIndexImportView: View {
             }
             defer { try? FileManager.default.removeItem(at: movie.url) }
 
-            if importKind == .schemaTopics {
-                let schemas = try await QBankIndexScanner.scanSchemaVideo(at: movie.url) { progress in
-                    scanProgress = progress
+            let scanMode: QBankIndexScanner.ScanMode = switch importKind {
+            case .unified: .unified
+            case .moduleList: .listOnly
+            case .schemaTopics: .schemaOnly
+            }
+            let knownSubject = selectedSubject?.name
+            let result = try await QBankIndexScanner.scanVideo(
+                at: movie.url,
+                knownSubjectName: knownSubject,
+                mode: scanMode
+            ) { progress in
+                scanProgress = progress
+                if progress < 0.22 {
+                    let pct = Int((progress / 0.22) * 100)
+                    scanStatus = "Filtering steady frames (\(pct)%)…"
+                } else {
+                    scanStatus = "Reading OCR text (\(Int(progress * 100))%)…"
                 }
-                applySchemas(schemas)
-            } else {
-                let entries = try await QBankIndexScanner.scanVideo(at: movie.url) { progress in
-                    scanProgress = progress
-                }
-                applyExtracted(entries)
+            }
+
+            switch importKind {
+            case .unified:
+                applyUnified(entries: result.entries, schemas: result.schemas)
+            case .moduleList:
+                applyExtracted(result.entries)
+            case .schemaTopics:
+                applySchemas(result.schemas)
             }
         } catch {
             errorMessage = error.localizedDescription
@@ -551,17 +782,21 @@ struct QBankIndexImportView: View {
         scanning = true
         scanProgress = 0
         scanStatus = "Reading screenshots…"
-        if importKind == .schemaTopics {
+        let knownSubject = selectedSubject?.name
+
+        switch importKind {
+        case .schemaTopics:
             var schemas: [ExtractedQBankSchema] = []
             for (idx, item) in items.enumerated() {
                 if let data = try? await item.loadTransferable(type: Data.self),
-                   let found = try? await QBankIndexScanner.scanSchemaImage(data) {
+                   let found = try? await QBankIndexScanner.scanSchemaImage(data, knownSubjectName: knownSubject) {
                     schemas.append(contentsOf: found)
                 }
                 scanProgress = Double(idx + 1) / Double(items.count)
             }
             applySchemas(QBankIndexExtractor.mergeSchemas(schemas))
-        } else {
+
+        case .moduleList:
             var frames: [[ExtractedQBankEntry]] = []
             for (idx, item) in items.enumerated() {
                 if let data = try? await item.loadTransferable(type: Data.self),
@@ -572,7 +807,28 @@ struct QBankIndexImportView: View {
                 scanProgress = Double(idx + 1) / Double(items.count)
             }
             applyExtracted(QBankIndexExtractor.mergeFrames(frames))
+
+        case .unified:
+            var frames: [[ExtractedQBankEntry]] = []
+            var schemas: [ExtractedQBankSchema] = []
+            for (idx, item) in items.enumerated() {
+                if let data = try? await item.loadTransferable(type: Data.self),
+                   let result = try? await QBankIndexScanner.scanImageUnified(data, knownSubjectName: knownSubject) {
+                    if !result.entries.isEmpty {
+                        frames.append(result.entries)
+                    }
+                    if let schema = result.schema {
+                        schemas.append(schema)
+                    }
+                }
+                scanProgress = Double(idx + 1) / Double(items.count)
+            }
+            applyUnified(
+                entries: QBankIndexExtractor.mergeFrames(frames),
+                schemas: QBankIndexExtractor.mergeSchemas(schemas)
+            )
         }
+
         scanning = false
         pickedPhotos = []
     }
@@ -599,10 +855,18 @@ struct QBankIndexImportView: View {
         }
     }
 
-    private func applyExtracted(_ entries: [ExtractedQBankEntry]) {
+    private func applyUnified(entries: [ExtractedQBankEntry], schemas: [ExtractedQBankSchema]) {
+        applyExtracted(entries, skipWeakTitleLinks: !schemas.isEmpty)
+        applySchemas(schemas)
+        hasScanned = true
+    }
+
+    private func applyExtracted(_ entries: [ExtractedQBankEntry], skipWeakTitleLinks: Bool = false) {
         drafts = entries.map { entry in
             let sysID = selectedSubject.flatMap { SyllabusBuilder.matchSystemID(forQBankSystemName: entry.systemName, in: $0) }
-            let links = selectedSubject.map { QBankIndexExtractor.suggestLectureLinks(for: entry, in: $0) } ?? []
+            let links = skipWeakTitleLinks
+                ? []
+                : (selectedSubject.map { QBankIndexExtractor.suggestLectureLinks(for: entry, in: $0) } ?? [])
             return DraftModule(
                 id: "qbank::\(UUID().uuidString)",
                 number: entry.number,
@@ -634,37 +898,35 @@ struct QBankIndexImportView: View {
 
     private func recomputeMappings() {
         guard let subject = selectedSubject else { return }
+        let skipWeakTitleLinks = importKind == .unified && !schemaDrafts.isEmpty
         for i in drafts.indices {
             drafts[i].systemID = SyllabusBuilder.matchSystemID(forQBankSystemName: drafts[i].systemName, in: subject)
-            let entry = ExtractedQBankEntry(
-                number: drafts[i].number,
-                title: drafts[i].title,
-                questionCount: drafts[i].questionCount,
-                systemName: drafts[i].systemName
-            )
-            drafts[i].linkedChapterIDs = QBankIndexExtractor.suggestLectureLinks(for: entry, in: subject)
+            if skipWeakTitleLinks {
+                drafts[i].linkedChapterIDs = []
+            } else {
+                let entry = ExtractedQBankEntry(
+                    number: drafts[i].number,
+                    title: drafts[i].title,
+                    questionCount: drafts[i].questionCount,
+                    systemName: drafts[i].systemName
+                )
+                drafts[i].linkedChapterIDs = QBankIndexExtractor.suggestLectureLinks(for: entry, in: subject)
+            }
         }
     }
 
     private func saveAndClose() {
         guard let subject = selectedSubject else { return }
-        if importKind == .schemaTopics {
-            let chosen = schemaDrafts.compactMap { d -> ExtractedQBankSchema? in
-                let t = d.moduleTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard d.include, !t.isEmpty, !d.schemaTopics.isEmpty else { return nil }
-                return ExtractedQBankSchema(
-                    moduleTitle: SyllabusBuilder.medicalTitleCase(t),
-                    subjectName: subject.name,
-                    questionCount: d.questionCount,
-                    isCompleted: d.isCompleted,
-                    schemaTopics: d.schemaTopics.map(SyllabusBuilder.medicalTitleCase)
-                )
-            }
-            Task {
-                _ = await model.applyQBankSchemas(subjectID: subject.id, schemas: chosen)
-            }
-            dismiss()
-            return
+        let chosenSchemas = schemaDrafts.compactMap { d -> ExtractedQBankSchema? in
+            let t = d.moduleTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard d.include, !t.isEmpty, !d.schemaTopics.isEmpty else { return nil }
+            return ExtractedQBankSchema(
+                moduleTitle: SyllabusBuilder.medicalTitleCase(t),
+                subjectName: subject.name,
+                questionCount: d.questionCount,
+                isCompleted: d.isCompleted,
+                schemaTopics: d.schemaTopics.map(SyllabusBuilder.medicalTitleCase)
+            )
         }
 
         let modules: [PlanQBankModule] = drafts.compactMap { d in
@@ -682,10 +944,25 @@ struct QBankIndexImportView: View {
                 linkedChapterIDs: d.linkedChapterIDs
             )
         }
+
+        saving = true
         Task {
-            await model.saveQBankModules(subjectID: subject.id, modules: modules, replace: replaceExisting)
+            defer { saving = false }
+            switch importKind {
+            case .schemaTopics:
+                _ = await model.applyQBankSchemas(subjectID: subject.id, schemas: chosenSchemas)
+            case .moduleList:
+                await model.saveQBankModules(subjectID: subject.id, modules: modules, replace: replaceExisting)
+            case .unified:
+                await model.saveUnifiedQBankImport(
+                    subjectID: subject.id,
+                    modules: modules,
+                    schemas: chosenSchemas,
+                    replace: replaceExisting
+                )
+            }
+            dismiss()
         }
-        dismiss()
     }
 
     private struct DraftSystemMapSheet: View {

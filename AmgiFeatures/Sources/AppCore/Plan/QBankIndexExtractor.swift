@@ -70,6 +70,12 @@ public struct ExtractedQBankSchema: Sendable, Equatable, Identifiable {
 }
 
 public enum QBankIndexExtractor {
+    public enum DetectedScreenKind: Sendable, Equatable {
+        case moduleList
+        case schemaDetail
+        case transitionOrIgnored
+    }
+
     private struct Row {
         var text: String
         var minX: Double
@@ -85,31 +91,152 @@ public enum QBankIndexExtractor {
         var midY: Double
     }
 
-    // MARK: - Question count parsing
+    private struct ModuleKey {
+        let number: Int?
+        let title: String
+        let normKey: String
+        let bigrams: [String: Int]
+        let bigramCount: Int
+        let questionCount: Int
+        let systemName: String?
+
+        init(number: Int?, title: String, questionCount: Int, systemName: String?) {
+            self.number = number
+            self.title = title
+            let key = SyllabusBuilder.normalizedTitleKey(title)
+            self.normKey = key
+            let (bg, total) = QBankIndexExtractor.makeBigrams(key)
+            self.bigrams = bg
+            self.bigramCount = total
+            self.questionCount = questionCount
+            self.systemName = systemName
+        }
+    }
+
+    private enum Regex {
+        static let mcqRatio = try? NSRegularExpression(pattern: #"(?i)\b(\d{1,3})\s*/\s*(\d{1,3})\s*(?:mcqs?|questions?|qs?)\b"#)
+        static let mcqSingle = try? NSRegularExpression(pattern: #"(?i)(?<![\d.])(\d{1,3})\s*(?:mcqs?|questions?|qs?)\b"#)
+        static let percentScore = try? NSRegularExpression(pattern: #"(?i)\b(\d{1,3})\s*%"#)
+        static let schemaFractionSuffix = try? NSRegularExpression(pattern: #"\s+\d{1,2}\s*/\s*\d{1,2}\s*[>›]?\s*$"#)
+        static let schemaFractionOnly = try? NSRegularExpression(pattern: #"^\s*\d{1,2}\s*/\s*\d{1,2}\s*[>›]?\s*$"#)
+        static let internalFraction = try? NSRegularExpression(pattern: #"\b\d{1,2}\s*/\s*\d{1,2}\b"#)
+        static let trailingArrow = try? NSRegularExpression(pattern: #"\s*[>›]\s*$"#)
+        static let pastedMCQ = try? NSRegularExpression(pattern: #"(?i)\(\s*(\d{1,3}\s*/\s*)?\d{1,3}\s*(?:mcqs?|questions?|qs?)\s*\)"#)
+        static let pastedMCQSuffix = try? NSRegularExpression(pattern: #"(?i)\s*[-–|·,]\s*(\d{1,3}\s*/\s*)?\d{1,3}\s*(?:mcqs?|questions?|qs?)\s*$"#)
+        static let pastedNumber = try? NSRegularExpression(pattern: #"^(\d{1,3})[.)\-\s]+(.+)$"#)
+        static let parenthetical = try? NSRegularExpression(pattern: #"\(([^)]*)\)"#)
+        static let trailingBadge = try? NSRegularExpression(pattern: #"(?i)\b(a\s+pro|pro|free)\b\s*$"#)
+        static let leadingGlyphs = try? NSRegularExpression(pattern: #"^\s*[°•·★☆|]+\s*"#)
+        static let leadingZeroNoise = try? NSRegularExpression(pattern: #"^\s*(?:0{1,2}|[0°]\s*0)\s+(?=[A-Za-z])"#)
+        static let clockTime = try? NSRegularExpression(pattern: #"^\d{1,2}:\d{2}\s*(am|pm)?$"#)
+    }
+
+    private static let filterBarWords: Set<String> = ["all", "paused", "completed", "unattempted", "free"]
+
+    // MARK: - Question count & screen classification
 
     /// Extracts question count from Marrow metadata rows such as:
     /// `"★ 4.5 | 13 MCQs"`, `"4.5 16 MCQs"`, `"21 MCQs"`, `"12/34 MCQs"`, `"30 Qs"`.
     public static func parseMCQCounts(_ text: String) -> (solved: Int?, total: Int)? {
-        if let ratio = firstCaptures(
-            in: text,
-            pattern: #"(?i)\b(\d{1,3})\s*/\s*(\d{1,3})\s*(?:mcqs?|questions?|qs?)\b"#
-        ), let solved = Int(ratio[0]), let total = Int(ratio[1]), (1...500).contains(total) {
+        if let ratio = firstCaptures(in: text, regex: Regex.mcqRatio),
+           let solved = Int(ratio[0]), let total = Int(ratio[1]), (1...500).contains(total) {
             return (min(solved, total), total)
         }
-        if let m = firstCaptures(
-            in: text,
-            pattern: #"(?i)(?<![\d.])(\d{1,3})\s*(?:mcqs?|questions?|qs?)\b"#
-        ), let total = Int(m[0]), (1...500).contains(total) {
+        if let m = firstCaptures(in: text, regex: Regex.mcqSingle),
+           let total = Int(m[0]), (1...500).contains(total) {
             return (nil, total)
         }
         return nil
+    }
+
+    private static func parsePercentScore(_ text: String) -> Int? {
+        guard let m = firstCaptures(in: text, regex: Regex.percentScore),
+              let pct = Int(m[0]), (0...100).contains(pct) else { return nil }
+        return pct
+    }
+
+    /// Distinguishes clean Marrow QBank module lists from opened Schema detail screens
+    /// and mid-slide/transition/loading frames so frames never cross-contaminate.
+    public static func classifyScreen(from lines: [LectureOCRLine]) -> DetectedScreenKind {
+        let nonEmpty = lines.compactMap { line -> LectureOCRLine? in
+            let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty else { return nil }
+            return LectureOCRLine(text: t, minX: line.minX, minY: line.minY, maxX: line.maxX, maxY: line.maxY)
+        }
+        guard !nonEmpty.isEmpty else { return .transitionOrIgnored }
+
+        var matchedFilterTokens = Set<String>()
+        for line in nonEmpty where line.minY < 0.185 {
+            let words = line.text.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init)
+            for w in words where filterBarWords.contains(w) {
+                matchedFilterTokens.insert(w)
+            }
+        }
+        let hasFilterBar = matchedFilterTokens.count >= 2
+
+        var schemaHeadingMinX: Double?
+        var schemaExplicitCue = false
+        var schemaFractionRows = 0
+
+        for line in nonEmpty {
+            let lower = line.text.lowercased()
+            let isSchemaHead = lower == "schema"
+                || lower.hasPrefix("schema new")
+                || lower.hasPrefix("schema ")
+                || lower.contains("schema is a collection")
+                || lower.contains("following schema topics")
+            if isSchemaHead {
+                schemaExplicitCue = true
+                if schemaHeadingMinX == nil || line.minX < (schemaHeadingMinX ?? 1) {
+                    schemaHeadingMinX = line.minX
+                }
+            }
+            if lower.contains("completed this module")
+                || lower.contains("this module covers")
+                || lower.contains("0 bookmarks")
+                || lower.contains("bookmarks")
+                || lower.contains("you solved")
+                || lower.contains("you performed")
+                || lower == "solve"
+                || lower == "solve now"
+                || lower == "review" {
+                schemaExplicitCue = true
+            }
+            if !lower.contains("mcq"), !lower.contains("question"), !lower.contains("completed on"),
+               matchesRegex(Regex.schemaFractionSuffix, in: line.text)
+                || matchesRegex(Regex.schemaFractionOnly, in: line.text) {
+                schemaFractionRows += 1
+            }
+        }
+
+        let hasSchemaCues = schemaExplicitCue || schemaFractionRows >= 2
+
+        // Split navigation transition frames show both the left QBank list and sliding Schema pane.
+        if hasFilterBar && hasSchemaCues {
+            return .transitionOrIgnored
+        }
+        if hasSchemaCues {
+            if let minX = schemaHeadingMinX, minX > 0.36 {
+                return .transitionOrIgnored
+            }
+            return .schemaDetail
+        }
+
+        let metaLines = nonEmpty.filter { parseMCQCounts($0.text) != nil }
+        guard !metaLines.isEmpty else { return .transitionOrIgnored }
+
+        // If all MCQ cards are slid far off to the left edge during push animation, ignore.
+        if metaLines.allSatisfy({ $0.minX < 0.14 }) {
+            return .transitionOrIgnored
+        }
+        return .moduleList
     }
 
     // MARK: - OCR Extraction (Screen Recording / Screenshots)
 
     /// Extracts Marrow QBank module entries from OCR lines of a single frame or screenshot.
     /// Set `cropScrollingEdges = true` for screen-recording frames so half-clipped bottom/top
-    /// rows are skipped cleanly and captured intact on adjacent frames.
+    /// rows and the sticky translucent filter bar are cropped cleanly.
     public static func extractEntries(
         from lines: [LectureOCRLine],
         cropScrollingEdges: Bool = false
@@ -133,23 +260,38 @@ public enum QBankIndexExtractor {
                 return a.minX < b.minX
             }
 
-        guard !cleaned.isEmpty else { return [] }
+        guard !cleaned.isEmpty, classifyScreen(from: cleaned) == .moduleList else { return [] }
+
+        // Detect translucent sticky filter bar so partially scrolled cards behind it are excluded.
+        let filterBarMaxY: Double? = {
+            let ys = cleaned.compactMap { line -> Double? in
+                guard line.minY < 0.175 else { return nil }
+                let words = line.text.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init)
+                return words.contains(where: { filterBarWords.contains($0) }) ? line.maxY : nil
+            }
+            return ys.max()
+        }()
+        let cardMinY = cropScrollingEdges ? max(minYBound, (filterBarMaxY ?? 0) + 0.005) : minYBound
 
         // Locate all metadata ("MCQs") lines first so we can anchor each card's
         // true text column and isolate both the left number gutter and thumbnails.
-        let metaLines = cleaned.filter { parseMCQCounts($0.text) != nil }
+        let metaLines = cleaned.filter { $0.minY >= cardMinY && parseMCQCounts($0.text) != nil }
+        guard !metaLines.isEmpty else { return [] }
         let titleColumnMinX = estimateTitleColumnMinX(cleaned: cleaned, metaLines: metaLines)
 
-        // Split out left-gutter step/module number badges (e.g. "3", "4", ... on Marrow timeline)
-        // sitting strictly left of thumbnails and titles.
+        // Strict left-gutter number isolation (x ~ 0.188 on iPad, separated from thumbnail x ~ 0.220..0.282).
+        let gutterMaxX = titleColumnMinX >= 0.25 ? (titleColumnMinX - 0.072) : (titleColumnMinX - 0.035)
         var gutterNumbers: [GutterNumber] = []
         var nonGutterLines: [LectureOCRLine] = []
 
         for line in cleaned {
-            if let num = Int(line.text), (1...500).contains(num),
-               line.maxX <= titleColumnMinX - 0.035, line.minX < 0.25 {
-                let hasCardTextToRight = cleaned.contains { other in
-                    other.minX >= line.maxX + 0.03 && abs(other.midY - line.midY) < 0.065
+            if line.minY >= cardMinY,
+               let num = Int(line.text), (1...500).contains(num),
+               line.maxX <= gutterMaxX, line.minX < 0.23 {
+                let hasCardTextToRight = metaLines.contains { other in
+                    other.minX >= titleColumnMinX - 0.03 && abs(other.midY - line.midY) < 0.068
+                } || cleaned.contains { other in
+                    other.minX >= titleColumnMinX - 0.02 && abs(other.midY - line.midY) < 0.055
                 }
                 if hasCardTextToRight {
                     gutterNumbers.append(GutterNumber(value: num, midX: (line.minX + line.maxX) * 0.5, midY: line.midY))
@@ -159,19 +301,33 @@ public enum QBankIndexExtractor {
             nonGutterLines.append(line)
         }
 
-        // Remove nav chrome, filter pills, and text trapped inside card thumbnail photos.
+        let medianGutterX: Double? = {
+            guard !gutterNumbers.isEmpty else { return nil }
+            let sorted = gutterNumbers.map(\.midX).sorted()
+            return sorted[sorted.count / 2]
+        }()
+
+        // Remove nav chrome, filter pills, occluded rows behind filter bar, and thumbnail text.
         let filteredLines = nonGutterLines.filter { line in
             if isThumbnailOrFilterChrome(line) { return false }
+            if cropScrollingEdges, line.minY < cardMinY {
+                let lower = line.text.lowercased()
+                let isHeaderText = lower == "general" || lower.contains("system")
+                if !isHeaderText { return false }
+            }
             if isInsideThumbnailStrip(line, titleColumnMinX: titleColumnMinX, metaLines: metaLines) {
                 return false
             }
             return true
         }
 
-        // Merge horizontal boxes on the same line inside the main column.
+        // Merge horizontal boxes on the same line inside a bounded column gap (prevents split-pane concatenation).
         var rows: [Row] = []
         for line in filteredLines {
-            if let last = rows.last, abs(last.midY - line.midY) < 0.013, line.minX >= last.minX - 0.02 {
+            if let last = rows.last,
+               abs(last.midY - line.midY) < 0.013,
+               line.minX >= last.minX - 0.02,
+               (line.minX - last.maxX) <= 0.085 {
                 rows[rows.count - 1].text += " " + line.text
                 rows[rows.count - 1].minX = min(last.minX, line.minX)
                 rows[rows.count - 1].minY = min(last.minY, line.minY)
@@ -200,12 +356,13 @@ public enum QBankIndexExtractor {
                 continue
             }
 
-            guard let counts = meta[i] else { continue }
+            guard row.minY >= cardMinY, let counts = meta[i] else { continue }
             guard let titleIndex = findTitleIndexAbove(
                 metaIndex: i,
                 rows: rows,
                 meta: meta,
-                titleColumnMinX: titleColumnMinX
+                titleColumnMinX: titleColumnMinX,
+                minTitleY: cardMinY
             ) else {
                 continue
             }
@@ -218,39 +375,66 @@ public enum QBankIndexExtractor {
                 let gap = rows[titleIndex].midY - prev.midY
                 let verticalEdgeGap = rows[titleIndex].minY - prev.maxY
                 let aligned = abs(prev.minX - rows[titleIndex].minX) < 0.08
-                if gap > 0.004, gap < 0.056, verticalEdgeGap < 0.028, aligned,
+                if prev.minY >= cardMinY,
+                   gap > 0.004, gap < 0.056, verticalEdgeGap < 0.028, aligned,
                    meta[titleIndex - 1] == nil,
                    !isNoiseTitle(prev.text),
                    parseSectionHeader(prev, index: titleIndex - 1, rows: rows, meta: meta, titleColumnMinX: titleColumnMinX) == nil {
                     let prevClean = cleanTitle(prev.text)
-                    if !prevClean.isEmpty && !isThumbnailNoiseTitle(prevClean) {
+                    if !prevClean.isEmpty && isPlausibleModuleTitle(prevClean) && !isClippedOrDetailFragment(prevClean) {
                         title = prevClean + " " + title
                     }
                 }
             }
 
             title = cleanTitle(title)
-            guard isPlausibleModuleTitle(title) else { continue }
+            guard isPlausibleModuleTitle(title), !isClippedOrDetailFragment(title) else { continue }
 
             // Attach the closest left-gutter module number aligned with this card.
             let cardMidY = (rows[titleIndex].midY + row.midY) * 0.5
             let matchedNum = gutterNumbers
-                .filter { $0.midX < rows[titleIndex].minX && abs($0.midY - cardMidY) < 0.06 }
+                .filter { g in
+                    guard g.midX < rows[titleIndex].minX && abs(g.midY - cardMidY) < 0.06 else { return false }
+                    if let medianGutterX, abs(g.midX - medianGutterX) > 0.045 { return false }
+                    return true
+                }
                 .min { abs($0.midY - cardMidY) < abs($1.midY - cardMidY) }?
                 .value
 
             let lowerMeta = row.text.lowercased()
+            let pct = parsePercentScore(row.text)
+            var solvedCount = counts.solved
+            if solvedCount == nil, let pct {
+                solvedCount = Int((Double(pct) / 100.0 * Double(counts.total)).rounded())
+            }
+
+            // Inspect immediate completion-date line below the MCQ row (`Completed on 05 Dec 2026`).
+            var completedDate: String?
+            if i + 1 < rows.count, meta[i + 1] == nil {
+                let nextRow = rows[i + 1]
+                let dyBelow = nextRow.minY - row.maxY
+                let nextLower = nextRow.text.lowercased()
+                if dyBelow >= -0.005, dyBelow < 0.038,
+                   nextRow.minX >= titleColumnMinX - 0.04,
+                   (nextLower.contains("completed on") || nextLower.hasPrefix("completed ")) {
+                    completedDate = nextRow.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+
             let done = lowerMeta.contains("completed")
-                || (counts.solved != nil && counts.solved == counts.total)
+                || pct != nil
+                || completedDate != nil
+                || (solvedCount != nil && solvedCount == counts.total)
 
             results.append(
                 ExtractedQBankEntry(
                     number: matchedNum,
                     title: SyllabusBuilder.medicalTitleCase(title),
                     questionCount: counts.total,
-                    solvedCount: counts.solved,
+                    solvedCount: solvedCount,
                     systemName: currentSystem,
-                    isCompleted: done
+                    isCompleted: done,
+                    completedDateText: completedDate
                 )
             )
         }
@@ -270,6 +454,7 @@ public enum QBankIndexExtractor {
         }
         struct Cluster {
             var observations: [Observation]
+            var keys: [ModuleKey]
             var firstFrame: Int
         }
 
@@ -293,13 +478,26 @@ public enum QBankIndexExtractor {
 
         for (frameIdx, frame) in normalizedFrames.enumerated() {
             for item in frame {
-                let itemKey = SyllabusBuilder.normalizedTitleKey(item.title)
-                guard !itemKey.isEmpty, isPlausibleModuleTitle(item.title) else { continue }
+                guard isPlausibleModuleTitle(item.title), !isClippedOrDetailFragment(item.title) else { continue }
+                let itemKey = ModuleKey(
+                    number: item.number,
+                    title: item.title,
+                    questionCount: item.questionCount,
+                    systemName: item.systemName
+                )
+                guard !itemKey.normKey.isEmpty else { continue }
 
-                if let cIdx = matchingClusterIndex(for: item, in: clusters.map { $0.observations.map(\.entry) }) {
+                if let cIdx = matchingClusterIndex(for: itemKey, in: clusters.map(\.keys)) {
                     clusters[cIdx].observations.append(Observation(entry: item, frameIndex: frameIdx))
+                    clusters[cIdx].keys.append(itemKey)
                 } else {
-                    clusters.append(Cluster(observations: [Observation(entry: item, frameIndex: frameIdx)], firstFrame: frameIdx))
+                    clusters.append(
+                        Cluster(
+                            observations: [Observation(entry: item, frameIndex: frameIdx)],
+                            keys: [itemKey],
+                            firstFrame: frameIdx
+                        )
+                    )
                 }
             }
         }
@@ -307,7 +505,8 @@ public enum QBankIndexExtractor {
         var voted: [ExtractedQBankEntry] = clusters.compactMap { cluster in
             let entries = cluster.observations.map(\.entry)
             guard let bestTitle = chooseConsensusTitle(entries.map(\.title)),
-                  isPlausibleModuleTitle(bestTitle) else { return nil }
+                  isPlausibleModuleTitle(bestTitle),
+                  !isClippedOrDetailFragment(bestTitle) else { return nil }
 
             let bestNumber = chooseConsensusInt(entries.compactMap(\.number))
             let bestCount = chooseConsensusInt(entries.map(\.questionCount).filter { $0 > 0 }) ?? (entries.first?.questionCount ?? 20)
@@ -385,20 +584,19 @@ public enum QBankIndexExtractor {
                 continue
             }
             let counts = parseMCQCounts(line)
-            var cleaned = line
-                .replacingOccurrences(of: #"(?i)\(\s*(\d{1,3}\s*/\s*)?\d{1,3}\s*(?:mcqs?|questions?|qs?)\s*\)"#, with: "", options: .regularExpression)
-                .replacingOccurrences(of: #"(?i)\s*[-–|·,]\s*(\d{1,3}\s*/\s*)?\d{1,3}\s*(?:mcqs?|questions?|qs?)\s*$"#, with: "", options: .regularExpression)
+            var cleaned = replaceRegex(Regex.pastedMCQ, in: line, with: "")
+            cleaned = replaceRegex(Regex.pastedMCQSuffix, in: cleaned, with: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
 
             var parsedNumber: Int?
-            if let numMatch = firstCaptures(in: cleaned, pattern: #"^(\d{1,3})[.)\-\s]+(.+)$"#),
+            if let numMatch = firstCaptures(in: cleaned, regex: Regex.pastedNumber),
                let n = Int(numMatch[0]) {
                 parsedNumber = n
                 cleaned = numMatch[1].trimmingCharacters(in: .whitespaces)
             }
 
             let finalTitle = cleanTitle(cleaned)
-            guard isPlausibleModuleTitle(finalTitle) else { continue }
+            guard isPlausibleModuleTitle(finalTitle), !isClippedOrDetailFragment(finalTitle) else { continue }
             results.append(
                 ExtractedQBankEntry(
                     number: parsedNumber,
@@ -414,12 +612,26 @@ public enum QBankIndexExtractor {
 
     // MARK: - Marrow Schema Screen Extraction
 
+    private static let knownSubjectLabels: Set<String> = [
+        "medicine", "internal medicine", "general medicine",
+        "surgery", "general surgery",
+        "pediatrics", "paediatrics",
+        "obstetrics & gynaecology", "obstetrics and gynaecology",
+        "obstetrics & gynecology", "obstetrics and gynecology", "obg", "obgyn",
+        "orthopaedics", "orthopedics", "ophthalmology", "ent",
+        "dermatology", "psychiatry", "radiology", "anaesthesia", "anesthesia",
+        "forensic medicine", "forensic medicine & toxicology", "fmt",
+        "community medicine", "preventive & social medicine", "preventive and social medicine", "psm",
+        "biochemistry", "anatomy", "physiology", "pathology", "pharmacology", "microbiology",
+    ]
+
     /// Extracts module title, completion status, MCQ count, and Schema topics from a Marrow
     /// QBank module detail screenshot or screen-recording frame (see Marrow Schema screen).
     /// Pass `activeModuleTitle` when continuing a long scrolled Schema page inside a video.
     public static func extractSchema(
         from lines: [LectureOCRLine],
-        activeModuleTitle: String? = nil
+        activeModuleTitle: String? = nil,
+        knownSubjectName: String? = nil
     ) -> ExtractedQBankSchema? {
         let cleaned = lines
             .map { l in
@@ -437,12 +649,17 @@ public enum QBankIndexExtractor {
                 return a.minX < b.minX
             }
 
-        guard !cleaned.isEmpty else { return nil }
+        guard !cleaned.isEmpty, classifyScreen(from: cleaned) == .schemaDetail else { return nil }
 
-        // Merge horizontal pieces per visual row.
+        // Merge horizontal pieces per visual row with a bounded column gap (wider only for trailing `3/5 >` badges).
         var rows: [Row] = []
         for line in cleaned {
-            if let last = rows.last, abs(last.midY - line.midY) < 0.014, line.minX - last.maxX < 0.45 {
+            let isFractionBadge = matchesRegex(Regex.schemaFractionOnly, in: line.text)
+            let maxGap = isFractionBadge ? 0.55 : 0.14
+            if let last = rows.last,
+               abs(last.midY - line.midY) < 0.014,
+               line.minX >= last.minX - 0.02,
+               (line.minX - last.maxX) < maxGap {
                 rows[rows.count - 1].text += " " + line.text
                 rows[rows.count - 1].minX = min(last.minX, line.minX)
                 rows[rows.count - 1].minY = min(last.minY, line.minY)
@@ -462,37 +679,37 @@ public enum QBankIndexExtractor {
                 || lower.contains("following schema topics")
         }
 
-        // If no Schema cue is visible, only accept as continuation frame when not a list page.
-        let hasFilterBar = rows.contains { $0.text.lowercased().contains("unattempted") || $0.text.lowercased().contains("paused") }
-        let navTitle = rows.first { $0.minY < 0.105 && $0.minX > 0.20 && $0.maxX < 0.85 }?.text
-
-        guard schemaHeaderIdx != nil || (!hasFilterBar && activeModuleTitle != nil && navTitle != nil) else {
+        if let sIdx = schemaHeaderIdx, rows[sIdx].minX > 0.36 {
             return nil
         }
 
-        // Identify MCQ summary row, completion status, subject name, and module title.
+        let navTitle = rows.first { $0.minY < 0.105 && $0.minX > 0.20 && $0.maxX < 0.85 }?.text
+
+        guard schemaHeaderIdx != nil || activeModuleTitle != nil else {
+            return nil
+        }
+
+        // Identify MCQ summary row and completion status.
         var questionCount: Int?
         var isCompleted = false
         var subjectName: String?
         var bodyModuleTitle: String?
-        var headerBoundaryIdx = schemaHeaderIdx ?? -1
 
-        for (i, row) in rows.enumerated() {
+        for row in rows {
             let lower = row.text.lowercased()
-            if lower.contains("you completed this module") || lower == "all completed" || lower.hasSuffix(" review") || lower == "review" {
+            if lower.contains("completed this module") || lower == "all completed" || lower.hasSuffix(" review") || lower == "review" {
                 isCompleted = true
             }
             if let mcq = parseMCQCounts(row.text), questionCount == nil {
                 questionCount = mcq.total
             }
-            if row.minY >= 0.10 && row.minY < 0.30 && headerBoundaryIdx == -1 && row.text.contains("Schema") {
-                headerBoundaryIdx = i
-            }
         }
 
-        // Look between nav bar and MCQ summary for subject + module title.
+        // Look between nav bar and Schema header for subject label + module title
+        // without misclassifying multi-word subjects as modules or single-word modules as subjects.
         let summaryLimitY = schemaHeaderIdx.map { rows[$0].minY } ?? 0.50
         let preSchemaRows = rows.filter { $0.minY >= 0.10 && $0.minY < summaryLimitY }
+        let knownSubjNorm = knownSubjectName.map(SyllabusBuilder.normalise)
         for r in preSchemaRows {
             let lower = r.text.lowercased()
             if parseMCQCounts(r.text) != nil
@@ -500,20 +717,30 @@ public enum QBankIndexExtractor {
                 || lower.contains("bookmark")
                 || lower == "solve"
                 || lower == "solve now"
-                || lower == "review" {
+                || lower == "review"
+                || lower.contains("this module covers")
+                || r.text.count > 90 {
                 continue
             }
-            if r.text.split(separator: " ").count == 1 && subjectName == nil && r.text.count <= 20 {
+            let rNorm = SyllabusBuilder.normalise(r.text)
+            let isSubjectLabel = (knownSubjNorm != nil && !knownSubjNorm!.isEmpty && rNorm == knownSubjNorm)
+                || knownSubjectLabels.contains(lower)
+            if isSubjectLabel && subjectName == nil {
                 subjectName = SyllabusBuilder.medicalTitleCase(r.text)
-            } else if bodyModuleTitle == nil && r.text.count >= 4 {
+            } else if bodyModuleTitle == nil && r.text.filter(\.isLetter).count >= 3 {
                 bodyModuleTitle = cleanTitle(r.text)
             }
         }
 
-        let resolvedTitle = [bodyModuleTitle, navTitle, activeModuleTitle]
+        // Prefer activeModuleTitle over AssistiveTouch-occluded navTitle on scrolled continuations (`schemaHeaderIdx == nil`).
+        let titleCandidates: [String?] = schemaHeaderIdx == nil
+            ? [bodyModuleTitle, activeModuleTitle, navTitle]
+            : [bodyModuleTitle, navTitle, activeModuleTitle]
+
+        let resolvedTitle = titleCandidates
             .compactMap { $0 }
             .map { cleanTitle($0) }
-            .first { $0.count >= 3 && !isNoiseTitle($0) && $0.lowercased() != "schema" }
+            .first { $0.count >= 3 && !isNoiseTitle($0) && !isClippedOrDetailFragment($0) && $0.lowercased() != "schema" }
         guard let moduleTitle = resolvedTitle else { return nil }
 
         // Find where the Schema topic list begins & ends.
@@ -565,12 +792,16 @@ public enum QBankIndexExtractor {
 
     public static func mergeSchemas(_ frames: [ExtractedQBankSchema]) -> [ExtractedQBankSchema] {
         var ordered: [ExtractedQBankSchema] = []
+        var orderedKeys: [String] = []
         for frame in frames {
             let key = SyllabusBuilder.normalizedTitleKey(frame.moduleTitle)
             guard !key.isEmpty else { continue }
-            if let idx = ordered.firstIndex(where: { titleSimilarity($0.moduleTitle, frame.moduleTitle) >= 0.82 }) {
+            if let idx = ordered.indices.first(where: {
+                orderedKeys[$0] == key || titleSimilarity(ordered[$0].moduleTitle, frame.moduleTitle) >= 0.82
+            }) {
                 if frame.moduleTitle.count > ordered[idx].moduleTitle.count {
                     ordered[idx].moduleTitle = frame.moduleTitle
+                    orderedKeys[idx] = SyllabusBuilder.normalizedTitleKey(frame.moduleTitle)
                 }
                 if ordered[idx].subjectName == nil { ordered[idx].subjectName = frame.subjectName }
                 if ordered[idx].questionCount == nil { ordered[idx].questionCount = frame.questionCount }
@@ -581,6 +812,7 @@ public enum QBankIndexExtractor {
                 }
             } else {
                 ordered.append(frame)
+                orderedKeys.append(key)
             }
         }
         return ordered
@@ -590,35 +822,140 @@ public enum QBankIndexExtractor {
         "general", "infections", "infection", "disorders", "disorder", "diseases",
         "disease", "hormones", "hormone", "structure and classification",
         "receptors mechanism of action", "receptors & mechanism of action",
-        "clinical features", "management", "treatment", "diagnosis", "complications",
-        "introduction", "overview", "classification",
+        "clinical features", "clinical features and management", "clinical features & management",
+        "clinical features and diagnosis", "clinical features & diagnosis",
+        "clinical features, diagnosis and management", "clinical features, diagnosis & management",
+        "diagnosis and management", "diagnosis & management",
+        "pathophysiology and clinical features", "pathophysiology & clinical features",
+        "risk factors and pathophysiology", "risk factors & pathophysiology",
+        "epidemiology and clinical features", "epidemiology & clinical features",
+        "classification, markers & histopathology", "classification, markers and histopathology",
+        "prevention, management & complications", "prevention, management and complications",
+        "treatment guidelines", "uses", "toxicity", "deficiency", "miscellaneous",
+        "management", "treatment", "diagnosis", "complications",
+        "introduction", "overview", "classification", "pathophysiology",
+        "etiology", "aetiology", "investigations", "prognosis", "prevention",
+        "epidemiology", "histopathology", "markers", "pharmacology",
+        "mechanism of action", "side effects", "adverse effects",
+        "clinical presentation", "evaluation", "approach", "syndromes", "syndrome",
+        "acute", "chronic", "primary", "secondary", "benign", "malignant", "idiopathic",
+        "causes", "features", "types", "type", "prophylaxis", "pathology",
     ]
 
     /// Splits a Schema topic such as `"Arginine Vasopressin / AVP / Antidiuretic Hormone / ADH"`
-    /// or `"Infections - Vibrio cholerae / Cholera"` into clean Anki search phrases.
+    /// or `"1. WPW Syndrome, AVRT & AVNRT - Clinical Features & Management"` into clean Anki search phrases.
     public static func schemaSearchTerms(from topic: String) -> [String] {
         var terms: [String] = []
         var seen = Set<String>()
 
-        let majorParts = topic
+        var cleanedTopic = SyllabusBuilder.stripLeadingNumber(topic)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "•-–—").union(.whitespacesAndNewlines))
+        cleanedTopic = replaceRegex(Regex.schemaFractionSuffix, in: cleanedTopic, with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanedTopic.isEmpty else { return [] }
+
+        // First split on structural separators (`/`, ` - `, ` – `, ` — `) so full compound
+        // boilerplate phrases like "Clinical Features & Management" drop as a unit.
+        let structuralParts = cleanedTopic
             .components(separatedBy: "/")
             .flatMap { $0.components(separatedBy: " - ") }
             .flatMap { $0.components(separatedBy: " – ") }
+            .flatMap { $0.components(separatedBy: " — ") }
 
-        for rawPart in majorParts {
-            let cleaned = rawPart
-                .replacingOccurrences(of: #"\([^)]*\)"#, with: "", options: .regularExpression)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let norm = cleaned.lowercased()
-            guard cleaned.count >= 3,
-                  !genericSchemaSegments.contains(norm),
-                  cleaned.filter(\.isLetter).count >= 3
-            else { continue }
+        func addCandidate(_ raw: String) {
+            let collapsed = raw
+                .split(whereSeparator: \.isWhitespace)
+                .joined(separator: " ")
+                .trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
+            let norm = collapsed.lowercased()
+            let letterCount = collapsed.filter(\.isLetter).count
+            guard collapsed.count >= 3,
+                  letterCount >= 3,
+                  !genericSchemaSegments.contains(norm) else { return }
             if seen.insert(norm).inserted {
-                terms.append(cleaned)
+                terms.append(collapsed)
             }
         }
+
+        for rawPart in structuralParts {
+            let partNorm = rawPart
+                .split(whereSeparator: \.isWhitespace)
+                .joined(separator: " ")
+                .lowercased()
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !partNorm.isEmpty, !genericSchemaSegments.contains(partNorm) else { continue }
+
+            // Extract parenthetical acronyms/synonyms before stripping parens (e.g. `(MALT)`, `(SIADH)`).
+            for inner in allCaptures(in: rawPart, regex: Regex.parenthetical) {
+                let trimmedInner = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+                let letters = trimmedInner.filter(\.isLetter)
+                if letters.count >= 3 || (letters.count >= 2 && letters.allSatisfy(\.isUppercase)) {
+                    addCandidate(trimmedInner)
+                }
+            }
+
+            let withoutParens = replaceRegex(Regex.parenthetical, in: rawPart, with: " ")
+            let subParts = withoutParens
+                .components(separatedBy: ",")
+                .flatMap { $0.components(separatedBy: " & ") }
+                .flatMap { $0.components(separatedBy: " and ") }
+
+            for sub in subParts {
+                addCandidate(sub)
+            }
+        }
+
         return terms
+    }
+
+    /// Groups extracted search terms per Schema topic index so multi-alias topics vote once per chapter.
+    public static func schemaTermGroups(from topics: [String]) -> [(topicIndex: Int, terms: [String])] {
+        var groups: [(topicIndex: Int, terms: [String])] = []
+        for (idx, topic) in topics.enumerated() {
+            let terms = schemaSearchTerms(from: topic)
+            if !terms.isEmpty {
+                groups.append((idx, terms))
+            }
+        }
+        return groups
+    }
+
+    /// Computes lexical overlap between a QBank module's title + Schema topics and each
+    /// lecture chapter name in `subject`. Used as a tie-breaker alongside Anki flashcard hits
+    /// and as fallback when a chapter has no linked Anki tags yet.
+    public static func scoreSchemaAgainstChapterTitles(
+        moduleTitle: String,
+        schemaTopics: [String],
+        in subject: PlanSubject,
+        preferredSystemID: String?
+    ) -> [String: Double] {
+        var modTokens = meaningfulTokens(moduleTitle)
+        for topic in schemaTopics.prefix(20) {
+            modTokens.formUnion(meaningfulTokens(topic))
+        }
+        guard !modTokens.isEmpty else { return [:] }
+
+        let titleNorm = SyllabusBuilder.normalizedTitleKey(moduleTitle)
+        var scores: [String: Double] = [:]
+
+        for system in subject.systems {
+            let sameSys = (system.id == preferredSystemID)
+            for chapter in system.chapters {
+                let cTokens = meaningfulTokens(chapter.name)
+                guard !cTokens.isEmpty else { continue }
+                let inter = modTokens.intersection(cTokens).count
+                guard inter > 0 else { continue }
+                let recallOnChapter = Double(inter) / Double(cTokens.count)
+                let dice = (2.0 * Double(inter)) / Double(modTokens.count + cTokens.count)
+                let exact = SyllabusBuilder.normalizedTitleKey(chapter.name) == titleNorm ? 0.45 : 0.0
+                let sysBonus = sameSys ? 0.12 : 0.0
+                let score = max(recallOnChapter * 0.75, dice) + exact + sysBonus
+                if score >= 0.35 {
+                    scores[chapter.id] = score
+                }
+            }
+        }
+        return scores
     }
 
     // MARK: - QBank Deduplication & Cleanup
@@ -626,7 +963,7 @@ public enum QBankIndexExtractor {
     /// Counts how many duplicate QBank module groups exist within `subject`
     /// (fuzzy title match or identical module number inside the same system).
     public static func duplicateModuleGroupCount(in subject: PlanSubject) -> Int {
-        guard !subject.qbankModules.isEmpty else { return 0 }
+        guard subject.qbankModules.count >= 2 else { return 0 }
         let clusters = buildModuleClusters(subject.qbankModules)
         return clusters.filter { $0.count > 1 }.count
     }
@@ -636,6 +973,7 @@ public enum QBankIndexExtractor {
     public static func suspiciousModuleCount(in subject: PlanSubject) -> Int {
         subject.qbankModules.filter { mod in
             !isPlausibleModuleTitle(mod.title)
+                || isClippedOrDetailFragment(mod.title)
                 || mod.title.trimmingCharacters(in: .whitespaces).hasPrefix("-")
                 || mod.title.trimmingCharacters(in: .whitespaces).hasPrefix("°")
                 || isNoiseTitle(mod.systemName ?? "")
@@ -655,7 +993,7 @@ public enum QBankIndexExtractor {
         var removedNoise = 0
         var valid: [PlanQBankModule] = []
         for mod in rawModules {
-            if isPlausibleModuleTitle(mod.title) {
+            if isPlausibleModuleTitle(mod.title) && !isClippedOrDetailFragment(mod.title) {
                 valid.append(mod)
             } else {
                 removedNoise += 1
@@ -726,31 +1064,23 @@ public enum QBankIndexExtractor {
     }
 
     private static func buildModuleClusters(_ modules: [PlanQBankModule]) -> [[PlanQBankModule]] {
-        var clusters: [[PlanQBankModule]] = []
-        for mod in modules {
-            let entry = ExtractedQBankEntry(
-                number: mod.number,
-                title: mod.title,
-                questionCount: mod.questionCount,
-                systemName: mod.systemName
-            )
-            let heads = clusters.map { group in
-                group.map {
-                    ExtractedQBankEntry(
-                        number: $0.number,
-                        title: $0.title,
-                        questionCount: $0.questionCount,
-                        systemName: $0.systemName
-                    )
-                }
-            }
-            if let idx = matchingClusterIndex(for: entry, in: heads) {
-                clusters[idx].append(mod)
+        let precomputed = modules.map {
+            ModuleKey(number: $0.number, title: $0.title, questionCount: $0.questionCount, systemName: $0.systemName)
+        }
+        var clusters: [[Int]] = []
+        var clusterKeys: [[ModuleKey]] = []
+
+        for idx in modules.indices {
+            let key = precomputed[idx]
+            if let cIdx = matchingClusterIndex(for: key, in: clusterKeys) {
+                clusters[cIdx].append(idx)
+                clusterKeys[cIdx].append(key)
             } else {
-                clusters.append([mod])
+                clusters.append([idx])
+                clusterKeys.append([key])
             }
         }
-        return clusters
+        return clusters.map { indices in indices.map { modules[$0] } }
     }
 
     // MARK: - Lecture auto-linking
@@ -804,12 +1134,12 @@ public enum QBankIndexExtractor {
     // MARK: - Fuzzy matching & Consensus helpers
 
     private static func matchingClusterIndex(
-        for entry: ExtractedQBankEntry,
-        in clusters: [[ExtractedQBankEntry]]
+        for key: ModuleKey,
+        in clusters: [[ModuleKey]]
     ) -> Int? {
         for (idx, group) in clusters.enumerated() {
             for existing in group {
-                if entriesMatch(existing, entry) {
+                if keysMatch(existing, key) {
                     return idx
                 }
             }
@@ -817,9 +1147,9 @@ public enum QBankIndexExtractor {
         return nil
     }
 
-    private static func entriesMatch(_ a: ExtractedQBankEntry, _ b: ExtractedQBankEntry) -> Bool {
-        let keyA = SyllabusBuilder.normalizedTitleKey(a.title)
-        let keyB = SyllabusBuilder.normalizedTitleKey(b.title)
+    private static func keysMatch(_ a: ModuleKey, _ b: ModuleKey) -> Bool {
+        let keyA = a.normKey
+        let keyB = b.normKey
         guard !keyA.isEmpty, !keyB.isEmpty else { return false }
 
         if keyA == keyB { return true }
@@ -828,14 +1158,20 @@ public enum QBankIndexExtractor {
         if let nA = a.number, let nB = b.number, nA == nB {
             let countsCompatible = a.questionCount == 0 || b.questionCount == 0 || abs(a.questionCount - b.questionCount) <= 1
             if countsCompatible {
-                if titleSimilarity(a.title, b.title) >= 0.45 { return true }
+                if diceSimilarity(a, b) >= 0.45 { return true }
                 if keyA.count >= 6 && keyB.count >= 6 && (keyA.contains(keyB) || keyB.contains(keyA)) { return true }
             }
         }
 
+        // Clipped prefix of complete title with compatible count (e.g. "General Principles of Enc" vs "...Endocrinology")
+        if min(keyA.count, keyB.count) >= 10 && (keyA.hasPrefix(keyB) || keyB.hasPrefix(keyA)) {
+            if a.questionCount == 0 || b.questionCount == 0 || abs(a.questionCount - b.questionCount) <= 1 {
+                return true
+            }
+        }
+
         // High fuzzy title match regardless of missing number
-        let sim = titleSimilarity(a.title, b.title)
-        if sim >= 0.80 {
+        if diceSimilarity(a, b) >= 0.80 {
             if a.questionCount == 0 || b.questionCount == 0 || abs(a.questionCount - b.questionCount) <= 2 {
                 return true
             }
@@ -850,30 +1186,49 @@ public enum QBankIndexExtractor {
         return false
     }
 
+    private static func makeBigrams(_ key: String) -> ([String: Int], Int) {
+        let chars = Array(key)
+        guard chars.count >= 2 else { return ([:], 0) }
+        var counts: [String: Int] = [:]
+        counts.reserveCapacity(chars.count)
+        let total = chars.count - 1
+        for i in 0..<total {
+            let g = String([chars[i], chars[i + 1]])
+            counts[g, default: 0] += 1
+        }
+        return (counts, total)
+    }
+
+    private static func diceSimilarity(_ a: ModuleKey, _ b: ModuleKey) -> Double {
+        if a.normKey == b.normKey && !a.normKey.isEmpty { return 1.0 }
+        let total = a.bigramCount + b.bigramCount
+        guard a.bigramCount > 0, b.bigramCount > 0, total > 0 else {
+            return a.normKey == b.normKey ? 1.0 : 0.0
+        }
+        let smaller = a.bigrams.count <= b.bigrams.count ? a.bigrams : b.bigrams
+        let larger = a.bigrams.count <= b.bigrams.count ? b.bigrams : a.bigrams
+        var overlap = 0
+        for (g, ca) in smaller {
+            if let cb = larger[g] {
+                overlap += min(ca, cb)
+            }
+        }
+        return (2.0 * Double(overlap)) / Double(total)
+    }
+
     /// Character bigram Dice similarity on normalized title keys (`0...1`).
     public static func titleSimilarity(_ a: String, _ b: String) -> Double {
         let ka = SyllabusBuilder.normalizedTitleKey(a)
         let kb = SyllabusBuilder.normalizedTitleKey(b)
         if ka == kb && !ka.isEmpty { return 1.0 }
         guard ka.count >= 2, kb.count >= 2 else { return ka == kb ? 1.0 : 0.0 }
-        let bigramsA = characterBigrams(ka)
-        let bigramsB = characterBigrams(kb)
-        var countsB: [String: Int] = [:]
-        for g in bigramsB { countsB[g, default: 0] += 1 }
+        let (bA, nA) = makeBigrams(ka)
+        let (bB, nB) = makeBigrams(kb)
         var overlap = 0
-        for g in bigramsA {
-            if let c = countsB[g], c > 0 {
-                overlap += 1
-                countsB[g] = c - 1
-            }
+        for (g, ca) in bA {
+            if let cb = bB[g] { overlap += min(ca, cb) }
         }
-        return (2.0 * Double(overlap)) / Double(bigramsA.count + bigramsB.count)
-    }
-
-    private static func characterBigrams(_ s: String) -> [String] {
-        let chars = Array(s)
-        guard chars.count >= 2 else { return [] }
-        return (0..<(chars.count - 1)).map { String([chars[$0], chars[$0 + 1]]) }
+        return (2.0 * Double(overlap)) / Double(nA + nB)
     }
 
     private static func chooseConsensusTitle(_ titles: [String]) -> String? {
@@ -896,7 +1251,7 @@ public enum QBankIndexExtractor {
             let ka = SyllabusBuilder.normalizedTitleKey(a)
             let kb = SyllabusBuilder.normalizedTitleKey(b)
             // Inside the same module cluster, a complete multi-line title containing a
-            // clipped single-line suffix (e.g. missing line 1) should beat the suffix.
+            // clipped single-line suffix or prefix should beat the clipped variant.
             if ka != kb, min(ka.count, kb.count) >= 8 {
                 if ka.contains(kb) { return true }
                 if kb.contains(ka) { return false }
@@ -963,20 +1318,20 @@ public enum QBankIndexExtractor {
         metaLines: [LectureOCRLine]
     ) -> Bool {
         let lower = line.text.lowercased()
-        if lower.contains("system") || lower.contains("unit") || lower.contains("module") {
+        if lower == "general" || lower.contains("system") || lower.contains("unit") {
             return false
         }
-        // Strictly inside thumbnail column (to the left of titles/meta) on a card's band
-        let inCardBand = metaLines.contains { abs($0.midY - line.midY) < 0.052 }
+        // Covers the full thumbnail column (x ~ 0.220..0.282 on iPad landscape when titleColumnMinX ~ 0.291)
+        let inCardBand = metaLines.contains { abs($0.midY - line.midY) < 0.055 }
         guard inCardBand else { return false }
-        return line.minX < titleColumnMinX - 0.028 && line.maxX < titleColumnMinX + 0.005
+        return line.minX < titleColumnMinX - 0.008 && line.maxX < titleColumnMinX + 0.012
     }
 
     private static func isThumbnailOrFilterChrome(_ line: LectureOCRLine) -> Bool {
         let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = t.lowercased()
-        if ["pro", "a pro", "free", "new", "attempted"].contains(lower) { return true }
-        if ["all", "paused", "completed", "unattempted", "free"].contains(lower), line.minY < 0.22 {
+        if ["pro", "a pro", "free", "new", "attempted", "paus"].contains(lower) { return true }
+        if filterBarWords.contains(lower), line.minY < 0.22 {
             return true
         }
         // Top navigation bar centered subject name (above tabs)
@@ -994,12 +1349,31 @@ public enum QBankIndexExtractor {
         let text = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = text.lowercased()
         guard meta[index] == nil else { return nil }
-        guard !isNoiseTitle(text), !isThumbnailNoiseTitle(text) else { return nil }
-        if lower.contains("all paused completed") || lower == "all paused completed unattempted free" {
+        guard !isThumbnailNoiseTitle(text), !isClippedOrDetailFragment(text) else { return nil }
+
+        // Allow `"GENERAL"` (or `"General Medicine"`) as a section header even though standalone `"general"` is filtered as a module title.
+        let isExplicitGeneralHeader = (lower == "general" || lower == "general medicine")
+        if !isExplicitGeneralHeader, isNoiseTitle(text) {
+            return nil
+        }
+
+        if lower.contains("all paused completed")
+            || lower == "all paused completed unattempted free"
+            || lower.contains("completed this module")
+            || lower.contains("you completed")
+            || lower.contains("you solved")
+            || lower.contains("this module covers")
+            || lower.contains("bookmarks") {
             return nil
         }
         // Filter pill row combined across screen
         if row.minY < 0.20, lower.contains("paused") || lower.contains("unattempted") { return nil }
+
+        // Reject left-edge clipped fragments (e.g. "le System (14)" starting lowercase or sliding off x < 0.03)
+        if titleColumnMinX > 0.24 && row.minX < 0.03 { return nil }
+        if let firstLetter = text.first(where: \.isLetter), firstLetter.isLowercase {
+            return nil
+        }
 
         // If the very next row is close AND inside the title column with MCQs below, this is a card title.
         if index + 1 < rows.count,
@@ -1016,8 +1390,10 @@ public enum QBankIndexExtractor {
         guard letters.count >= 2 else { return nil }
         let shortAcronymSystems: Set<String> = ["git", "cvs", "cns", "pns", "ent", "obg", "msk", "fmt", "psm"]
         let isAllCaps = (letters.count >= 4 || shortAcronymSystems.contains(lower)) && letters.allSatisfy(\.isUppercase)
-        let hasSystemKeyword = lower.contains("system") || lower.contains("unit") || lower.contains("module")
-        if (isAllCaps || hasSystemKeyword) && text.count <= 60 {
+        let wordCount = text.split(whereSeparator: \.isWhitespace).count
+        let isStandaloneModuleKeyword = lower.hasPrefix("module ") || (lower.contains("module") && wordCount <= 3)
+        let hasSystemKeyword = lower.contains("system") || lower.contains("unit") || isStandaloneModuleKeyword
+        if (isExplicitGeneralHeader || isAllCaps || hasSystemKeyword) && text.count <= 60 {
             return SyllabusBuilder.medicalTitleCase(text)
         }
         return nil
@@ -1027,12 +1403,14 @@ public enum QBankIndexExtractor {
         metaIndex: Int,
         rows: [Row],
         meta: [(solved: Int?, total: Int)?],
-        titleColumnMinX: Double
+        titleColumnMinX: Double,
+        minTitleY: Double = 0
     ) -> Int? {
         let metaRow = rows[metaIndex]
         var idx = metaIndex - 1
         while idx >= 0 {
             let candidate = rows[idx]
+            if candidate.minY < minTitleY { return nil }
             let gap = metaRow.midY - candidate.midY
             if gap > 0.088 { return nil }
             if gap <= 0.003 {
@@ -1045,7 +1423,7 @@ public enum QBankIndexExtractor {
                 continue
             }
             let trimmed = cleanTitle(candidate.text)
-            if trimmed.isEmpty || isNoiseTitle(trimmed) || isThumbnailNoiseTitle(trimmed) {
+            if trimmed.isEmpty || isNoiseTitle(trimmed) || isThumbnailNoiseTitle(trimmed) || isClippedOrDetailFragment(trimmed) {
                 idx -= 1
                 continue
             }
@@ -1055,10 +1433,9 @@ public enum QBankIndexExtractor {
     }
 
     private static func cleanTitle(_ raw: String) -> String {
-        var s = raw
-            .replacingOccurrences(of: #"(?i)\b(a\s+pro|pro|free)\b\s*$"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"^\s*[°•·★☆|]+\s*"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"^\s*(?:0{1,2}|[0°]\s*0)\s+(?=[A-Za-z])"#, with: "", options: .regularExpression)
+        var s = replaceRegex(Regex.trailingBadge, in: raw, with: "")
+        s = replaceRegex(Regex.leadingGlyphs, in: s, with: "")
+        s = replaceRegex(Regex.leadingZeroNoise, in: s, with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if s.hasPrefix("- ") || s.hasPrefix("– ") {
             s = String(s.dropFirst(2)).trimmingCharacters(in: .whitespaces)
@@ -1067,10 +1444,9 @@ public enum QBankIndexExtractor {
     }
 
     private static func cleanSchemaTopicRow(_ raw: String) -> String {
-        raw
-            .replacingOccurrences(of: #"\s+\d{1,2}\s*/\s*\d{1,2}\s*[>›]?\s*$"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"\s*[>›]\s*$"#, with: "", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var s = replaceRegex(Regex.schemaFractionSuffix, in: raw, with: "")
+        s = replaceRegex(Regex.trailingArrow, in: s, with: "")
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func isSchemaChrome(_ text: String) -> Bool {
@@ -1087,7 +1463,27 @@ public enum QBankIndexExtractor {
 
     private static func isThumbnailNoiseTitle(_ raw: String) -> Bool {
         let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if ["stool", "tool", "ample stool", "sample stool", "a pro", "pro", "00"].contains(lower) {
+        if ["paus", "stool", "tool", "ample stool", "sample stool", "a pro", "pro", "00"].contains(lower) {
+            return true
+        }
+        return false
+    }
+
+    private static func isClippedOrDetailFragment(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if lower.contains("bookmarks")
+            || lower.contains("completed this module")
+            || lower.contains("you completed")
+            || lower.contains("this module covers")
+            || lower.contains("you solved") {
+            return true
+        }
+        if trimmed.contains(">") || trimmed.contains("›") {
+            return true
+        }
+        if !lower.contains("mcq"), !lower.contains("question"),
+           matchesRegex(Regex.internalFraction, in: trimmed) {
             return true
         }
         return false
@@ -1095,7 +1491,7 @@ public enum QBankIndexExtractor {
 
     public static func isPlausibleModuleTitle(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isNoiseTitle(trimmed), !isThumbnailNoiseTitle(trimmed) else { return false }
+        guard !isNoiseTitle(trimmed), !isThumbnailNoiseTitle(trimmed), !isClippedOrDetailFragment(trimmed) else { return false }
         return trimmed.filter(\.isLetter).count >= 3
     }
 
@@ -1104,13 +1500,14 @@ public enum QBankIndexExtractor {
         if lower.isEmpty { return true }
         if ["pro", "a pro", "free", "new", "modules", "general"].contains(lower) { return true }
         if ["all", "paused", "completed", "unattempted"].contains(lower) { return true }
+        if lower.hasPrefix("completed on") { return true }
         if lower.contains("mcqs") || lower.contains("questions") { return true }
-        if lower.range(of: #"^\d{1,2}:\d{2}\s*(am|pm)?$"#, options: .regularExpression) != nil { return true }
+        if matchesRegex(Regex.clockTime, in: lower) { return true }
         return false
     }
 
-    private static func firstCaptures(in text: String, pattern: String) -> [String]? {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+    private static func firstCaptures(in text: String, regex: NSRegularExpression?) -> [String]? {
+        guard let regex else { return nil }
         let range = NSRange(text.startIndex..., in: text)
         guard let match = regex.firstMatch(in: text, range: range) else { return nil }
         return (1..<match.numberOfRanges).compactMap { idx in
@@ -1118,5 +1515,28 @@ public enum QBankIndexExtractor {
             guard r.location != NSNotFound, let swiftRange = Range(r, in: text) else { return nil }
             return String(text[swiftRange])
         }
+    }
+
+    private static func allCaptures(in text: String, regex: NSRegularExpression?) -> [String] {
+        guard let regex else { return [] }
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.matches(in: text, range: range).compactMap { match in
+            guard match.numberOfRanges > 1 else { return nil }
+            let r = match.range(at: 1)
+            guard r.location != NSNotFound, let swiftRange = Range(r, in: text) else { return nil }
+            return String(text[swiftRange])
+        }
+    }
+
+    private static func matchesRegex(_ regex: NSRegularExpression?, in text: String) -> Bool {
+        guard let regex else { return false }
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.firstMatch(in: text, range: range) != nil
+    }
+
+    private static func replaceRegex(_ regex: NSRegularExpression?, in text: String, with replacement: String) -> String {
+        guard let regex else { return text }
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: replacement)
     }
 }

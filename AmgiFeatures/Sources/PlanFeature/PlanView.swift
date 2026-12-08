@@ -318,7 +318,7 @@ package struct PlanView: View {
 
                 let tally = model.tally
                 if tally.chapters > 0 || !model.state.syllabus.subjects.isEmpty {
-                    let overallFrac = PlanMath.overallFraction(in: model.state)
+                    let overallFrac = model.overallFraction
                     let workload = model.videoWorkload
                     VStack(alignment: .leading, spacing: AmgiSpacing.xs) {
                         HStack {

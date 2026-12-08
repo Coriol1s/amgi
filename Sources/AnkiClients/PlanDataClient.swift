@@ -27,6 +27,8 @@ public struct PlanDataClient: Sendable {
     public var allTags: @Sendable () async throws -> [String]
     /// Tags of up to `limit` notes matching an Anki search.
     public var noteTags: @Sendable (_ query: String, _ limit: Int) async throws -> [String]
+    /// Note IDs matching each Anki search query in a single backend offload pass.
+    public var searchNoteIDsBatch: @Sendable (_ queries: [String]) async throws -> [[NoteID]]
     /// Adds a two-field note (front, back) using the stock "Basic" notetype
     /// in the deck named `deckName`, creating the deck when needed.
     public var addBasicNote: @Sendable (_ front: String, _ back: String, _ tags: [String], _ deckName: String) async throws -> Void
@@ -69,6 +71,13 @@ extension PlanDataClient: DependencyKey {
                 try await backendOffload {
                     let ids = try backend.invoke(.searchNoteIds(query: query)).prefix(limit)
                     return try ids.map { try backend.invoke(.getNote(id: $0)).tags }
+                }
+            },
+            searchNoteIDsBatch: { queries in
+                try await backendOffload {
+                    try queries.map { query in
+                        try backend.invoke(.searchNoteIds(query: query))
+                    }
                 }
             },
             addBasicNote: { front, back, tags, deckName in

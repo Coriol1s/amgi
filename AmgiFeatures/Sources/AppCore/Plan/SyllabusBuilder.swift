@@ -74,6 +74,12 @@ public enum SyllabusBuilder {
         "hba1c": "HbA1c", "egfr": "eGFR", "fev1": "FEV1", "fvc": "FVC", "dlco": "DLCO",
         "b1": "B1", "b2": "B2", "b3": "B3", "b5": "B5", "b6": "B6", "b9": "B9", "b12": "B12",
         "cd4": "CD4", "cd8": "CD8", "il-1": "IL-1", "il-6": "IL-6", "tnf": "TNF",
+        "covid": "COVID", "wpw": "WPW", "avrt": "AVRT", "avnrt": "AVNRT",
+        "mat": "MAT", "psvt": "PSVT", "gcs": "GCS", "aps": "APS", "cap": "CAP",
+        "mrsa": "MRSA", "cmv": "CMV", "ebv": "EBV", "malt": "MALT", "hcm": "HCM",
+        "pad": "PAD", "sglt2": "SGLT2", "meld": "MELD", "pft": "PFT", "pfts": "PFTs",
+        "lmwh": "LMWH", "ufh": "UFH", "prbc": "PRBC", "ffp": "FFP", "umn": "UMN",
+        "lmn": "LMN", "sah": "SAH", "osas": "OSAS",
         "ii": "II", "iii": "III", "iv": "IV", "vi": "VI", "vii": "VII", "viii": "VIII", "ix": "IX",
         "xi": "XI", "xii": "XII",
     ]
@@ -82,13 +88,10 @@ public enum SyllabusBuilder {
     /// `"Diseases of Renal System"`, keeping mid-title articles/prepositions
     /// lowercase and preserving medical acronyms & Roman numerals.
     public static func medicalTitleCase(_ raw: String) -> String {
-        let collapsed = raw
+        let tokens = raw
             .replacingOccurrences(of: "_", with: " ")
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !collapsed.isEmpty else { return "" }
-
-        let tokens = collapsed.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
         guard !tokens.isEmpty else { return "" }
 
         let letterTokenIndices = tokens.indices.filter { tokens[$0].contains(where: \.isLetter) }
@@ -169,6 +172,9 @@ public enum SyllabusBuilder {
         prevWordLower: String
     ) -> String {
         let lower = core.lowercased()
+        if core == "ALL" {
+            return "ALL"
+        }
         if let special = specialMedicalTokens[lower] {
             return special
         }
@@ -272,7 +278,7 @@ public enum SyllabusBuilder {
         ["neuro", "neurology", "cns", "nervous", "nervoussystem", "centralnervoussystem", "brain"],
         ["hematology", "haematology", "heme", "hematologysystem", "blood"],
         ["rheumatology", "immunology", "connectivetissue", "autoimmune", "musculoskeletal", "msk"],
-        ["infectious", "infections", "infection", "infectiousdiseases", "infectiousdisease", "microbiology"],
+        ["infectious", "infections", "infection", "infectiousdiseases", "infectiousdisease", "microbiology", "covid", "covid19", "coronavirus", "sarscov2"],
         ["general", "generalmedicine", "fluidelectrolyte", "acidbase", "fluidandelectrolytes", "emergency", "emergencymedicine", "criticalcare", "toxicology", "miscellaneous"],
         ["oncology", "neoplasia", "cancer"],
         ["dermatology", "skin"],
@@ -543,16 +549,44 @@ public enum SyllabusBuilder {
 
     /// Strips a leading chapter/module index such as `"08 "`, `"09_"`, `"12. "`, `"12 - "`.
     public static func stripLeadingNumber(_ s: String) -> String {
-        s.replacingOccurrences(
-            of: #"^\s*\d+\s*[-_.:)]*\s+"#,
-            with: "",
-            options: .regularExpression
-        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        var idx = s.startIndex
+        while idx < s.endIndex, s[idx].isWhitespace { idx = s.index(after: idx) }
+        let digitStart = idx
+        while idx < s.endIndex, s[idx].isASCII, s[idx].isNumber { idx = s.index(after: idx) }
+        guard idx > digitStart else { return s.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+        var afterSpace1 = idx
+        while afterSpace1 < s.endIndex, s[afterSpace1].isWhitespace {
+            afterSpace1 = s.index(after: afterSpace1)
+        }
+        let sawSpace1 = afterSpace1 > idx
+
+        var afterPunct = afterSpace1
+        while afterPunct < s.endIndex, "-_.:)".contains(s[afterPunct]) {
+            afterPunct = s.index(after: afterPunct)
+        }
+        let sawPunct = afterPunct > afterSpace1
+
+        var afterSpace2 = afterPunct
+        while afterSpace2 < s.endIndex, s[afterSpace2].isWhitespace {
+            afterSpace2 = s.index(after: afterSpace2)
+        }
+        let sawSpace2 = afterSpace2 > afterPunct
+
+        if (sawPunct && sawSpace2) || (!sawPunct && sawSpace1) {
+            return String(s[afterSpace2...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if sawPunct && !sawSpace2 && sawSpace1 {
+            return String(s[afterSpace1...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Canonical key for matching chapter titles regardless of leading chapter numbers.
     public static func normalizedTitleKey(_ s: String) -> String {
-        normalise(stripLeadingNumber(displayName(s)))
+        let spaced = s.replacingOccurrences(of: "_", with: " ")
+            .replacingOccurrences(of: "::", with: " ")
+        return normalise(stripLeadingNumber(spaced))
     }
 
     /// Counts how many duplicate-title chapter groups exist within `subject`.

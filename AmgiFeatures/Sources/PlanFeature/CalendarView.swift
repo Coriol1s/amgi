@@ -182,13 +182,22 @@ package struct CalendarView: View {
             }
             .padding(.horizontal, AmgiSpacing.lg)
 
+            let currentOffset = weekOffset(of: selected)
+            let visibleDays: [Date] = (-1...1).flatMap { delta -> [Date] in
+                let off = currentOffset + delta
+                guard Self.weekRange.contains(off) else { return [] }
+                let start = Calendar.current.date(byAdding: .day, value: 7 * off, to: Self.thisWeekStart) ?? Self.thisWeekStart
+                return PlanSchedule.week(containing: start)
+            }
+            let weekTasksByDay = model.plannedTasksByDay(for: visibleDays)
+
             TabView(selection: weekBinding) {
                 ForEach(Self.weekRange, id: \.self) { offset in
                     // Only the weeks next to the visible one are drawn; the
                     // rest are empty pages until swiped near.
                     Group {
-                        if abs(offset - weekOffset(of: selected)) <= 1 {
-                            weekRow(offset)
+                        if abs(offset - currentOffset) <= 1 {
+                            weekRow(offset, tasksByDay: weekTasksByDay)
                         } else {
                             Color.clear
                         }
@@ -225,22 +234,22 @@ package struct CalendarView: View {
         )
     }
 
-    private func weekRow(_ offset: Int) -> some View {
-        let start = Calendar.current.date(byAdding: .day, value: 7 * offset, to: Self.thisWeekStart) ?? Self.thisWeekStart
+    private func weekRow(_ offset: Int, tasksByDay: [Date: [PlanTask]]) -> some View {
+        let cal = Calendar.current
+        let start = cal.date(byAdding: .day, value: 7 * offset, to: Self.thisWeekStart) ?? Self.thisWeekStart
         let days = PlanSchedule.week(containing: start)
         return HStack(spacing: 0) {
             ForEach(days, id: \.self) { day in
-                dayCell(day)
+                dayCell(day, planned: tasksByDay[cal.startOfDay(for: day)] ?? [])
             }
         }
         .padding(.horizontal, AmgiSpacing.sm)
     }
 
-    private func dayCell(_ day: Date) -> some View {
+    private func dayCell(_ day: Date, planned: [PlanTask]) -> some View {
         let cal = Calendar.current
         let isSelected = cal.isDate(day, inSameDayAs: selected)
         let isToday = cal.isDateInToday(day)
-        let planned = model.plannedTasks(on: day)
         let colors = Array(Set(planned.compactMap { model.tag(for: $0)?.id })).sorted().prefix(3)
         let hasTasks = !planned.isEmpty
         let selectedFill = colorScheme == .dark ? palette.accent.opacity(0.24) : palette.accent

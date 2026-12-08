@@ -296,4 +296,177 @@ struct QBankIndexExtractorTests {
         #expect(updatedFrac > initialFrac)
         #expect(PlanMath.overallFraction(in: PlanState(settings: PlanSettings(), syllabus: PlanSyllabus(subjects: [subject]), progress: progress)) == updatedFrac)
     }
+
+    @Test func classifyScreenSeparatesListSchemaAndTransitions() {
+        let listFrame: [LectureOCRLine] = [
+            LectureOCRLine(text: "Medicine", minX: 0.45, minY: 0.05, maxX: 0.55, maxY: 0.08),
+            LectureOCRLine(text: "All  Paused  Completed  Unattempted", minX: 0.20, minY: 0.12, maxX: 0.72, maxY: 0.15),
+            LectureOCRLine(text: "1", minX: 0.18, minY: 0.25, maxX: 0.20, maxY: 0.27),
+            LectureOCRLine(text: "Hypertension", minX: 0.30, minY: 0.23, maxX: 0.56, maxY: 0.25),
+            LectureOCRLine(text: "4.6 | 15 MCQs", minX: 0.30, minY: 0.26, maxX: 0.45, maxY: 0.28),
+        ]
+        #expect(QBankIndexExtractor.classifyScreen(from: listFrame) == .moduleList)
+
+        let schemaFrame: [LectureOCRLine] = [
+            LectureOCRLine(text: "Evaluation of Diarrhea", minX: 0.35, minY: 0.06, maxX: 0.65, maxY: 0.08),
+            LectureOCRLine(text: "SCHEMA NEW", minX: 0.14, minY: 0.32, maxX: 0.32, maxY: 0.35),
+            LectureOCRLine(text: "Osmotic vs secretory diarrhea 3/5 >", minX: 0.14, minY: 0.42, maxX: 0.85, maxY: 0.44),
+        ]
+        #expect(QBankIndexExtractor.classifyScreen(from: schemaFrame) == .schemaDetail)
+
+        let splitTransition = listFrame + schemaFrame
+        #expect(QBankIndexExtractor.classifyScreen(from: splitTransition) == .transitionOrIgnored)
+
+        let slidSchema: [LectureOCRLine] = [
+            LectureOCRLine(text: "SCHEMA NEW", minX: 0.48, minY: 0.32, maxX: 0.66, maxY: 0.35),
+            LectureOCRLine(text: "Osmotic diarrhea 2/5 >", minX: 0.48, minY: 0.42, maxX: 0.90, maxY: 0.44),
+        ]
+        #expect(QBankIndexExtractor.classifyScreen(from: slidSchema) == .transitionOrIgnored)
+
+        let slidList: [LectureOCRLine] = [
+            LectureOCRLine(text: "All", minX: 0.02, minY: 0.12, maxX: 0.06, maxY: 0.15),
+            LectureOCRLine(text: "Completed", minX: 0.08, minY: 0.12, maxX: 0.13, maxY: 0.15),
+            LectureOCRLine(text: "Hypertension", minX: 0.03, minY: 0.23, maxX: 0.12, maxY: 0.25),
+            LectureOCRLine(text: "4.6 | 15 MCQs", minX: 0.03, minY: 0.26, maxX: 0.12, maxY: 0.28),
+        ]
+        #expect(QBankIndexExtractor.classifyScreen(from: slidList) == .transitionOrIgnored)
+    }
+
+    @Test func extractEntriesHandlesGeneralFilterCroppingThumbnailsAndCompletionDate() {
+        let lines: [LectureOCRLine] = [
+            LectureOCRLine(text: "Medicine", minX: 0.44, minY: 0.05, maxX: 0.56, maxY: 0.08),
+            LectureOCRLine(text: "All  Paused  Completed  Unattempted  Free", minX: 0.18, minY: 0.12, maxX: 0.78, maxY: 0.15),
+            // Translucent sliver scrolled behind filter bar (must be cropped)
+            LectureOCRLine(text: "Partially Hidden Title", minX: 0.30, minY: 0.145, maxX: 0.58, maxY: 0.16),
+            // GENERAL section header
+            LectureOCRLine(text: "GENERAL", minX: 0.18, minY: 0.18, maxX: 0.30, maxY: 0.20),
+            // Card 1: paused/thumbnail badge inside left icon strip + 67% score + Completed on line
+            LectureOCRLine(text: "1", minX: 0.18, minY: 0.24, maxX: 0.20, maxY: 0.26),
+            LectureOCRLine(text: "PAUS", minX: 0.23, minY: 0.25, maxX: 0.27, maxY: 0.27),
+            LectureOCRLine(text: "Febrile Neutropenia", minX: 0.30, minY: 0.23, maxX: 0.56, maxY: 0.25),
+            LectureOCRLine(text: "4.5 | 15 MCQs · 67%", minX: 0.30, minY: 0.26, maxX: 0.52, maxY: 0.28),
+            LectureOCRLine(text: "Completed on 05 Dec 2026", minX: 0.30, minY: 0.288, maxX: 0.56, maxY: 0.305),
+            // Card 2 right below Card 1 (must NOT pull Card 1's date into its title)
+            LectureOCRLine(text: "2", minX: 0.18, minY: 0.35, maxX: 0.20, maxY: 0.37),
+            LectureOCRLine(text: "Fluid and Electrolyte", minX: 0.30, minY: 0.33, maxX: 0.55, maxY: 0.348),
+            LectureOCRLine(text: "Imbalance", minX: 0.30, minY: 0.352, maxX: 0.44, maxY: 0.37),
+            LectureOCRLine(text: "4.6 | 18 MCQs", minX: 0.30, minY: 0.38, maxX: 0.45, maxY: 0.40),
+        ]
+
+        let extracted = QBankIndexExtractor.extractEntries(from: lines, cropScrollingEdges: true)
+        #expect(extracted.count == 2)
+        #expect(extracted[0].number == 1)
+        #expect(extracted[0].title == "Febrile Neutropenia")
+        #expect(extracted[0].systemName == "General")
+        #expect(extracted[0].questionCount == 15)
+        #expect(extracted[0].solvedCount == 10)
+        #expect(extracted[0].isCompleted == true)
+        #expect(extracted[0].completedDateText == "Completed on 05 Dec 2026")
+
+        #expect(extracted[1].number == 2)
+        #expect(extracted[1].title == "Fluid and Electrolyte Imbalance")
+        #expect(extracted[1].questionCount == 18)
+
+        let schemaOnlyFrame: [LectureOCRLine] = [
+            LectureOCRLine(text: "SCHEMA NEW", minX: 0.14, minY: 0.30, maxX: 0.34, maxY: 0.33),
+            LectureOCRLine(text: "18 MCQs", minX: 0.14, minY: 0.20, maxX: 0.30, maxY: 0.22),
+            LectureOCRLine(text: "Osmotic Diarrhea 4/5 >", minX: 0.14, minY: 0.42, maxX: 0.85, maxY: 0.44),
+        ]
+        #expect(QBankIndexExtractor.extractEntries(from: schemaOnlyFrame, cropScrollingEdges: true).isEmpty)
+    }
+
+    @Test func extractSchemaSupportsAssistiveTouchContinuationsMultiWordSubjectsAndReview() throws {
+        // Scrolled continuation frame where AssistiveTouch completely occludes the top navTitle.
+        let continuationLines: [LectureOCRLine] = [
+            LectureOCRLine(text: "Clostridioides difficile colitis 3/4 >", minX: 0.14, minY: 0.20, maxX: 0.85, maxY: 0.22),
+            LectureOCRLine(text: "Malabsorption workup 2/3 >", minX: 0.14, minY: 0.30, maxX: 0.85, maxY: 0.32),
+            LectureOCRLine(text: "REVIEW", minX: 0.42, minY: 0.88, maxX: 0.58, maxY: 0.91),
+        ]
+        let contSchema = try #require(
+            QBankIndexExtractor.extractSchema(
+                from: continuationLines,
+                activeModuleTitle: "Evaluation of Diarrhea",
+                knownSubjectName: "Medicine"
+            )
+        )
+        #expect(contSchema.moduleTitle == "Evaluation of Diarrhea")
+        #expect(contSchema.isCompleted == true)
+        #expect(contSchema.schemaTopics == ["Clostridioides Difficile Colitis", "Malabsorption Workup"])
+
+        // Multi-word subject label + single-word module title + medical acronyms.
+        let surgerySchemaLines: [LectureOCRLine] = [
+            LectureOCRLine(text: "General Surgery", minX: 0.14, minY: 0.12, maxX: 0.38, maxY: 0.14),
+            LectureOCRLine(text: "Lymphomas", minX: 0.14, minY: 0.16, maxX: 0.34, maxY: 0.19),
+            LectureOCRLine(text: "14 MCQs", minX: 0.14, minY: 0.22, maxX: 0.30, maxY: 0.24),
+            LectureOCRLine(text: "SCHEMA NEW", minX: 0.14, minY: 0.30, maxX: 0.34, maxY: 0.33),
+            LectureOCRLine(text: "MALT lymphoma 2/3 >", minX: 0.14, minY: 0.42, maxX: 0.80, maxY: 0.44),
+            LectureOCRLine(text: "ALL subtypes 1/2 >", minX: 0.14, minY: 0.50, maxX: 0.80, maxY: 0.52),
+        ]
+        let surgerySchema = try #require(
+            QBankIndexExtractor.extractSchema(
+                from: surgerySchemaLines,
+                knownSubjectName: "Surgery"
+            )
+        )
+        #expect(surgerySchema.subjectName == "General Surgery")
+        #expect(surgerySchema.moduleTitle == "Lymphomas")
+        #expect(surgerySchema.schemaTopics == ["MALT Lymphoma", "ALL Subtypes"])
+    }
+
+    @Test func medicalTitleCaseAcronymsAndCovidSystemMapping() {
+        #expect(SyllabusBuilder.medicalTitleCase("covid 19 and wpw with avrt or avnrt") == "COVID 19 and WPW with AVRT or AVNRT")
+        #expect(SyllabusBuilder.medicalTitleCase("malt lymphoma and hcm vs pad") == "MALT Lymphoma and HCM vs PAD")
+        #expect(SyllabusBuilder.medicalTitleCase("pfts in osas and sah with gcs") == "PFTs in OSAS and SAH with GCS")
+        #expect(SyllabusBuilder.medicalTitleCase("acute ALL in children") == "Acute ALL in Children")
+        #expect(SyllabusBuilder.medicalTitleCase("allergic diseases of all organs") == "Allergic Diseases of All Organs")
+
+        let subject = PlanSubject(
+            id: "med",
+            name: "Medicine",
+            source: .tags,
+            systems: [
+                PlanSystem(id: "sys-id", name: "Infectious Diseases", chapters: []),
+                PlanSystem(id: "sys-resp", name: "Respiratory System", chapters: []),
+            ]
+        )
+        #expect(SyllabusBuilder.matchSystemID(forQBankSystemName: "COVID 19", in: subject) == "sys-id")
+    }
+
+    @Test func schemaSearchTermsAndLexicalScoringRankBestLectures() {
+        let terms = QBankIndexExtractor.schemaSearchTerms(from: "WPW Syndrome (AVRT)")
+        #expect(terms.contains("WPW Syndrome"))
+        #expect(terms.contains("AVRT"))
+
+        let subject = PlanSubject(
+            id: "med",
+            name: "Medicine",
+            source: .tags,
+            systems: [
+                PlanSystem(
+                    id: "sys-renal",
+                    name: "Nephrology",
+                    chapters: [
+                        PlanChapter(id: "c-glom", name: "03 Glomerular Diseases & Nephrotic Syndrome"),
+                        PlanChapter(id: "c-uti", name: "07 Urinary Tract Infection"),
+                    ]
+                ),
+                PlanSystem(
+                    id: "sys-cvs",
+                    name: "Cardiology",
+                    chapters: [
+                        PlanChapter(id: "c-hf", name: "01 Heart Failure"),
+                    ]
+                ),
+            ]
+        )
+
+        let scores = QBankIndexExtractor.scoreSchemaAgainstChapterTitles(
+            moduleTitle: "Diseases of Renal System",
+            schemaTopics: ["Minimal Change Disease", "Glomerular Basement Membrane", "Nephrotic Syndrome"],
+            in: subject,
+            preferredSystemID: "sys-renal"
+        )
+        #expect((scores["c-glom"] ?? 0) > (scores["c-uti"] ?? 0))
+        #expect(scores["c-hf"] == nil || (scores["c-glom"] ?? 0) > (scores["c-hf"] ?? 0))
+    }
 }

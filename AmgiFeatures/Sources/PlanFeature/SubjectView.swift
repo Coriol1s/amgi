@@ -134,7 +134,12 @@ struct SubjectView: View {
                         }
                     }
                 }
-                .task(id: subject.id) { await model.loadCardCounts(for: subject) }
+                .task(id: subject.id) {
+                    await model.loadCardCounts(for: subject, prioritizedSystemIDs: expanded)
+                }
+                .onChange(of: expanded) { _, newExpanded in
+                    Task { await model.loadCardCounts(for: subject, prioritizedSystemIDs: newExpanded) }
+                }
                 .onAppear {
                     if expanded.isEmpty,
                        let next = model.nextVideo,
@@ -283,7 +288,7 @@ struct SubjectView: View {
 
     @ViewBuilder
     private func lecturesSections(_ subject: PlanSubject) -> some View {
-        let dupGroups = SyllabusBuilder.duplicateGroupCount(in: subject)
+        let dupGroups = model.lectureDuplicateCount(for: subject)
         if dupGroups > 0 {
             Section {
                 HStack(spacing: AmgiSpacing.sm) {
@@ -338,13 +343,23 @@ struct SubjectView: View {
             .listRowInsets(EdgeInsets())
         }
 
+        let linkedByChapter: [String: [PlanQBankModule]] = {
+            var map: [String: [PlanQBankModule]] = [:]
+            for mod in subject.qbankModules {
+                for cid in mod.linkedChapterIDs {
+                    map[cid, default: []].append(mod)
+                }
+            }
+            return map
+        }()
+
         ForEach(subject.systems) { system in
             let rows = filteredChapters(in: system)
             if !rows.isEmpty {
                 Section {
                     DisclosureGroup(isExpanded: binding(for: system.id)) {
                         ForEach(rows) { chapter in
-                            chapterRow(chapter, in: subject)
+                            chapterRow(chapter, in: subject, linkedModules: linkedByChapter[chapter.id] ?? [])
                         }
                     } label: {
                         systemLabel(system, in: subject)
@@ -388,8 +403,9 @@ struct SubjectView: View {
                 .padding(.vertical, AmgiSpacing.xs)
             }
         } else {
-            let dupModules = QBankIndexExtractor.duplicateModuleGroupCount(in: subject)
-            let noisyModules = QBankIndexExtractor.suspiciousModuleCount(in: subject)
+            let health = model.qbankHealth(for: subject)
+            let dupModules = health.duplicates
+            let noisyModules = health.noisy
             if dupModules > 0 || noisyModules > 0 {
                 Section {
                     HStack(spacing: AmgiSpacing.sm) {
@@ -413,11 +429,12 @@ struct SubjectView: View {
                 }
             }
 
+            let systemNameByID = Dictionary(uniqueKeysWithValues: subject.systems.map { ($0.id, $0.name) })
             let grouped = groupedQBankModules(subject.qbankModules)
             ForEach(grouped) { group in
                 Section {
                     ForEach(group.modules) { mod in
-                        qbankRow(mod, in: subject)
+                        qbankRow(mod, in: subject, systemNameByID: systemNameByID)
                     }
                 } header: {
                     Text(group.system)
@@ -464,12 +481,14 @@ struct SubjectView: View {
         return order.map { QBankModuleGroup(system: $0, modules: bySys[$0] ?? []) }
     }
 
-    private func qbankRow(_ mod: PlanQBankModule, in subject: PlanSubject) -> some View {
+    private func qbankRow(
+        _ mod: PlanQBankModule,
+        in subject: PlanSubject,
+        systemNameByID: [String: String]
+    ) -> some View {
         let mp = model.qbankProgress(mod.id)
         let isDone = model.isQBankModuleDone(mod)
-        let mappedSysName = subject.resolvedSystemID(for: mod).flatMap { sid in
-            subject.systems.first(where: { $0.id == sid })?.name
-        }
+        let mappedSysName = subject.resolvedSystemID(for: mod).flatMap { systemNameByID[$0] }
 
         return HStack(spacing: AmgiSpacing.sm) {
             VStack(alignment: .leading, spacing: 3) {
@@ -503,7 +522,8 @@ struct SubjectView: View {
                     if !mod.schemaTopics.isEmpty {
                         Text("\(mod.schemaTopics.count) schema")
                             .foregroundStyle(palette.cardStateMature)
-                    } else if !mod.linkedChapterIDs.isEmpty {
+                    }
+                    if !mod.linkedChapterIDs.isEmpty {
                         Text("\(mod.linkedChapterIDs.count) lecture\(mod.linkedChapterIDs.count == 1 ? "" : "s")")
                             .foregroundStyle(palette.info)
                     }
@@ -601,10 +621,13 @@ struct SubjectView: View {
         return "\(h)h \(m)m"
     }
 
-    private func chapterRow(_ chapter: PlanChapter, in subject: PlanSubject) -> some View {
+    private func chapterRow(
+        _ chapter: PlanChapter,
+        in subject: PlanSubject,
+        linkedModules: [PlanQBankModule]
+    ) -> some View {
         let p = model.progress(chapter.id)
         let cards = model.chapterCards[chapter.id]
-        let linkedModules = subject.qbankModules.filter { $0.linkedChapterIDs.contains(chapter.id) }
         let hideChapterQBank = subject.usesIndependentQBank
 
         return HStack(spacing: AmgiSpacing.xs) {

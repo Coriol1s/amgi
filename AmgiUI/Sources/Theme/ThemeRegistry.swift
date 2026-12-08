@@ -16,19 +16,27 @@ public final class ThemeRegistry: Sendable {
     public static let shared = ThemeRegistry()
 
     private let themesByID: [String: PaletteData]
-    private let fallback: PaletteData
+    private let sortedThemes: [PaletteData]
+    private let resolvedPalettes: [String: (light: Palette, dark: Palette)]
+    private let resolvedFallback: (light: Palette, dark: Palette)
 
     /// Defaults to scanning `Bundle.module/themes/*.json`. Pass an
     /// override array for tests that want explicit fixtures.
     public init(bundleThemes: [PaletteData]? = nil) {
         let loaded = bundleThemes ?? Self.loadFromBundle()
         var byID = [String: PaletteData](minimumCapacity: loaded.count)
+        var resolved = [String: (light: Palette, dark: Palette)](minimumCapacity: loaded.count)
         for data in loaded {
             byID[data.id] = data
+            resolved[data.id] = (data.resolve(scheme: .light), data.resolve(scheme: .dark))
         }
         self.themesByID = byID
+        self.sortedThemes = Self.sortThemes(Array(byID.values))
+        self.resolvedPalettes = resolved
         // The fallback is midnight_study, minimal, or the first bundled theme.
-        self.fallback = byID["midnight_study"] ?? byID["minimal"] ?? loaded.first ?? Self.emergencyFallback()
+        let fallbackData = byID["midnight_study"] ?? byID["minimal"] ?? loaded.first ?? Self.emergencyFallback()
+        self.resolvedFallback = resolved[fallbackData.id]
+            ?? (fallbackData.resolve(scheme: .light), fallbackData.resolve(scheme: .dark))
     }
 
     private static let displayOrder: [String] = [
@@ -44,10 +52,10 @@ public final class ThemeRegistry: Sendable {
         "vivid",
     ]
 
-    public func allThemes() -> [PaletteData] {
-        themesByID.values.sorted { a, b in
-            let ia = Self.displayOrder.firstIndex(of: a.id)
-            let ib = Self.displayOrder.firstIndex(of: b.id)
+    private static func sortThemes(_ themes: [PaletteData]) -> [PaletteData] {
+        themes.sorted { a, b in
+            let ia = displayOrder.firstIndex(of: a.id)
+            let ib = displayOrder.firstIndex(of: b.id)
             switch (ia, ib) {
             case let (x?, y?): return x < y
             case (_?, nil): return true
@@ -57,9 +65,13 @@ public final class ThemeRegistry: Sendable {
         }
     }
 
+    public func allThemes() -> [PaletteData] {
+        sortedThemes
+    }
+
     public func palette(id: ThemeID, scheme: ColorScheme) -> Palette {
-        let data = themesByID[id.rawValue] ?? fallback
-        return data.resolve(scheme: scheme)
+        let pair = resolvedPalettes[id.rawValue] ?? resolvedFallback
+        return scheme == .dark ? pair.dark : pair.light
     }
 
     // MARK: - Bundle loading

@@ -35,7 +35,8 @@ package struct PlanStatsView: View {
         self.onStudyDeck = onStudyDeck
     }
 
-    @State private var model = PlanModel()
+    @State private var model = PlanModel.shared
+    @State private var loadedKey: UUID?
     @State private var reviewTotals: [Int] = []
     @State private var rounds: [RoundFraction] = []
     @State private var studyTotals: FocusStudyTotals = .zero
@@ -66,7 +67,7 @@ package struct PlanStatsView: View {
         }
         .background(palette.background)
         .task(id: refreshID) { await load() }
-        .sheet(isPresented: $showSettings, onDismiss: { Task { await load() } }) {
+        .sheet(isPresented: $showSettings, onDismiss: { Task { await load(force: true) } }) {
             NavigationStack {
                 PlanSettingsView(model: model, isFirstRun: false)
             }
@@ -79,8 +80,12 @@ package struct PlanStatsView: View {
             : [GridItem(.flexible())]
     }
 
-    private func load() async {
-        await model.load()
+    private func load(force: Bool = false) async {
+        guard force || loadedKey != refreshID else { return }
+        loadedKey = refreshID
+        if !model.loaded || force {
+            await model.load()
+        }
         if let graphs = try? await statsClient.fetchGraphs("", 84) {
             reviewTotals = StreakCalculator.lastNDaysTotals(reviews: graphs.reviews.count, days: 84)
         }
@@ -141,6 +146,12 @@ package struct PlanStatsView: View {
         var counts = [Int](repeating: 0, count: days)
         for p in model.state.progress.chapters.values {
             for date in [p.video, p.qbank, p.notes, p.flashcards].compactMap({ $0 }) {
+                let offset = PlanMath.days(from: date, to: today)
+                if offset >= 0, offset < days { counts[days - 1 - offset] += 1 }
+            }
+        }
+        for qm in model.state.progress.qbankModules.values {
+            if let date = qm.completedAt {
                 let offset = PlanMath.days(from: date, to: today)
                 if offset >= 0, offset < days { counts[days - 1 - offset] += 1 }
             }

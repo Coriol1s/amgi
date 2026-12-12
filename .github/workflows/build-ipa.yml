@@ -76,13 +76,6 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-rust-1.95-
 
-      - name: Install Homebrew dependencies
-        run: |
-          brew install protobuf swift-protobuf
-
-      - name: Install mise tools
-        uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
-
       - name: Key the Anki engine build
         id: engine-key
         run: |
@@ -94,6 +87,26 @@ jobs:
         with:
           path: AnkiRustLib.xcframework
           key: ${{ steps.engine-key.outputs.key }}
+
+      - name: Check whether protobuf generation is needed
+        id: proto-check
+        run: |
+          PROTO_COUNT=$(ls anki-upstream/proto/anki/*.proto 2>/dev/null | wc -l | tr -d ' ')
+          SWIFT_COUNT=$(ls Sources/AnkiProto/*.pb.swift 2>/dev/null | wc -l | tr -d ' ')
+          echo "Found $PROTO_COUNT .proto files and $SWIFT_COUNT committed .pb.swift files"
+          if [ "$PROTO_COUNT" -gt 0 ] && [ "$PROTO_COUNT" -eq "$SWIFT_COUNT" ]; then
+            echo "needs_protos=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "needs_protos=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Homebrew dependencies
+        if: steps.engine-cache.outputs.cache-hit != 'true' || steps.proto-check.outputs.needs_protos == 'true'
+        run: |
+          brew install protobuf swift-protobuf
+
+      - name: Install mise tools
+        uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
 
       - name: Build Rust XCFramework
         if: steps.engine-cache.outputs.cache-hit != 'true'
@@ -120,6 +133,7 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-rust-1.95-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Generate Swift protobuf types
+        if: steps.engine-cache.outputs.cache-hit != 'true' || steps.proto-check.outputs.needs_protos == 'true'
         run: |
           chmod +x ./scripts/generate-protos.sh
           ./scripts/generate-protos.sh

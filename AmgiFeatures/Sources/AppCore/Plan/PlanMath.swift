@@ -1006,37 +1006,334 @@ public enum PlanMath {
         return max(5, fallbackMinutesPerChapter)
     }
 
+    private static let qbankLexicalStopWords: Set<String> = [
+        "of", "and", "the", "in", "to", "for", "with", "on", "a", "an",
+        "part", "video", "qbank", "module", "disorders", "disorder", "diseases",
+        "disease", "principles", "general", "clinical", "features", "management",
+        "overview", "introduction", "system", "medicine", "syndrome", "syndromes",
+    ]
+
+    private static func qbankLexicalTokens(_ raw: String) -> Set<String> {
+        let stripped = SyllabusBuilder.stripLeadingNumber(raw).lowercased()
+        let parts = stripped.components(separatedBy: CharacterSet.alphanumerics.inverted)
+        return Set(parts.filter { $0.count >= 4 && !qbankLexicalStopWords.contains($0) })
+    }
+
+    /// Ranks undone independent QBank modules by strict relevance to lectures already watched,
+    /// scheduled on the target day, or present as Plan Day options. Irrelevant linked modules
+    /// are excluded unless `includeUnrelated` is `true` (e.g. Swap / manual QBank picker).
+    public static func relevantQBankCandidates(
+        in state: PlanState,
+        scheduledChapterIDs: Set<String>,
+        selectedDraftChapterIDs: Set<String>,
+        optionDraftChapterIDs: Set<String>,
+        activeSystemKeys: Set<String>,
+        excludeModuleIDs: Set<String> = [],
+        includeUnrelated: Bool = false
+    ) -> [RankedQBankCandidate] {
+        var watchedDates: [String: Date] = [:]
+        var watchedOrPlannedBySystem: [String: Set<String>] = [:]
+        let plannedOrSelected = scheduledChapterIDs.union(selectedDraftChapterIDs)
+
+        for subject in state.syllabus.subjects {
+            for system in subject.systems {
+                for chapter in system.chapters {
+                    if let videoDate = state.progress[chapter.id].video {
+                        watchedDates[chapter.id] = videoDate
+                    }
+                    if state.progress[chapter.id].video != nil
+                        || plannedOrSelected.contains(chapter.id)
+                        || optionDraftChapterIDs.contains(chapter.id) {
+                        watchedOrPlannedBySystem["\(subject.id)|\(system.id)", default: []]
+                            .formUnion(qbankLexicalTokens(chapter.name))
+                    }
+                }
+            }
+        }
+
+        let watchedIDs = Set(watchedDates.keys)
+
+        func isUndone(_ mod: PlanQBankModule, in progress: PlanProgress) -> Bool {
+            let mp = progress[qbankModule: mod.id]
+            let linkedDone = !mod.linkedChapterIDs.isEmpty
+                && mod.linkedChapterIDs.allSatisfy { progress[$0].qbank != nil }
+            return !(mp.isDone || linkedDone)
+        }
+
+        struct ScoredEntry {
+            var candidate: RankedQBankCandidate
+            var coverageRatio: Double
+            var isActiveScope: Bool
+            var latestWatchedDate: Date
+            var orderIndex: Int
+        }
+
+        var scored: [ScoredEntry] = []
+        var globalOrder = 0
+
+        for subject in state.syllabus.subjects where subject.usesIndependentQBank {
+            var systemHasAnyLinked: [String: Bool] = [:]
+            for mod in subject.qbankModules where !mod.linkedChapterIDs.isEmpty {
+                let sysKey = subject.resolvedSystemID(for: mod) ?? ""
+                systemHasAnyLinked[sysKey] = true
+            }
+
+            for mod in subject.qbankModules {
+                let orderIdx = globalOrder
+                globalOrder += 1
+                guard !excludeModuleIDs.contains(mod.id), isUndone(mod, in: state.progress) else { continue }
+
+                let resolvedSysID = subject.resolvedSystemID(for: mod)
+                let sysDisplay = subject.systems.first(where: { $0.id == resolvedSysID })?.name
+                    ?? mod.systemName
+                    ?? subject.name
+                let scopeKey = "\(subject.id)|\(resolvedSysID ?? "any")"
+                let isActiveScope = activeSystemKeys.contains(scopeKey)
+                    || activeSystemKeys.contains("\(subject.id)|any")
+
+                let relevance: QBankRelevance
+                let matchedWatched: Int
+                let matchedPlanned: Int
+                let matchedOption: Int
+                let reasonLabel: String?
+                let coverageRatio: Double
+                var latestWatch = Date.distantPast
+
+                if !mod.linkedChapterIDs.isEmpty {
+                    let links = mod.linkedChapterIDs
+                    var wCount = 0
+                    var pCount = 0
+                    var oCount = 0
+                    for cid in links {
+                        if let d = watchedDates[cid] {
+                            wCount += 1
+                            if d > latestWatch { latestWatch = d }
+                        } else if plannedOrSelected.contains(cid) {
+                            pCount += 1
+                        } else if optionDraftChapterIDs.contains(cid) {
+                            oCount += 1
+                        }
+                    }
+                    matchedWatched = wCount
+                    matchedPlanned = pCount
+                    matchedOption = oCount
+
+                    if wCount == links.count {
+                        relevance = .allWatched
+                        coverageRatio = 1.0
+                        reasonLabel = links.count == 1 ? "Ready (lecture watched)" : "Ready (\(wCount) watched)"
+                    } else if wCount + pCount == links.count {
+                        relevance = .coveredByWatchedAndPlanned
+                        coverageRatio = 1.0
+                        reasonLabel = wCount > 0 ? "Ready after planned lecture" : "Matches planned lecture"
+                    } else if wCount + pCount > 0 {
+                        relevance = .partialWatchedOrPlanned
+                        coverageRatio = Double(wCount + pCount) / Double(links.count)
+                        reasonLabel = "Covers \(wCount + pCount)/\(links.count) lectures"
+                    } else if oCount > 0 {
+                        relevance = .matchesDraftOption
+                        coverageRatio = Double(oCount) / Double(links.count)
+                        reasonLabel = "Matches Plan Day lecture"
+                    } else {
+                        relevance = .unrelated
+                        coverageRatio = 0
+                        reasonLabel = nil
+                    }
+                } else {
+                    matchedWatched = 0
+                    matchedPlanned = 0
+                    matchedOption = 0
+                    let sysKey = resolvedSysID ?? ""
+                    let hasLinkedInSystem = systemHasAnyLinked[sysKey] == true
+                    let modTokens = qbankLexicalTokens(mod.title)
+                    let sysTokens = watchedOrPlannedBySystem["\(subject.id)|\(sysKey)"] ?? []
+                    let hasTitleOverlap = !modTokens.isEmpty && !modTokens.isDisjoint(with: sysTokens)
+                    if isActiveScope && (!hasLinkedInSystem || hasTitleOverlap) {
+                        relevance = .unlinkedFallback
+                        coverageRatio = hasTitleOverlap ? 0.5 : 0.0
+                        reasonLabel = hasTitleOverlap ? "Matches active topic" : nil
+                    } else {
+                        relevance = .unrelated
+                        coverageRatio = 0
+                        reasonLabel = nil
+                    }
+                }
+
+                if relevance == .unrelated && !includeUnrelated {
+                    continue
+                }
+
+                let candidate = RankedQBankCandidate(
+                    subjectID: subject.id,
+                    subjectName: subject.name,
+                    systemID: resolvedSysID,
+                    systemName: sysDisplay,
+                    module: mod,
+                    relevance: relevance,
+                    matchedWatchedCount: matchedWatched,
+                    matchedPlannedCount: matchedPlanned,
+                    matchedOptionCount: matchedOption,
+                    reasonLabel: reasonLabel
+                )
+                scored.append(
+                    ScoredEntry(
+                        candidate: candidate,
+                        coverageRatio: coverageRatio,
+                        isActiveScope: isActiveScope,
+                        latestWatchedDate: latestWatch,
+                        orderIndex: orderIdx
+                    )
+                )
+            }
+        }
+
+        return scored.sorted { a, b in
+            if a.candidate.relevance != b.candidate.relevance {
+                return a.candidate.relevance > b.candidate.relevance
+            }
+            if a.coverageRatio != b.coverageRatio {
+                return a.coverageRatio > b.coverageRatio
+            }
+            if a.isActiveScope != b.isActiveScope {
+                return a.isActiveScope
+            }
+            if a.latestWatchedDate != b.latestWatchedDate {
+                return a.latestWatchedDate > b.latestWatchedDate
+            }
+            return a.orderIndex < b.orderIndex
+        }
+        .map(\.candidate)
+    }
+
+    /// Returns the next undone lecture draft item not yet in `excludingChapterIDs`.
+    public static func nextUnscheduledLectureDraft(
+        in state: PlanState,
+        excludingChapterIDs: Set<String>,
+        tags: SubjectTagList,
+        chapterHasCards: (PlanChapter) -> Bool = { !$0.allTags.isEmpty }
+    ) -> PlanDayDraftItem? {
+        let systemItems = nextPerSystem(in: state, chapterHasCards: chapterHasCards)
+        var scopes: [(subject: PlanSubject, system: PlanSystem, preferredChapterID: String?)] = []
+        var seenSystems = Set<String>()
+
+        for item in systemItems {
+            guard let subj = state.syllabus.subjects.first(where: { $0.id == item.subjectID }),
+                  let sys = subj.systems.first(where: { $0.id == item.systemID }) else { continue }
+            if seenSystems.insert(sys.id).inserted {
+                scopes.append((subj, sys, item.chapterID))
+            }
+            if item.isSubjectLevel {
+                for otherSys in subj.systems where seenSystems.insert(otherSys.id).inserted {
+                    scopes.append((subj, otherSys, nil))
+                }
+            }
+        }
+        for subj in state.syllabus.subjects {
+            for sys in subj.systems where seenSystems.insert(sys.id).inserted {
+                scopes.append((subj, sys, nil))
+            }
+        }
+
+        for scope in scopes {
+            let independentQB = scope.subject.usesIndependentQBank
+            var ordered = scope.system.chapters
+            if let pref = scope.preferredChapterID,
+               let idx = ordered.firstIndex(where: { $0.id == pref }), idx > 0 {
+                let ch = ordered.remove(at: idx)
+                ordered.insert(ch, at: 0)
+            }
+            for ch in ordered where !excludingChapterIDs.contains(ch.id) {
+                let p = state.progress[ch.id]
+                let steps = requiredSteps(for: ch, usesIndependentQBank: independentQB, chapterHasCards: chapterHasCards)
+                guard let nextKind = steps.first(where: { !p.isDone($0) }) else { continue }
+                let duration: Int = switch nextKind {
+                case .video:
+                    state.videoDurations[ch.id].map { state.settings.suggestedVideoMinutes(forRawMinutes: $0) } ?? 45
+                case .qbank:
+                    state.settings.calculatorQBankMinutesPerChapter
+                case .flashcards:
+                    25
+                case .notes:
+                    20
+                }
+                return PlanDayDraftItem(
+                    id: "upnext-\(ch.id)-\(nextKind.rawValue)",
+                    title: PlanTask.chapterTitle(ch.name, kind: nextKind),
+                    subtitle: "\(scope.subject.name) › \(scope.system.name) · \(duration)m",
+                    durationMinutes: duration,
+                    subjectTagID: tags.tag(forSubjectName: scope.subject.name)?.id,
+                    chapterID: ch.id,
+                    subjectID: scope.subject.id,
+                    systemID: scope.system.id,
+                    kind: nextKind,
+                    category: .upNext(chapterID: ch.id, kind: nextKind),
+                    isSelectedByDefault: true
+                )
+            }
+        }
+        return nil
+    }
+
     public static func planDayDraft(
         targetDay: Date,
         state: PlanState,
         tasks: PlanTaskList,
         tags: SubjectTagList,
         cardsDue: Int,
+        requiredDailyMinutes: Int? = nil,
         chapterHasCards: (PlanChapter) -> Bool = { !$0.allTags.isEmpty },
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> [PlanDayDraftItem] {
         let dayStart = calendar.startOfDay(for: targetDay)
         let todayStart = calendar.startOfDay(for: now)
+        let isPlanningToday = calendar.isDate(dayStart, inSameDayAs: todayStart)
         let alreadyOnTarget = PlanSchedule.planned(on: dayStart, in: tasks, calendar: calendar)
-        let existingKeys = Set(alreadyOnTarget.compactMap { t -> String? in
+        var existingKeys = Set(alreadyOnTarget.compactMap { t -> String? in
             guard let cid = t.chapterID, let k = t.kind else { return nil }
             return "\(cid)|\(k.rawValue)"
         })
         let existingQBankIDs = Set(alreadyOnTarget.compactMap(\.qbankModuleID))
 
         var items: [PlanDayDraftItem] = []
+        var scheduledChapterIDs = Set(alreadyOnTarget.compactMap(\.chapterID))
+        var scheduledUndoneVideos = 0
+        var scheduledUndoneQBanks = 0
+        for task in alreadyOnTarget where !task.isDone(in: state.progress) {
+            if task.isQBankModuleTask || task.kind == .qbank {
+                scheduledUndoneQBanks += 1
+            } else if task.kind == .video || (task.isChapterTask && task.kind == nil) {
+                scheduledUndoneVideos += 1
+            }
+        }
 
         // 1. Carry-overs
         let carrySource: [PlanTask]
-        if calendar.isDate(dayStart, inSameDayAs: todayStart) {
+        if isPlanningToday {
             carrySource = PlanSchedule.overdue(in: tasks, progress: state.progress, now: now, calendar: calendar)
         } else {
             carrySource = PlanSchedule.tasks(on: todayStart, in: tasks, progress: state.progress, now: now, calendar: calendar)
                 .filter { !$0.isDone(in: state.progress) }
         }
+        var carryOverQBankIDs = Set<String>()
+        var carryOverVideos = 0
+        var carryOverQBanks = 0
         for task in carrySource where !alreadyOnTarget.contains(where: { $0.id == task.id }) {
             let mins = max(15, task.durationMinutes ?? PlanTask.defaultDuration)
+            if let cid = task.chapterID {
+                scheduledChapterIDs.insert(cid)
+                if let k = task.kind {
+                    existingKeys.insert("\(cid)|\(k.rawValue)")
+                }
+            }
+            if let qbID = task.qbankModuleID {
+                carryOverQBankIDs.insert(qbID)
+                carryOverQBanks += 1
+            } else if task.kind == .qbank {
+                carryOverQBanks += 1
+            } else if task.kind == .video {
+                carryOverVideos += 1
+            }
             items.append(
                 PlanDayDraftItem(
                     id: "carry-\(task.id)",
@@ -1058,6 +1355,7 @@ public enum PlanMath {
         for rev in revisions.prefix(2) {
             let key = "\(rev.chapterID)|\(PlanItemKind.notes.rawValue)"
             guard !existingKeys.contains(key) else { continue }
+            existingKeys.insert(key)
             items.append(
                 PlanDayDraftItem(
                     id: "rev-\(rev.chapterID)",
@@ -1092,18 +1390,118 @@ public enum PlanMath {
             )
         }
 
-        // 4. Up Next chapters & System-Aware Independent QBanks
-        let targetDaily = state.settings.dailyStudyMinutes > 0 ? state.settings.dailyStudyMinutes : 240
-        var accumulated = items.reduce(0) { $0 + $1.durationMinutes } + alreadyOnTarget.reduce(0) { $0 + ($1.durationMinutes ?? 30) }
+        // 4. Daily Goal budget + Up Next lectures (sequential within active systems to meet dailyVideoGoal)
+        let doneToday = isPlanningToday ? today(state.progress, now: now, calendar: calendar) : (videos: 0, qbanks: 0)
+        let videoGoal = max(0, state.settings.dailyVideoGoal)
+        let qbankGoal = max(0, state.settings.dailyQBankGoal)
+        let remainingVideoGoal = max(0, videoGoal - (doneToday.videos + scheduledUndoneVideos + carryOverVideos))
+        let remainingQBankGoal = max(0, qbankGoal - (doneToday.qbanks + scheduledUndoneQBanks + carryOverQBanks))
+
+        let studyGoalMinutes = state.settings.dailyStudyMinutes
+        let fallbackMinutes = requiredDailyMinutes.flatMap { $0 > 0 ? $0 : nil } ?? 240
+        let effectiveDailyBudget = studyGoalMinutes > 0 ? studyGoalMinutes : fallbackMinutes
+        let softGoalCeiling = Int((Double(effectiveDailyBudget) * 1.15).rounded())
+
+        var accumulated = items.reduce(0) { $0 + $1.durationMinutes }
+            + alreadyOnTarget.reduce(0) { $0 + ($1.durationMinutes ?? 30) }
 
         let systemItems = nextPerSystem(in: state, chapterHasCards: chapterHasCards)
-        var addedChapters = 0
+
+        struct ChapterStepCandidate {
+            var subject: PlanSubject
+            var system: PlanSystem
+            var chapter: PlanChapter
+            var nextKind: PlanItemKind
+        }
+
+        struct ScopeQueue {
+            var subject: PlanSubject
+            var system: PlanSystem
+            var steps: [ChapterStepCandidate]
+            var nextIndex: Int = 0
+        }
+
+        var scopeQueues: [ScopeQueue] = []
+        var queuedSystemIDs = Set<String>()
+
+        func enqueueSystem(_ subj: PlanSubject, _ sys: PlanSystem, preferredChapterID: String?) {
+            guard seenSystemInsert(sys.id) else { return }
+            let independentQB = subj.usesIndependentQBank
+            var ordered = sys.chapters
+            if let pref = preferredChapterID,
+               let idx = ordered.firstIndex(where: { $0.id == pref }), idx > 0 {
+                let first = ordered.remove(at: idx)
+                ordered.insert(first, at: 0)
+            }
+            var steps: [ChapterStepCandidate] = []
+            for ch in ordered {
+                let p = state.progress[ch.id]
+                let req = requiredSteps(for: ch, usesIndependentQBank: independentQB, chapterHasCards: chapterHasCards)
+                guard let nk = req.first(where: { !p.isDone($0) }) else { continue }
+                let key = "\(ch.id)|\(nk.rawValue)"
+                guard !existingKeys.contains(key) else { continue }
+                steps.append(ChapterStepCandidate(subject: subj, system: sys, chapter: ch, nextKind: nk))
+                if steps.count >= 8 { break }
+            }
+            if !steps.isEmpty {
+                scopeQueues.append(ScopeQueue(subject: subj, system: sys, steps: steps))
+            }
+        }
+
+        func seenSystemInsert(_ id: String) -> Bool {
+            queuedSystemIDs.insert(id).inserted
+        }
+
         for item in systemItems {
-            let key = "\(item.chapterID)|\(item.nextKind.rawValue)"
-            guard !existingKeys.contains(key) else { continue }
-            let duration: Int = switch item.nextKind {
+            guard let subj = state.syllabus.subjects.first(where: { $0.id == item.subjectID }),
+                  let sys = subj.systems.first(where: { $0.id == item.systemID }) else { continue }
+            enqueueSystem(subj, sys, preferredChapterID: item.chapterID)
+            if item.isSubjectLevel {
+                for otherSys in subj.systems {
+                    enqueueSystem(subj, otherSys, preferredChapterID: nil)
+                }
+            }
+        }
+
+        if scopeQueues.isEmpty, let fallback = next(in: state),
+           let loc = state.syllabus.location(of: fallback.chapterID) {
+            enqueueSystem(loc.subject, loc.system, preferredChapterID: fallback.chapterID)
+            for otherSys in loc.subject.systems {
+                enqueueSystem(loc.subject, otherSys, preferredChapterID: nil)
+            }
+        }
+
+        let desiredLectureOptions = min(8, max(remainingVideoGoal + 3, 5))
+        var lectureCandidates: [ChapterStepCandidate] = []
+        var pickedStepKeys = Set<String>()
+
+        while lectureCandidates.count < desiredLectureOptions {
+            var progressed = false
+            for qIdx in scopeQueues.indices {
+                while scopeQueues[qIdx].nextIndex < scopeQueues[qIdx].steps.count {
+                    let cand = scopeQueues[qIdx].steps[scopeQueues[qIdx].nextIndex]
+                    scopeQueues[qIdx].nextIndex += 1
+                    let key = "\(cand.chapter.id)|\(cand.nextKind.rawValue)"
+                    if pickedStepKeys.insert(key).inserted {
+                        lectureCandidates.append(cand)
+                        progressed = true
+                        break
+                    }
+                }
+                if lectureCandidates.count >= desiredLectureOptions { break }
+            }
+            if !progressed { break }
+        }
+
+        var selectedVideos = 0
+        var selectedLegacyQBanks = 0
+        var selectedDraftChapterIDs = Set<String>()
+        var optionDraftChapterIDs = Set<String>()
+
+        for (index, cand) in lectureCandidates.enumerated() {
+            let duration: Int = switch cand.nextKind {
             case .video:
-                state.videoDurations[item.chapterID].map { state.settings.suggestedVideoMinutes(forRawMinutes: $0) } ?? 45
+                state.videoDurations[cand.chapter.id].map { state.settings.suggestedVideoMinutes(forRawMinutes: $0) } ?? 45
             case .qbank:
                 state.settings.calculatorQBankMinutesPerChapter
             case .flashcards:
@@ -1111,70 +1509,60 @@ public enum PlanMath {
             case .notes:
                 20
             }
-            let select = addedChapters == 0 || accumulated + duration <= targetDaily
-            if select { accumulated += duration }
-            addedChapters += 1
+
+            let select: Bool
+            switch cand.nextKind {
+            case .video:
+                if videoGoal > 0 {
+                    select = selectedVideos < remainingVideoGoal
+                        && (selectedVideos == 0 || accumulated + duration <= softGoalCeiling)
+                } else {
+                    select = (qbankGoal == 0 && index == 0 && accumulated + duration <= softGoalCeiling)
+                }
+                if select { selectedVideos += 1 }
+            case .qbank:
+                select = qbankGoal > 0
+                    && selectedLegacyQBanks < remainingQBankGoal
+                    && (selectedLegacyQBanks == 0 || accumulated + duration <= softGoalCeiling)
+                if select { selectedLegacyQBanks += 1 }
+            case .flashcards, .notes:
+                select = accumulated + duration <= softGoalCeiling
+            }
+
+            if select {
+                accumulated += duration
+                selectedDraftChapterIDs.insert(cand.chapter.id)
+            } else {
+                optionDraftChapterIDs.insert(cand.chapter.id)
+            }
+
             items.append(
                 PlanDayDraftItem(
-                    id: "upnext-\(item.chapterID)-\(item.nextKind.rawValue)",
-                    title: PlanTask.chapterTitle(item.chapterName, kind: item.nextKind),
-                    subtitle: "\(item.subjectName) › \(item.systemName) · \(duration)m",
+                    id: "upnext-\(cand.chapter.id)-\(cand.nextKind.rawValue)",
+                    title: PlanTask.chapterTitle(cand.chapter.name, kind: cand.nextKind),
+                    subtitle: "\(cand.subject.name) › \(cand.system.name) · \(duration)m",
                     durationMinutes: duration,
-                    subjectTagID: tags.tag(forSubjectName: item.subjectName)?.id,
-                    chapterID: item.chapterID,
-                    subjectID: item.subjectID,
-                    systemID: item.systemID,
-                    kind: item.nextKind,
-                    category: .upNext(chapterID: item.chapterID, kind: item.nextKind),
+                    subjectTagID: tags.tag(forSubjectName: cand.subject.name)?.id,
+                    chapterID: cand.chapter.id,
+                    subjectID: cand.subject.id,
+                    systemID: cand.system.id,
+                    kind: cand.nextKind,
+                    category: .upNext(chapterID: cand.chapter.id, kind: cand.nextKind),
                     isSelectedByDefault: select
                 )
             )
-            if addedChapters >= 5 { break }
         }
 
-        if addedChapters == 0, let fallback = next(in: state) {
-            let key = "\(fallback.chapterID)|\(fallback.kind.rawValue)"
-            if !existingKeys.contains(key) {
-                let duration = fallback.kind == .video
-                    ? (state.videoDurations[fallback.chapterID].map { state.settings.suggestedVideoMinutes(forRawMinutes: $0) } ?? 45)
-                    : state.settings.calculatorQBankMinutesPerChapter
-                items.append(
-                    PlanDayDraftItem(
-                        id: "fallback-\(fallback.chapterID)-\(fallback.kind.rawValue)",
-                        title: PlanTask.chapterTitle(fallback.chapterName, kind: fallback.kind),
-                        subtitle: "\(fallback.subjectName) › \(fallback.systemName) · \(duration)m",
-                        durationMinutes: duration,
-                        subjectTagID: tags.tag(forSubjectName: fallback.subjectName)?.id,
-                        chapterID: fallback.chapterID,
-                        kind: fallback.kind,
-                        category: .upNext(chapterID: fallback.chapterID, kind: fallback.kind),
-                        isSelectedByDefault: true
-                    )
-                )
-            }
-        }
-
-        // Collect active systems for independent QBank suggestions (up to 2 per active system,
-        // even when modules have zero lecture links).
-        var activeQBankScopes: [(subject: PlanSubject, systemID: String?, systemName: String)] = []
-        var seenScopeKeys = Set<String>()
-
+        // 5. Relevant Independent QBanks (linked to watched, scheduled, or Plan Day lectures)
+        var activeScopeKeys = Set<String>()
         for item in systemItems {
-            guard let subj = state.syllabus.subjects.first(where: { $0.id == item.subjectID }),
-                  subj.usesIndependentQBank else { continue }
-            let scopeKey = "\(subj.id)|\(item.systemID)"
-            if seenScopeKeys.insert(scopeKey).inserted {
-                activeQBankScopes.append((subj, item.systemID, item.systemName))
-            }
+            activeScopeKeys.insert("\(item.subjectID)|\(item.systemID)")
         }
-
-        // Also include recently active systems (videos or QBanks finished in last 14 days)
-        // in independent-QBank subjects that still have QBank wrap-up modules remaining.
         let recentCutoff = calendar.date(byAdding: .day, value: -14, to: now) ?? now
         for subj in state.syllabus.subjects where subj.usesIndependentQBank {
             for sys in subj.systems {
                 let scopeKey = "\(subj.id)|\(sys.id)"
-                guard !seenScopeKeys.contains(scopeKey) else { continue }
+                guard !activeScopeKeys.contains(scopeKey) else { continue }
                 let hadRecentVideo = sys.chapters.contains { ch in
                     [state.progress[ch.id].video, state.progress[ch.id].flashcards]
                         .compactMap { $0 }
@@ -1185,68 +1573,64 @@ public enum PlanMath {
                         && (state.progress[qbankModule: mod.id].completedAt ?? .distantPast) >= recentCutoff
                 }
                 if hadRecentVideo || hadRecentQBank {
-                    seenScopeKeys.insert(scopeKey)
-                    activeQBankScopes.append((subj, sys.id, sys.name))
+                    activeScopeKeys.insert(scopeKey)
                 }
             }
         }
-
-        // Fallback if user has independent QBanks in syllabus but hasn't pinned/started a chapter yet
-        if activeQBankScopes.isEmpty {
+        if activeScopeKeys.isEmpty {
             for subj in state.syllabus.subjects where subj.usesIndependentQBank {
-                let scopeKey = "\(subj.id)|any"
-                if seenScopeKeys.insert(scopeKey).inserted {
-                    activeQBankScopes.append((subj, nil, subj.name))
-                }
+                activeScopeKeys.insert("\(subj.id)|any")
             }
         }
 
-        let qbankCap = max(2, state.settings.dailyQBankGoal + 1)
-        var pickedQBankIDs = existingQBankIDs
-        var addedQBanks = 0
+        let rankedQBanks = relevantQBankCandidates(
+            in: state,
+            scheduledChapterIDs: scheduledChapterIDs,
+            selectedDraftChapterIDs: selectedDraftChapterIDs,
+            optionDraftChapterIDs: optionDraftChapterIDs,
+            activeSystemKeys: activeScopeKeys,
+            excludeModuleIDs: existingQBankIDs.union(carryOverQBankIDs),
+            includeUnrelated: false
+        )
 
-        for scope in activeQBankScopes {
-            let candidates = candidateQBankModules(
-                for: scope.subject,
-                systemID: scope.systemID,
-                progress: state.progress
-            ).filter { !pickedQBankIDs.contains($0.id) }
-
-            for mod in candidates.prefix(2) {
-                guard addedQBanks < qbankCap else { break }
-                pickedQBankIDs.insert(mod.id)
-                let duration = estimatedQBankMinutes(for: mod, fallbackMinutesPerChapter: state.settings.calculatorQBankMinutesPerChapter)
-                let resolvedSysID = scope.subject.resolvedSystemID(for: mod) ?? scope.systemID
-                let sysDisplay = scope.subject.systems.first(where: { $0.id == resolvedSysID })?.name
-                    ?? mod.systemName
-                    ?? scope.systemName
-                let countText = mod.questionCount > 0 ? " · \(mod.questionCount) MCQs" : ""
-                let select = addedQBanks < max(1, state.settings.dailyQBankGoal) && (addedQBanks == 0 || accumulated + duration <= targetDaily)
-                if select { accumulated += duration }
-                addedQBanks += 1
-                items.append(
-                    PlanDayDraftItem(
-                        id: "sysqbank-\(mod.id)",
-                        title: PlanTask.qbankModuleTitle(mod.title),
-                        subtitle: "\(scope.subject.name) › \(sysDisplay)\(countText) · \(duration)m",
-                        durationMinutes: duration,
-                        subjectTagID: tags.tag(forSubjectName: scope.subject.name)?.id,
-                        chapterID: nil,
-                        qbankModuleID: mod.id,
-                        subjectID: scope.subject.id,
-                        systemID: resolvedSysID,
-                        kind: .qbank,
-                        category: .systemQBank(
-                            subjectID: scope.subject.id,
-                            systemID: resolvedSysID,
-                            moduleID: mod.id,
-                            questionCount: mod.questionCount
-                        ),
-                        isSelectedByDefault: select
-                    )
-                )
+        let qbankDisplayCap = min(6, max(remainingQBankGoal + 2, 3))
+        var selectedQBanks = selectedLegacyQBanks
+        for cand in rankedQBanks.prefix(qbankDisplayCap) {
+            let mod = cand.module
+            let duration = estimatedQBankMinutes(for: mod, fallbackMinutesPerChapter: state.settings.calculatorQBankMinutesPerChapter)
+            let eligibleForAutoSelect = cand.relevance >= .partialWatchedOrPlanned || cand.relevance == .unlinkedFallback
+            let select = qbankGoal > 0
+                && selectedQBanks < remainingQBankGoal
+                && eligibleForAutoSelect
+                && (selectedQBanks == 0 || accumulated + duration <= softGoalCeiling)
+            if select {
+                accumulated += duration
+                selectedQBanks += 1
             }
-            if addedQBanks >= qbankCap { break }
+
+            let reasonText = cand.reasonLabel.map { " · \($0)" } ?? ""
+            let countText = mod.questionCount > 0 ? " · \(mod.questionCount) MCQs" : ""
+            items.append(
+                PlanDayDraftItem(
+                    id: "sysqbank-\(mod.id)",
+                    title: PlanTask.qbankModuleTitle(mod.title),
+                    subtitle: "\(cand.subjectName) › \(cand.systemName)\(reasonText)\(countText) · \(duration)m",
+                    durationMinutes: duration,
+                    subjectTagID: tags.tag(forSubjectName: cand.subjectName)?.id,
+                    chapterID: nil,
+                    qbankModuleID: mod.id,
+                    subjectID: cand.subjectID,
+                    systemID: cand.systemID,
+                    kind: .qbank,
+                    category: .systemQBank(
+                        subjectID: cand.subjectID,
+                        systemID: cand.systemID,
+                        moduleID: mod.id,
+                        questionCount: mod.questionCount
+                    ),
+                    isSelectedByDefault: select
+                )
+            )
         }
 
         return items
@@ -1390,6 +1774,57 @@ public struct EveningPayoff: Sendable, Equatable {
     public var completedTodayCount: Int
 }
 
+public enum QBankRelevance: Int, Sendable, Equatable, Comparable {
+    case unrelated = 0
+    case unlinkedFallback = 1
+    case matchesDraftOption = 2
+    case partialWatchedOrPlanned = 3
+    case coveredByWatchedAndPlanned = 4
+    case allWatched = 5
+
+    public static func < (lhs: Self, rhs: Self) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+}
+
+public struct RankedQBankCandidate: Sendable, Equatable, Identifiable {
+    public var id: String { module.id }
+    public var subjectID: String
+    public var subjectName: String
+    public var systemID: String?
+    public var systemName: String
+    public var module: PlanQBankModule
+    public var relevance: QBankRelevance
+    public var matchedWatchedCount: Int
+    public var matchedPlannedCount: Int
+    public var matchedOptionCount: Int
+    public var reasonLabel: String?
+
+    public init(
+        subjectID: String,
+        subjectName: String,
+        systemID: String?,
+        systemName: String,
+        module: PlanQBankModule,
+        relevance: QBankRelevance,
+        matchedWatchedCount: Int,
+        matchedPlannedCount: Int,
+        matchedOptionCount: Int,
+        reasonLabel: String?
+    ) {
+        self.subjectID = subjectID
+        self.subjectName = subjectName
+        self.systemID = systemID
+        self.systemName = systemName
+        self.module = module
+        self.relevance = relevance
+        self.matchedWatchedCount = matchedWatchedCount
+        self.matchedPlannedCount = matchedPlannedCount
+        self.matchedOptionCount = matchedOptionCount
+        self.reasonLabel = reasonLabel
+    }
+}
+
 public struct PlanDayDraftItem: Sendable, Equatable, Identifiable {
     public enum Category: Sendable, Equatable {
         case carryOver(taskID: String)
@@ -1397,6 +1832,7 @@ public struct PlanDayDraftItem: Sendable, Equatable, Identifiable {
         case flashcardsDue(count: Int)
         case upNext(chapterID: String, kind: PlanItemKind)
         case systemQBank(subjectID: String, systemID: String?, moduleID: String, questionCount: Int)
+        case custom
     }
 
     public var id: String

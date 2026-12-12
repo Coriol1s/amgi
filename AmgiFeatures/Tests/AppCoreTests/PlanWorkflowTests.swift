@@ -240,4 +240,260 @@ struct PlanWorkflowTests {
         #expect(decodedReminder.planPromptEnabled == false)
         #expect(decodedReminder.planPromptTarget == .tomorrow)
     }
+
+    @Test func planDayDraft_meetsDailyVideoGoalWithSequentialLecturesFromSingleSystem() {
+        let now = date(2026, 12, 8, hour: 9)
+        let chapters = (1...4).map { idx in
+            PlanChapter(id: "c\(idx)", name: "0\(idx) Endo Topic \(idx)", tag: "Med::Endo::0\(idx)")
+        }
+        let sys = PlanSystem(id: "s1", name: "Endocrine System", chapters: chapters)
+        let qb = PlanQBankModule(
+            id: "qb1",
+            number: 1,
+            title: "General Principles",
+            systemName: "Endocrine System",
+            systemID: "s1",
+            questionCount: 15,
+            schemaTopics: [],
+            linkedChapterIDs: ["c1"]
+        )
+        let med = PlanSubject(id: "med", name: "Medicine", source: .tags, systems: [sys], qbankModules: [qb])
+        var settings = PlanSettings(videoPlaybackSpeed: 1.0, videoNotesBufferPercent: 0, videoRoundMinutes: 5)
+        settings.dailyVideoGoal = 3
+        settings.dailyQBankGoal = 0
+        settings.dailyStudyMinutes = 300
+
+        let durations = ["c1": 30, "c2": 30, "c3": 30, "c4": 30]
+        let initialState = PlanState(
+            settings: settings,
+            syllabus: PlanSyllabus(subjects: [med]),
+            progress: PlanProgress(),
+            videoDurations: durations
+        )
+
+        let draft = PlanMath.planDayDraft(
+            targetDay: now,
+            state: initialState,
+            tasks: PlanTaskList(),
+            tags: SubjectTagList(),
+            cardsDue: 0,
+            now: now,
+            calendar: calendar
+        )
+        let videoItems = draft.filter { $0.kind == .video }
+        let selectedVideos = videoItems.filter(\.isSelectedByDefault)
+        let selectedQBanks = draft.filter { $0.kind == .qbank && $0.isSelectedByDefault }
+        #expect(videoItems.map(\.chapterID) == ["c1", "c2", "c3", "c4"])
+        #expect(selectedVideos.map(\.chapterID) == ["c1", "c2", "c3"])
+        #expect(selectedQBanks.isEmpty)
+
+        // Watching 1 video today leaves 2 more videos toward dailyVideoGoal = 3.
+        var progress = PlanProgress()
+        progress["c1"].set(.video, done: true, at: now)
+        let afterOneState = PlanState(
+            settings: settings,
+            syllabus: PlanSyllabus(subjects: [med]),
+            progress: progress,
+            videoDurations: durations
+        )
+        let afterOneDraft = PlanMath.planDayDraft(
+            targetDay: now,
+            state: afterOneState,
+            tasks: PlanTaskList(),
+            tags: SubjectTagList(),
+            cardsDue: 0,
+            now: now,
+            calendar: calendar
+        )
+        let afterOneSelectedVideos = afterOneDraft.filter { $0.kind == .video && $0.isSelectedByDefault }
+        #expect(afterOneSelectedVideos.map(\.chapterID) == ["c2", "c3"])
+    }
+
+    @Test func planDayDraft_filtersOutUnrelatedLinkedQBanksAndPrioritizesWatchedAndPlanned() {
+        let now = date(2026, 12, 8, hour: 9)
+        let yesterday = date(2026, 12, 7, hour: 15)
+        let chapters = (1...12).map { idx in
+            PlanChapter(id: "c\(idx)", name: String(format: "%02d Topic %d", idx, idx), tag: "Med::Endo::\(idx)")
+        }
+        let sys = PlanSystem(id: "s1", name: "Endocrine System", chapters: chapters)
+
+        let qbWatched = PlanQBankModule(
+            id: "qbWatched",
+            number: 1,
+            title: "Module Watched",
+            systemName: "Endocrine System",
+            systemID: "s1",
+            questionCount: 15,
+            schemaTopics: [],
+            linkedChapterIDs: ["c1"]
+        )
+        let qbCovered = PlanQBankModule(
+            id: "qbCovered",
+            number: 2,
+            title: "Module Covered By Planned",
+            systemName: "Endocrine System",
+            systemID: "s1",
+            questionCount: 15,
+            schemaTopics: [],
+            linkedChapterIDs: ["c1", "c2"]
+        )
+        let qbPartial = PlanQBankModule(
+            id: "qbPartial",
+            number: 3,
+            title: "Module Partial",
+            systemName: "Endocrine System",
+            systemID: "s1",
+            questionCount: 15,
+            schemaTopics: [],
+            linkedChapterIDs: ["c1", "c12"]
+        )
+        let qbOption = PlanQBankModule(
+            id: "qbOption",
+            number: 4,
+            title: "Module Draft Option",
+            systemName: "Endocrine System",
+            systemID: "s1",
+            questionCount: 15,
+            schemaTopics: [],
+            linkedChapterIDs: ["c5"]
+        )
+        let qbUnrelated = PlanQBankModule(
+            id: "qbUnrelated",
+            number: 5,
+            title: "Module Unrelated Future",
+            systemName: "Endocrine System",
+            systemID: "s1",
+            questionCount: 15,
+            schemaTopics: [],
+            linkedChapterIDs: ["c12"]
+        )
+
+        let med = PlanSubject(
+            id: "med",
+            name: "Medicine",
+            source: .tags,
+            systems: [sys],
+            qbankModules: [qbUnrelated, qbOption, qbPartial, qbCovered, qbWatched]
+        )
+
+        var progress = PlanProgress()
+        progress["c1"].set(.video, done: true, at: yesterday)
+        progress["c1"].set(.flashcards, done: true, at: yesterday)
+
+        var settings = PlanSettings(videoPlaybackSpeed: 1.0, videoNotesBufferPercent: 0, videoRoundMinutes: 5)
+        settings.dailyVideoGoal = 1
+        settings.dailyQBankGoal = 2
+        settings.dailyStudyMinutes = 300
+
+        let state = PlanState(
+            settings: settings,
+            syllabus: PlanSyllabus(subjects: [med]),
+            progress: progress
+        )
+
+        // Direct ranking check
+        let ranked = PlanMath.relevantQBankCandidates(
+            in: state,
+            scheduledChapterIDs: ["c2"],
+            selectedDraftChapterIDs: ["c3"],
+            optionDraftChapterIDs: ["c5"],
+            activeSystemKeys: ["med|s1"],
+            includeUnrelated: false
+        )
+        #expect(ranked.map(\.module.id) == ["qbWatched", "qbCovered", "qbPartial", "qbOption"])
+        #expect(ranked.map(\.relevance) == [.allWatched, .coveredByWatchedAndPlanned, .partialWatchedOrPlanned, .matchesDraftOption])
+
+        let withUnrelated = PlanMath.relevantQBankCandidates(
+            in: state,
+            scheduledChapterIDs: ["c2"],
+            selectedDraftChapterIDs: ["c3"],
+            optionDraftChapterIDs: ["c5"],
+            activeSystemKeys: ["med|s1"],
+            includeUnrelated: true
+        )
+        #expect(withUnrelated.last?.module.id == "qbUnrelated")
+        #expect(withUnrelated.last?.relevance == .unrelated)
+
+        // Plan Day draft check: c2 is already scheduled today, so c3 is selected and c5 is an option; c12 is excluded.
+        let plannedC2 = PlanTask(
+            title: PlanTask.chapterTitle("02 Topic 2", kind: .video),
+            day: now,
+            chapterID: "c2",
+            kind: .video
+        )
+        let draft = PlanMath.planDayDraft(
+            targetDay: now,
+            state: state,
+            tasks: PlanTaskList(tasks: [plannedC2]),
+            tags: SubjectTagList(),
+            cardsDue: 0,
+            now: now,
+            calendar: calendar
+        )
+        let qbankIDs = draft.compactMap(\.qbankModuleID)
+        #expect(!qbankIDs.contains("qbUnrelated"))
+        #expect(qbankIDs.contains("qbWatched"))
+        #expect(qbankIDs.contains("qbCovered"))
+        let selectedQBankIDs = draft.filter { $0.qbankModuleID != nil && $0.isSelectedByDefault }.compactMap(\.qbankModuleID)
+        #expect(selectedQBankIDs == ["qbWatched", "qbCovered"])
+    }
+
+    @Test func planDayDraft_respectsDailyStudyMinutesAndNextUnscheduledLecture() {
+        let now = date(2026, 12, 8, hour: 9)
+        let chapters = (1...3).map { idx in
+            PlanChapter(id: "c\(idx)", name: "0\(idx) Topic \(idx)", tag: "Med::Cardio::0\(idx)")
+        }
+        let sys = PlanSystem(id: "s1", name: "Cardiology", chapters: chapters)
+        let med = PlanSubject(id: "med", name: "Medicine", source: .tags, systems: [sys])
+        let durations = ["c1": 60, "c2": 60, "c3": 60]
+
+        var tightSettings = PlanSettings(videoPlaybackSpeed: 1.0, videoNotesBufferPercent: 0, videoRoundMinutes: 5)
+        tightSettings.dailyVideoGoal = 3
+        tightSettings.dailyQBankGoal = 0
+        tightSettings.dailyStudyMinutes = 65
+
+        let tightState = PlanState(
+            settings: tightSettings,
+            syllabus: PlanSyllabus(subjects: [med]),
+            progress: PlanProgress(),
+            videoDurations: durations
+        )
+        let tightDraft = PlanMath.planDayDraft(
+            targetDay: now,
+            state: tightState,
+            tasks: PlanTaskList(),
+            tags: SubjectTagList(),
+            cardsDue: 0,
+            now: now,
+            calendar: calendar
+        )
+        #expect(tightDraft.filter { $0.kind == .video && $0.isSelectedByDefault }.map(\.chapterID) == ["c1"])
+
+        var roomySettings = tightSettings
+        roomySettings.dailyStudyMinutes = 200
+        let roomyState = PlanState(
+            settings: roomySettings,
+            syllabus: PlanSyllabus(subjects: [med]),
+            progress: PlanProgress(),
+            videoDurations: durations
+        )
+        let roomyDraft = PlanMath.planDayDraft(
+            targetDay: now,
+            state: roomyState,
+            tasks: PlanTaskList(),
+            tags: SubjectTagList(),
+            cardsDue: 0,
+            now: now,
+            calendar: calendar
+        )
+        #expect(roomyDraft.filter { $0.kind == .video && $0.isSelectedByDefault }.map(\.chapterID) == ["c1", "c2", "c3"])
+
+        let nextLecture = PlanMath.nextUnscheduledLectureDraft(
+            in: roomyState,
+            excludingChapterIDs: ["c1", "c2"],
+            tags: SubjectTagList()
+        )
+        #expect(nextLecture?.chapterID == "c3")
+        #expect(nextLecture?.kind == .video)
+    }
 }

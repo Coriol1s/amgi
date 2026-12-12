@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.65",
+          "buildVersion": "65",
+          "date": "2026-12-12T06:30:53Z",
+          "localizedDescription": "CI: skip Homebrew protobuf install when engine cache and committed protos match",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-65/Vitals.ipa",
+          "size": 24495725,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.63",
           "buildVersion": "63",
           "date": "2026-12-08T19:50:08Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Add QBank OCR/Schema matcher, system-aware Plan Day, hide redundant QBank checkmarks, and apply Medical Title Case",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-57/Vitals.ipa",
           "size": 24173400,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.56",
-          "buildVersion": "56",
-          "date": "2026-12-07T23:02:29Z",
-          "localizedDescription": "Fix PlanChapter decoding, SyllabusBuilder.normalise visibility, and QBank ForEach grouping",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-56/Vitals.ipa",
-          "size": 23891119,
           "minOSVersion": "18.0"
         }
       ],

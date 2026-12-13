@@ -60,7 +60,8 @@ package final class BreakAlarmCoordinator {
         if case .alarm = activeOverlay { return }
         let model = PlanModel.shared
         let calendar = Calendar.current
-        for task in model.tasks.tasks where task.isBreak && !task.isDone(in: model.state.progress) {
+        // Only a break the user started can end; a planned one never fires.
+        for task in model.tasks.tasks where task.isBreakStarted && !task.isDone(in: model.state.progress) {
             guard let endDate = Self.breakEndDate(for: task, calendar: calendar) else { continue }
             let elapsedSinceEnd = now.timeIntervalSince(endDate)
             guard elapsedSinceEnd >= 0, elapsedSinceEnd < 600 else { continue }
@@ -677,12 +678,15 @@ private struct BreakStandView: View {
         BreakAlarmCoordinator.breakEndDate(for: liveTask) ?? Date().addingTimeInterval(totalSeconds)
     }
 
+    /// False while the break is only planned: nothing counts down yet.
+    private var isStarted: Bool { liveTask.isBreakStarted }
+
     var body: some View {
         ZStack {
             palette.background.ignoresSafeArea()
 
             TimelineView(.periodic(from: .now, by: 1)) { context in
-                let remaining = max(0, endDate.timeIntervalSince(context.date))
+                let remaining = isStarted ? max(0, endDate.timeIntervalSince(context.date)) : totalSeconds
                 let progress = min(1, max(0, 1 - (remaining / max(1, totalSeconds))))
                 let briefing = PlanMath.breakEndBriefing(
                     for: liveTask,
@@ -770,7 +774,9 @@ private struct BreakStandView: View {
                                 .monospacedDigit()
                                 .foregroundStyle(palette.textPrimary)
 
-                            Text("Until \(endDate.formatted(date: .omitted, time: .shortened))")
+                            Text(isStarted
+                                ? "Until \(endDate.formatted(date: .omitted, time: .shortened))"
+                                : "Starts when you tap Start Break")
                                 .amgiFont(.caption)
                                 .foregroundStyle(palette.textTertiary)
                         }
@@ -824,31 +830,45 @@ private struct BreakStandView: View {
 
                     Spacer(minLength: 0)
 
-                    HStack(spacing: AmgiSpacing.md) {
-                        Button {
-                            Task { await model.snoozeBreak(taskID: liveTask.id, minutes: 5) }
-                        } label: {
-                            Label("+5 min", systemImage: "plus.circle")
-                                .amgiFont(.bodyEmphasis)
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(palette.textPrimary)
-                        .controlSize(.large)
+                    if isStarted {
+                        HStack(spacing: AmgiSpacing.md) {
+                            Button {
+                                Task { await model.snoozeBreak(taskID: liveTask.id, minutes: 5) }
+                            } label: {
+                                Label("+5 min", systemImage: "plus.circle")
+                                    .amgiFont(.bodyEmphasis)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(palette.textPrimary)
+                            .controlSize(.large)
 
+                            Button {
+                                coordinator.triggerAlarm(forTaskID: liveTask.id, now: endDate)
+                            } label: {
+                                Text("End Break Now")
+                                    .amgiFont(.bodyEmphasis)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(palette.accent)
+                            .controlSize(.large)
+                        }
+                        .padding(.bottom, AmgiSpacing.xl)
+                    } else {
                         Button {
-                            coordinator.triggerAlarm(forTaskID: liveTask.id, now: endDate)
+                            Task { await model.startBreak(taskID: liveTask.id) }
                         } label: {
-                            Text("End Break Now")
+                            Label("Start Break", systemImage: "play.fill")
                                 .amgiFont(.bodyEmphasis)
+                                .frame(minWidth: 180)
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(palette.accent)
+                        .tint(FocusStyle.breakTeal)
                         .controlSize(.large)
+                        .padding(.bottom, AmgiSpacing.xl)
                     }
-                    .padding(.bottom, AmgiSpacing.xl)
                 }
-                .task(id: remaining <= 0) {
-                    if remaining <= 0 {
+                .task(id: isStarted && remaining <= 0) {
+                    if isStarted && remaining <= 0 {
                         coordinator.triggerAlarm(forTaskID: liveTask.id, now: Date())
                     }
                 }

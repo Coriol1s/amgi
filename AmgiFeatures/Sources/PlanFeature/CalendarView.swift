@@ -384,6 +384,14 @@ package struct CalendarView: View {
     @ViewBuilder
     private func taskMenu(_ task: PlanTask) -> some View {
         if task.isBreak {
+            if !task.isBreakStarted && !model.isDone(task) {
+                Button("Start Break Now", systemImage: "play.fill") {
+                    Task {
+                        await model.startBreak(taskID: task.id)
+                        BreakAlarmCoordinator.shared.openBreakStand(for: task)
+                    }
+                }
+            }
             Button("Open Break Stand", systemImage: "cup.and.saucer.fill") {
                 BreakAlarmCoordinator.shared.openBreakStand(for: task)
             }

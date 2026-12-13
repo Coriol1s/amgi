@@ -49,6 +49,9 @@ public struct PlanTask: Codable, Sendable, Identifiable, Equatable {
     public var kind: PlanItemKind?
     /// Dedicated rest break block: excluded from study goals and never carries over.
     public var isBreak: Bool
+    /// When a break was started by hand. A break without it is only a planned
+    /// placeholder: it never sounds an alarm or opens a screen by itself.
+    public var breakStartedAt: Date?
     /// Completion of a task that is not tied to a chapter.
     public var completedAt: Date?
     public var createdAt: Date
@@ -101,6 +104,7 @@ public struct PlanTask: Codable, Sendable, Identifiable, Equatable {
         qbankModuleID = try c.decodeIfPresent(String.self, forKey: .qbankModuleID)
         kind = try c.decodeIfPresent(PlanItemKind.self, forKey: .kind)
         isBreak = try c.decodeIfPresent(Bool.self, forKey: .isBreak) ?? false
+        breakStartedAt = try c.decodeIfPresent(Date.self, forKey: .breakStartedAt)
         completedAt = try c.decodeIfPresent(Date.self, forKey: .completedAt)
         let decodedCreated = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         createdAt = decodedCreated
@@ -108,6 +112,9 @@ public struct PlanTask: Codable, Sendable, Identifiable, Equatable {
     }
 
     public var isChapterTask: Bool { chapterID != nil && kind != nil }
+
+    /// A break the user has started, so its end should be announced.
+    public var isBreakStarted: Bool { isBreak && breakStartedAt != nil }
     public var isQBankModuleTask: Bool { qbankModuleID != nil }
 
     public static let defaultDuration = 30

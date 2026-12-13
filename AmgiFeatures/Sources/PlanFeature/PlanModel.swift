@@ -1576,6 +1576,7 @@ extension PlanModel {
         tasks.tasks[idx].reminderMinutes = updatedStart
         tasks.tasks[idx].durationMinutes = updatedDuration
         tasks.tasks[idx].completedAt = nil
+        tasks.tasks[idx].breakStartedAt = existing.breakStartedAt ?? now
         tasks.tasks[idx].updatedAt = now
         for j in tasks.tasks.indices where j != idx {
             guard let change = frozenChanges[tasks.tasks[j].id] else { continue }
@@ -1594,6 +1595,7 @@ extension PlanModel {
                         list.tasks[j].reminderMinutes = updatedStart
                         list.tasks[j].durationMinutes = updatedDuration
                         list.tasks[j].completedAt = nil
+                        list.tasks[j].breakStartedAt = list.tasks[j].breakStartedAt ?? now
                         list.tasks[j].updatedAt = now
                     } else if let change = frozenChanges[list.tasks[j].id] {
                         if let movedDay = change.day { list.tasks[j].day = movedDay }
@@ -1608,6 +1610,89 @@ extension PlanModel {
         toast = otherCount > 0
             ? "Extended break by \(minutes)m · adjusted \(otherCount) other\(otherCount == 1 ? "" : "s")"
             : "Snoozed break by \(minutes)m"
+    }
+
+    /// Starts a planned break now. It runs from this minute for its planned
+    /// length, the end alarm is set for then, and the tasks after it move along.
+    /// Until this is called a break is a placeholder and never fires by itself.
+    package func startBreak(taskID: String) async {
+        guard let idx = tasks.tasks.firstIndex(where: { $0.id == taskID && $0.isBreak }) else { return }
+        let existing = tasks.tasks[idx]
+        guard existing.breakStartedAt == nil else { return }
+        let cal = Calendar.current
+        let now = Date()
+        let dayStart = cal.startOfDay(for: now)
+        let nowMinutes = Int(now.timeIntervalSince(dayStart) / 60)
+        let start = max(0, min(24 * 60 - PlanSchedule.gridStepMinutes, PlanSchedule.snapToGrid(nowMinutes)))
+        let duration = max(PlanSchedule.gridStepMinutes, existing.durationMinutes ?? state.settings.defaultBreakMinutes)
+
+        var reflowChanges: [String: PlanSchedule.CalendarTimeChange] = [:]
+        if Self.isDynamicFlowEnabled {
+            if let d = existing.day, cal.isDate(d, inSameDayAs: dayStart), let prevStart = existing.startMinutes {
+                reflowChanges = PlanSchedule.reflowAfterEdit(
+                    editedTaskID: taskID,
+                    oldStartMinutes: prevStart,
+                    oldDurationMinutes: max(5, existing.durationMinutes ?? PlanTask.defaultDuration),
+                    newStartMinutes: start,
+                    newDurationMinutes: duration,
+                    day: dayStart,
+                    allTasks: tasks.tasks,
+                    progress: state.progress,
+                    allowReorder: false,
+                    calendar: cal
+                )
+            } else {
+                reflowChanges = PlanSchedule.reflowAfterInsert(
+                    insertedTaskID: taskID,
+                    startMinutes: start,
+                    durationMinutes: duration,
+                    day: dayStart,
+                    allTasks: tasks.tasks.filter { $0.id != taskID },
+                    progress: state.progress,
+                    calendar: cal
+                )
+            }
+        }
+        let frozenChanges = reflowChanges
+
+        mutationGeneration += 1
+        tasks.tasks[idx].day = dayStart
+        tasks.tasks[idx].reminderMinutes = start
+        tasks.tasks[idx].durationMinutes = duration
+        tasks.tasks[idx].completedAt = nil
+        tasks.tasks[idx].breakStartedAt = now
+        tasks.tasks[idx].updatedAt = now
+        for j in tasks.tasks.indices where j != idx {
+            guard let change = frozenChanges[tasks.tasks[j].id] else { continue }
+            if let movedDay = change.day { tasks.tasks[j].day = movedDay }
+            tasks.tasks[j].reminderMinutes = change.startMinutes
+            tasks.tasks[j].durationMinutes = change.durationMinutes
+            tasks.tasks[j].updatedAt = now
+        }
+
+        _ = await PlanNotifications.requestAuthorization()
+        await saveTasksChange {
+            try await PlanTaskRepository.update { list in
+                for j in list.tasks.indices {
+                    if list.tasks[j].id == taskID {
+                        list.tasks[j].day = dayStart
+                        list.tasks[j].reminderMinutes = start
+                        list.tasks[j].durationMinutes = duration
+                        list.tasks[j].completedAt = nil
+                        list.tasks[j].breakStartedAt = now
+                        list.tasks[j].updatedAt = now
+                    } else if let change = frozenChanges[list.tasks[j].id] {
+                        if let movedDay = change.day { list.tasks[j].day = movedDay }
+                        list.tasks[j].reminderMinutes = change.startMinutes
+                        list.tasks[j].durationMinutes = change.durationMinutes
+                        list.tasks[j].updatedAt = now
+                    }
+                }
+            }
+        }
+        let endText = cal.date(byAdding: .minute, value: start + duration, to: dayStart)?
+            .formatted(date: .omitted, time: .shortened) ?? ""
+        toast = "Break started · until \(endText)"
     }
 
     package func completeBreak(taskID: String) async {

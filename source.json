@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.76",
+          "buildVersion": "76",
+          "date": "2026-12-13T17:08:57Z",
+          "localizedDescription": "Break alarms: serialize AlarmKit syncs, set the alarm before Start Break returns, say why when it can't",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-76/Vitals.ipa",
+          "size": 25055463,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.74",
           "buildVersion": "74",
           "date": "2026-12-13T13:21:29Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "CI: skip Homebrew protobuf install when engine cache and committed protos match",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-65/Vitals.ipa",
           "size": 24495725,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.63",
-          "buildVersion": "63",
-          "date": "2026-12-08T19:50:08Z",
-          "localizedDescription": "Option 1 Markdown/JSON QBank+Schema import & export, General system preservation, and strict Schema-to-flashcard matching",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-63/Vitals.ipa",
-          "size": 24383211,
           "minOSVersion": "18.0"
         }
       ],

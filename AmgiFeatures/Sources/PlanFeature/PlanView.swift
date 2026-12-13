@@ -149,7 +149,7 @@ package struct PlanView: View {
             EveningWrapUpSheet(model: model) {
                 Task {
                     try? await Task.sleep(for: .milliseconds(350))
-                    sheet = .planDay(.tomorrow)
+                    sheet = .planDay(model.isWrapUpOfYesterday ? .today : .tomorrow)
                 }
             }
         case .chapterSearch:

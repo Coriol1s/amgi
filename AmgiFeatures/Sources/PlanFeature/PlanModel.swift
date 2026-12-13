@@ -1546,12 +1546,22 @@ extension PlanModel {
     }
 
     func moveTasksToTomorrowFreeTime(_ targets: [PlanTask]) async {
-        guard !targets.isEmpty else { return }
         let cal = Calendar.current
         let tomorrow = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: Date())) ?? Date()
+        await moveTasksToFreeTime(targets, on: tomorrow, label: "tomorrow's")
+    }
+
+    /// Moves unfinished tasks into today's free time, starting at today's study start
+    /// (never earlier, never in the past). Used when the wrap-up recaps yesterday.
+    func moveTasksToTodayFreeTime(_ targets: [PlanTask]) async {
+        await moveTasksToFreeTime(targets, on: Calendar.current.startOfDay(for: Date()), label: "today's")
+    }
+
+    private func moveTasksToFreeTime(_ targets: [PlanTask], on target: Date, label: String) async {
+        guard !targets.isEmpty else { return }
         let slots = PlanSchedule.rescheduleToDay(
             targets,
-            day: tomorrow,
+            day: target,
             allTasks: tasks.tasks,
             studyStartMinutes: state.settings.studyStartMinutes,
             studyEndMinutes: state.settings.studyEndMinutes
@@ -1581,7 +1591,7 @@ extension PlanModel {
                 }
             }
         }
-        toast = "Moved \(slots.count) task\(slots.count == 1 ? "" : "s") to tomorrow's free time"
+        toast = "Moved \(slots.count) task\(slots.count == 1 ? "" : "s") to \(label) free time"
     }
 
     /// Adds a break to the calendar starting right now with its full length, shifting everything
@@ -1913,15 +1923,34 @@ extension PlanModel {
         toast = "Planned \(total) task\(total == 1 ? "" : "s") for \(label)"
     }
 
-    func todayStudyTotals() async -> FocusStudyTotals {
-        let sessions = await FocusRepository.sessions(on: Date())
+    func todayStudyTotals(on day: Date = Date()) async -> FocusStudyTotals {
+        let sessions = await FocusRepository.sessions(on: day)
         return FocusStudyTotals.compute(
             sessions: sessions,
             tasks: tasks,
             progress: state.progress,
             syllabus: state.syllabus,
-            tags: subjectTags
+            tags: subjectTags,
+            now: day
         )
+    }
+
+    /// The day the Evening Wrap-Up recaps. After midnight and before today's study start the
+    /// "evening" still belongs to yesterday, so the recap covers yesterday; once today's study
+    /// time begins it covers today.
+    var wrapUpDay: Date {
+        let cal = Calendar.current
+        let now = Date()
+        let minutes = cal.component(.hour, from: now) * 60 + cal.component(.minute, from: now)
+        let today = cal.startOfDay(for: now)
+        if minutes < state.settings.studyStartMinutes {
+            return cal.date(byAdding: .day, value: -1, to: today) ?? today
+        }
+        return today
+    }
+
+    var isWrapUpOfYesterday: Bool {
+        !Calendar.current.isDateInToday(wrapUpDay)
     }
 
     // MARK: - Decoupled Lectures, QBank Modules & Syllabus Repair

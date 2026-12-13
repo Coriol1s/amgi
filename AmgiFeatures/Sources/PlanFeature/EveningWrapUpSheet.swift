@@ -22,20 +22,29 @@ struct EveningWrapUpSheet: View {
     @Environment(\.palette) private var palette
     @State private var studyTotals: FocusStudyTotals = .zero
 
+    /// The day being recapped: yesterday when it's past midnight but before today's study start.
+    private var recapDay: Date { model.wrapUpDay }
+    private var isYesterday: Bool { model.isWrapUpOfYesterday }
+    private var dayWord: String { isYesterday ? "yesterday" : "today" }
+
     private var todayChapters: [DailyChapterSummary] {
         PlanMath.chaptersWorkedOn(
-            day: Date(),
+            day: recapDay,
             in: model.state,
             chapterHasCards: { ch in model.hasCards(ch) ?? (!ch.allTags.isEmpty) }
         )
     }
 
     private var payoff: EveningPayoff {
-        PlanMath.eveningPacePayoff(state: model.state, studiedTodaySeconds: model.todayStudySeconds)
+        PlanMath.eveningPacePayoff(
+            state: model.state,
+            studiedTodaySeconds: isYesterday ? studyTotals.todaySeconds : model.todayStudySeconds,
+            now: recapDay
+        )
     }
 
     private var unfinishedTodayTasks: [PlanTask] {
-        PlanSchedule.tasks(on: Date(), in: model.tasks, progress: model.state.progress)
+        PlanSchedule.tasks(on: recapDay, in: model.tasks, progress: model.state.progress)
             .filter { !$0.isDone(in: model.state.progress) }
     }
 
@@ -59,7 +68,7 @@ struct EveningWrapUpSheet: View {
             }
         }
         .task {
-            studyTotals = await model.todayStudyTotals()
+            studyTotals = await model.todayStudyTotals(on: recapDay)
             let touchedIDs = todayChapters.map(\.chapterID)
             let chapters = touchedIDs.compactMap { model.state.syllabus.location(of: $0)?.chapter }
             if !chapters.isEmpty {
@@ -71,7 +80,7 @@ struct EveningWrapUpSheet: View {
     // MARK: - Day in Review
 
     private var dayInReviewCard: some View {
-        let todayCounts = model.today
+        let todayCounts = PlanMath.today(model.state.progress, now: recapDay)
         let cardsDone = model.cards.reviewedToday
         let completedChaptersCount = todayChapters.filter(\.isChapterComplete).count
 
@@ -82,20 +91,20 @@ struct EveningWrapUpSheet: View {
                         Text("DAY IN REVIEW")
                             .amgiFont(.micro)
                             .foregroundStyle(palette.textSecondary)
-                        Text(FocusFormat.duration(max(studyTotals.todaySeconds, model.todayStudySeconds)))
+                        Text(FocusFormat.duration(isYesterday ? studyTotals.todaySeconds : max(studyTotals.todaySeconds, model.todayStudySeconds)))
                             .amgiFont(size: 38, weight: .bold, tracking: -1, relativeTo: .largeTitle)
                             .monospacedDigit()
                             .foregroundStyle(palette.textPrimary)
                     }
                     Spacer()
-                    Text(Date().formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))
+                    Text((isYesterday ? "Yesterday · " : "") + recapDay.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))
                         .amgiFont(.caption)
                         .foregroundStyle(palette.textSecondary)
                 }
 
                 subjectProportionBar
 
-                Text("\(todayCounts.videos) video\(todayCounts.videos == 1 ? "" : "s") · \(todayCounts.qbanks) QBank\(todayCounts.qbanks == 1 ? "" : "s") · \(cardsDone) cards · \(completedChaptersCount) complete")
+                Text("\(todayCounts.videos) video\(todayCounts.videos == 1 ? "" : "s") · \(todayCounts.qbanks) QBank\(todayCounts.qbanks == 1 ? "" : "s") · \(isYesterday ? "" : "\(cardsDone) cards · ")\(completedChaptersCount) complete")
                     .amgiFont(.caption)
                     .foregroundStyle(palette.textSecondary)
             }
@@ -141,14 +150,14 @@ struct EveningWrapUpSheet: View {
 
     private var chaptersDetailCard: some View {
         let items = todayChapters
-        let qbankItems = PlanMath.qbankModulesWorkedOn(day: Date(), in: model.state)
+        let qbankItems = PlanMath.qbankModulesWorkedOn(day: recapDay, in: model.state)
         let completedCount = items.filter(\.isChapterComplete).count + qbankItems.count
         let totalTouched = items.count + qbankItems.count
 
         return AmgiCard {
             VStack(alignment: .leading, spacing: AmgiSpacing.md) {
                 HStack {
-                    Text("Chapters & QBanks today")
+                    Text("Chapters & QBanks \(dayWord)")
                         .amgiFont(.bodyEmphasis)
                         .foregroundStyle(palette.textPrimary)
                     Spacer()
@@ -160,7 +169,7 @@ struct EveningWrapUpSheet: View {
                 }
 
                 if items.isEmpty && qbankItems.isEmpty {
-                    Text("Chapters and QBank modules you complete today will appear here.")
+                    Text(isYesterday ? "Nothing was completed yesterday." : "Chapters and QBank modules you complete today will appear here.")
                         .amgiFont(.caption)
                         .foregroundStyle(palette.textSecondary)
                 } else {
@@ -279,11 +288,11 @@ struct EveningWrapUpSheet: View {
                     .foregroundStyle(palette.positive)
 
                 if p.minutesSaved > 0 {
-                    Text("Tomorrow's required pace dropped from \(durationLabel(p.beforeDailyMinutes)) to \(durationLabel(p.afterDailyMinutes)) (−\(durationLabel(p.minutesSaved))/day).")
+                    Text("\(isYesterday ? "Today's" : "Tomorrow's") required pace dropped from \(durationLabel(p.beforeDailyMinutes)) to \(durationLabel(p.afterDailyMinutes)) (−\(durationLabel(p.minutesSaved))/day).")
                         .amgiFont(.caption)
                         .foregroundStyle(palette.textPrimary)
                 } else {
-                    Text("Tomorrow's target pace sits at \(durationLabel(p.afterDailyMinutes))/day across your remaining syllabus.")
+                    Text("\(isYesterday ? "Today's" : "Tomorrow's") target pace sits at \(durationLabel(p.afterDailyMinutes))/day across your remaining syllabus.")
                         .amgiFont(.caption)
                         .foregroundStyle(palette.textSecondary)
                 }
@@ -308,7 +317,7 @@ struct EveningWrapUpSheet: View {
                 }
 
                 if undone.isEmpty {
-                    Label("All clear for tonight", systemImage: "checkmark.circle.fill")
+                    Label(isYesterday ? "All clear from yesterday" : "All clear for tonight", systemImage: "checkmark.circle.fill")
                         .amgiFont(.caption)
                         .foregroundStyle(palette.positive)
                 } else {
@@ -328,9 +337,16 @@ struct EveningWrapUpSheet: View {
 
                     Button {
                         let list = undone
-                        Task { await model.moveTasksToTomorrowFreeTime(list) }
+                        let toToday = isYesterday
+                        Task {
+                            if toToday {
+                                await model.moveTasksToTodayFreeTime(list)
+                            } else {
+                                await model.moveTasksToTomorrowFreeTime(list)
+                            }
+                        }
                     } label: {
-                        Text("Move all to tomorrow's free time")
+                        Text(isYesterday ? "Move all to today's study time" : "Move all to tomorrow's free time")
                             .amgiFont(.captionBold)
                             .foregroundStyle(palette.link)
                             .frame(maxWidth: .infinity, minHeight: 44)
@@ -350,7 +366,7 @@ struct EveningWrapUpSheet: View {
             dismiss()
             onPlanTomorrow()
         } label: {
-            Text("Plan Tomorrow ›")
+            Text(isYesterday ? "Plan Today ›" : "Plan Tomorrow ›")
                 .amgiFont(.bodyEmphasis)
                 .foregroundStyle(palette.background)
                 .frame(maxWidth: .infinity, minHeight: 50)

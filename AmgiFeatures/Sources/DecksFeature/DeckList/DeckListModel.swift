@@ -26,6 +26,7 @@ final class DeckListModel {
 
     @ObservationIgnored @Dependency(\.deckClient) private var deckClient
     @ObservationIgnored @Dependency(\.statsClient) private var statsClient
+    @ObservationIgnored @Dependency(\.planDataClient) private var planDataClient
     @ObservationIgnored @Dependency(\.collectionStore) private var store
 
     /// Two phase, deliberately. The deck rows and the hero's due counts come
@@ -111,6 +112,65 @@ final class DeckListModel {
     func firstReviewableDeck() -> DeckInfo? {
         guard case .loaded(let rows, _, _) = state else { return nil }
         return rows.first(where: { $0.totalCount > 0 })?.asDeckInfo
+    }
+
+    /// Two-stage resolution for Library "Start Today's Review":
+    /// 1) Cards due today (`is:due -is:suspended`), or first deck with due cards.
+    /// 2) When 0 cards are due, the most recently studied system from `PlanProgress`.
+    func resolveTodaysReviewDeck() async -> DeckInfo? {
+        if case .loaded = state {
+            // already loaded
+        } else {
+            await load()
+        }
+        guard case .loaded(let rows, _, _) = state else { return nil }
+
+        let strictDueCount = rows.reduce(0) { $0 + $1.learnCount + $1.reviewCount }
+        let dueTodayCount = rows.reduce(0) { total, row in
+            total + ReviewPreferences.dueCount(
+                new: row.newCount,
+                learn: row.learnCount,
+                review: row.reviewCount
+            )
+        }
+        if strictDueCount > 0 || dueTodayCount > 0 {
+            if strictDueCount > 0,
+               let id = try? await planDataClient.buildFilteredDeck("Today's Due", "is:due -is:suspended", 500) {
+                store.invalidateAll()
+                return DeckInfo(
+                    id: id,
+                    name: "Today's Due",
+                    counts: DeckCounts(newCount: 0, learnCount: 0, reviewCount: strictDueCount),
+                    isFiltered: true
+                )
+            }
+            if let dueRow = rows.first(where: { $0.learnCount + $0.reviewCount > 0 }) {
+                return dueRow.asDeckInfo
+            }
+        }
+
+        if let planState = try? await PlanRepository.load(),
+           let scope = PlanMath.mostRecentlyStudiedSystem(in: planState) {
+            let subjLower = scope.subjectName.lowercased()
+            let sysLower = scope.systemName.lowercased()
+            if let matched = rows.first(where: { row in
+                guard !row.isFiltered, row.totalCount > 0 else { return false }
+                let full = row.fullName.lowercased()
+                let name = row.name.lowercased()
+                return (full.contains(subjLower) && full.contains(sysLower)) || name == sysLower
+            }) {
+                return matched.asDeckInfo
+            }
+            if let tagQuery = scope.tagQuery {
+                let deckName = "\(scope.subjectName) · \(scope.systemName)"
+                if let id = try? await planDataClient.buildFilteredDeck(deckName, "\(tagQuery) -is:suspended", 200) {
+                    store.invalidateAll()
+                    return DeckInfo(id: id, name: deckName, counts: .zero, isFiltered: true)
+                }
+            }
+        }
+
+        return firstReviewableDeck()
     }
 
     static func buildHeatmap(

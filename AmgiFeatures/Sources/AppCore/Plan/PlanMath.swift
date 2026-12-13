@@ -1313,7 +1313,7 @@ public enum PlanMath {
             carrySource = PlanSchedule.overdue(in: tasks, progress: state.progress, now: now, calendar: calendar)
         } else {
             carrySource = PlanSchedule.tasks(on: todayStart, in: tasks, progress: state.progress, now: now, calendar: calendar)
-                .filter { !$0.isDone(in: state.progress) }
+                .filter { !$0.isBreak && !$0.isDone(in: state.progress) }
         }
         var carryOverQBankIDs = Set<String>()
         var carryOverVideos = 0
@@ -1635,6 +1635,721 @@ public enum PlanMath {
 
         return items
     }
+
+    private static func estimatedStepDuration(
+        for chapter: PlanChapter,
+        kind: PlanItemKind,
+        in state: PlanState
+    ) -> Int {
+        switch kind {
+        case .video:
+            state.videoDurations[chapter.id].map { state.settings.suggestedVideoMinutes(forRawMinutes: $0) } ?? 45
+        case .qbank:
+            state.settings.calculatorQBankMinutesPerChapter
+        case .flashcards:
+            25
+        case .notes:
+            20
+        }
+    }
+
+    /// Fixed anchor rows for Plan Day (Option B):
+    /// carry-overs (excluding breaks), due spaced revisions, and Daily Flashcards start checked;
+    /// the immediate next lecture per active/tracked system and already-ready QBanks start unchecked.
+    public static func planDayBaseDraft(
+        targetDay: Date,
+        state: PlanState,
+        tasks: PlanTaskList,
+        tags: SubjectTagList,
+        cardsDue: Int,
+        chapterHasCards: (PlanChapter) -> Bool = { !$0.allTags.isEmpty },
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [PlanDayDraftItem] {
+        let dayStart = calendar.startOfDay(for: targetDay)
+        let todayStart = calendar.startOfDay(for: now)
+        let isPlanningToday = calendar.isDate(dayStart, inSameDayAs: todayStart)
+        let alreadyOnTarget = PlanSchedule.planned(on: dayStart, in: tasks, calendar: calendar)
+        var existingKeys = Set(alreadyOnTarget.compactMap { t -> String? in
+            guard let cid = t.chapterID, let k = t.kind else { return nil }
+            return "\(cid)|\(k.rawValue)"
+        })
+        let existingQBankIDs = Set(alreadyOnTarget.compactMap(\.qbankModuleID))
+
+        var items: [PlanDayDraftItem] = []
+        var scheduledChapterIDs = Set(alreadyOnTarget.compactMap(\.chapterID))
+
+        // 1. Carry-overs (never carry over break blocks)
+        let carrySource: [PlanTask]
+        if isPlanningToday {
+            carrySource = PlanSchedule.overdue(in: tasks, progress: state.progress, now: now, calendar: calendar)
+        } else {
+            carrySource = PlanSchedule.tasks(on: todayStart, in: tasks, progress: state.progress, now: now, calendar: calendar)
+                .filter { !$0.isBreak && !$0.isDone(in: state.progress) }
+        }
+        var carryOverQBankIDs = Set<String>()
+        for task in carrySource where !task.isBreak && !alreadyOnTarget.contains(where: { $0.id == task.id }) {
+            let mins = max(15, task.durationMinutes ?? PlanTask.defaultDuration)
+            if let cid = task.chapterID {
+                scheduledChapterIDs.insert(cid)
+                if let k = task.kind {
+                    existingKeys.insert("\(cid)|\(k.rawValue)")
+                }
+            }
+            if let qbID = task.qbankModuleID {
+                carryOverQBankIDs.insert(qbID)
+            }
+            items.append(
+                PlanDayDraftItem(
+                    id: "carry-\(task.id)",
+                    title: task.title,
+                    subtitle: "Carry-over · \(mins)m",
+                    durationMinutes: mins,
+                    subjectTagID: task.subjectTagID,
+                    chapterID: task.chapterID,
+                    qbankModuleID: task.qbankModuleID,
+                    kind: task.kind,
+                    category: .carryOver(taskID: task.id),
+                    isSelectedByDefault: true
+                )
+            )
+        }
+
+        // 2. Spaced revisions due
+        let revisions = dueSpacedRevisions(in: state, on: dayStart, calendar: calendar)
+        for rev in revisions.prefix(2) {
+            let key = "\(rev.chapterID)|\(PlanItemKind.notes.rawValue)"
+            guard !existingKeys.contains(key) else { continue }
+            existingKeys.insert(key)
+            items.append(
+                PlanDayDraftItem(
+                    id: "rev-\(rev.chapterID)",
+                    title: "\(rev.chapterName) — Notes Revision",
+                    subtitle: "\(rev.subjectName) · \(rev.intervalDays)d revisit · 20m",
+                    durationMinutes: 20,
+                    subjectTagID: tags.tag(forSubjectName: rev.subjectName)?.id,
+                    chapterID: rev.chapterID,
+                    kind: .notes,
+                    category: .spacedRevision(chapterID: rev.chapterID, intervalDays: rev.intervalDays),
+                    isSelectedByDefault: true
+                )
+            )
+        }
+
+        // 3. Flashcards due
+        let hasFlashcardTask = alreadyOnTarget.contains { $0.kind == .flashcards && $0.chapterID == nil }
+        if cardsDue > 0, !hasFlashcardTask {
+            let mins = max(15, state.settings.calculatorFlashcardsMinutesPerDay)
+            items.append(
+                PlanDayDraftItem(
+                    id: "flashcards-due",
+                    title: "Daily Flashcards Review",
+                    subtitle: "\(cardsDue) due · \(mins)m",
+                    durationMinutes: mins,
+                    subjectTagID: nil,
+                    chapterID: nil,
+                    kind: .flashcards,
+                    category: .flashcardsDue(count: cardsDue),
+                    isSelectedByDefault: true
+                )
+            )
+        }
+
+        // 4. Fixed immediate next lecture per active/tracked system (Option B: start unchecked)
+        let systemItems = nextPerSystem(in: state, chapterHasCards: chapterHasCards)
+        var emittedSystems = Set<String>()
+        var emittedStepKeys = Set<String>()
+        var activeScopeKeys = Set<String>()
+
+        func firstAvailableStep(in sys: PlanSystem, subject: PlanSubject, preferredChapterID: String?) -> (PlanChapter, PlanItemKind)? {
+            let independentQB = subject.usesIndependentQBank
+            var ordered = sys.chapters
+            if let pref = preferredChapterID,
+               let idx = ordered.firstIndex(where: { $0.id == pref }), idx > 0 {
+                let first = ordered.remove(at: idx)
+                ordered.insert(first, at: 0)
+            }
+            for ch in ordered where !scheduledChapterIDs.contains(ch.id) {
+                let p = state.progress[ch.id]
+                let req = requiredSteps(for: ch, usesIndependentQBank: independentQB, chapterHasCards: chapterHasCards)
+                guard let nk = req.first(where: { !p.isDone($0) }) else { continue }
+                let key = "\(ch.id)|\(nk.rawValue)"
+                if !existingKeys.contains(key) {
+                    return (ch, nk)
+                }
+            }
+            return nil
+        }
+
+        func appendAnchorStep(subject: PlanSubject, system: PlanSystem, preferredChapterID: String?) {
+            activeScopeKeys.insert("\(subject.id)|\(system.id)")
+            guard emittedSystems.insert(system.id).inserted else { return }
+            guard let (ch, nk) = firstAvailableStep(in: system, subject: subject, preferredChapterID: preferredChapterID) else {
+                return
+            }
+            let key = "\(ch.id)|\(nk.rawValue)"
+            guard emittedStepKeys.insert(key).inserted else { return }
+            let duration = estimatedStepDuration(for: ch, kind: nk, in: state)
+            items.append(
+                PlanDayDraftItem(
+                    id: "upnext-\(ch.id)-\(nk.rawValue)",
+                    title: PlanTask.chapterTitle(ch.name, kind: nk),
+                    subtitle: "\(subject.name) › \(system.name) · \(duration)m",
+                    durationMinutes: duration,
+                    subjectTagID: tags.tag(forSubjectName: subject.name)?.id,
+                    chapterID: ch.id,
+                    subjectID: subject.id,
+                    systemID: system.id,
+                    kind: nk,
+                    category: .upNext(chapterID: ch.id, kind: nk),
+                    isSelectedByDefault: false
+                )
+            )
+        }
+
+        for item in systemItems {
+            guard let subj = state.syllabus.subjects.first(where: { $0.id == item.subjectID }),
+                  let sys = subj.systems.first(where: { $0.id == item.systemID }) else { continue }
+            appendAnchorStep(subject: subj, system: sys, preferredChapterID: item.chapterID)
+        }
+
+        if emittedStepKeys.isEmpty, let fallback = next(in: state),
+           let loc = state.syllabus.location(of: fallback.chapterID) {
+            appendAnchorStep(subject: loc.subject, system: loc.system, preferredChapterID: fallback.chapterID)
+        }
+
+        let recentCutoff = calendar.date(byAdding: .day, value: -14, to: now) ?? now
+        for subj in state.syllabus.subjects where subj.usesIndependentQBank {
+            for sys in subj.systems {
+                let scopeKey = "\(subj.id)|\(sys.id)"
+                guard !activeScopeKeys.contains(scopeKey) else { continue }
+                let hadRecentVideo = sys.chapters.contains { ch in
+                    [state.progress[ch.id].video, state.progress[ch.id].flashcards]
+                        .compactMap { $0 }
+                        .contains { $0 >= recentCutoff }
+                }
+                let hadRecentQBank = subj.qbankModules.contains { mod in
+                    subj.resolvedSystemID(for: mod) == sys.id
+                        && (state.progress[qbankModule: mod.id].completedAt ?? .distantPast) >= recentCutoff
+                }
+                if hadRecentVideo || hadRecentQBank {
+                    activeScopeKeys.insert(scopeKey)
+                }
+            }
+        }
+        if activeScopeKeys.isEmpty {
+            for subj in state.syllabus.subjects where subj.usesIndependentQBank {
+                activeScopeKeys.insert("\(subj.id)|any")
+            }
+        }
+
+        // 5. Already-ready independent QBanks based purely on watched + already-scheduled lectures (max 2, Option B unchecked)
+        let readyQBanks = relevantQBankCandidates(
+            in: state,
+            scheduledChapterIDs: scheduledChapterIDs,
+            selectedDraftChapterIDs: [],
+            optionDraftChapterIDs: [],
+            activeSystemKeys: activeScopeKeys,
+            excludeModuleIDs: existingQBankIDs.union(carryOverQBankIDs),
+            includeUnrelated: false
+        )
+        .filter { $0.relevance >= .partialWatchedOrPlanned || $0.relevance == .unlinkedFallback }
+
+        for cand in readyQBanks.prefix(2) {
+            let mod = cand.module
+            let duration = estimatedQBankMinutes(for: mod, fallbackMinutesPerChapter: state.settings.calculatorQBankMinutesPerChapter)
+            let reasonText = cand.reasonLabel.map { " · \($0)" } ?? ""
+            let countText = mod.questionCount > 0 ? " · \(mod.questionCount) MCQs" : ""
+            items.append(
+                PlanDayDraftItem(
+                    id: "sysqbank-\(mod.id)",
+                    title: PlanTask.qbankModuleTitle(mod.title),
+                    subtitle: "\(cand.subjectName) › \(cand.systemName)\(reasonText)\(countText) · \(duration)m",
+                    durationMinutes: duration,
+                    subjectTagID: tags.tag(forSubjectName: cand.subjectName)?.id,
+                    chapterID: nil,
+                    qbankModuleID: mod.id,
+                    subjectID: cand.subjectID,
+                    systemID: cand.systemID,
+                    kind: .qbank,
+                    category: .systemQBank(
+                        subjectID: cand.subjectID,
+                        systemID: cand.systemID,
+                        moduleID: mod.id,
+                        questionCount: mod.questionCount
+                    ),
+                    isSelectedByDefault: false
+                )
+            )
+        }
+
+        return items
+    }
+
+    /// Computes live follow-up tasks driven by the lectures currently selected in Plan Day:
+    /// +1 next sequential lecture per selected system (or embedded chapter QBank when not using independent QBanks)
+    /// plus up to 2 newly unlocked related QBank modules.
+    public static func planDayAdaptiveFollowUps(
+        in state: PlanState,
+        alreadyScheduledChapterIDs: Set<String>,
+        selectedLectureChapterIDs: [String],
+        existingDraftChapterKindKeys: Set<String>,
+        existingDraftQBankIDs: Set<String>,
+        activeSystemKeys: Set<String>,
+        tags: SubjectTagList,
+        chapterHasCards: (PlanChapter) -> Bool = { !$0.allTags.isEmpty }
+    ) -> [PlanDayDraftItem] {
+        guard !selectedLectureChapterIDs.isEmpty else { return [] }
+
+        var followUps: [PlanDayDraftItem] = []
+        var emittedKeys = existingDraftChapterKindKeys
+        var touchedScopes = activeSystemKeys
+        let selectedSet = Set(selectedLectureChapterIDs)
+
+        // Group selected chapters by system in order of selection.
+        var orderedSystemIDs: [String] = []
+        var systemLookup: [String: (subject: PlanSubject, system: PlanSystem)] = [:]
+        for cid in selectedLectureChapterIDs {
+            guard let loc = state.syllabus.location(of: cid) else { continue }
+            touchedScopes.insert("\(loc.subject.id)|\(loc.system.id)")
+            if systemLookup[loc.system.id] == nil {
+                orderedSystemIDs.append(loc.system.id)
+                systemLookup[loc.system.id] = (loc.subject, loc.system)
+            }
+        }
+
+        // Next sequential lecture (+ embedded chapter QBank when non-independent) per touched system.
+        for sysID in orderedSystemIDs {
+            guard let pair = systemLookup[sysID] else { continue }
+            let subj = pair.subject
+            let sys = pair.system
+            let independentQB = subj.usesIndependentQBank
+
+            // For non-independent systems, also surface the selected chapter's own QBank if undone.
+            if !independentQB {
+                for ch in sys.chapters where selectedSet.contains(ch.id) {
+                    if state.progress[ch.id].qbank == nil {
+                        let key = "\(ch.id)|\(PlanItemKind.qbank.rawValue)"
+                        if emittedKeys.insert(key).inserted {
+                            let dur = estimatedStepDuration(for: ch, kind: .qbank, in: state)
+                            followUps.append(
+                                PlanDayDraftItem(
+                                    id: "upnext-\(ch.id)-\(PlanItemKind.qbank.rawValue)",
+                                    title: PlanTask.chapterTitle(ch.name, kind: .qbank),
+                                    subtitle: "\(subj.name) › \(sys.name) · \(dur)m",
+                                    durationMinutes: dur,
+                                    subjectTagID: tags.tag(forSubjectName: subj.name)?.id,
+                                    chapterID: ch.id,
+                                    subjectID: subj.id,
+                                    systemID: sys.id,
+                                    kind: .qbank,
+                                    category: .upNext(chapterID: ch.id, kind: .qbank),
+                                    isSelectedByDefault: false
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            let highestSelectedIdx = sys.chapters.indices.last {
+                selectedSet.contains(sys.chapters[$0].id)
+            } ?? -1
+
+            var nextIndices = Array((highestSelectedIdx + 1)..<sys.chapters.count)
+            if highestSelectedIdx > 0 {
+                nextIndices += Array(0..<highestSelectedIdx)
+            }
+
+            for idx in nextIndices {
+                let ch = sys.chapters[idx]
+                guard !selectedSet.contains(ch.id), !alreadyScheduledChapterIDs.contains(ch.id) else {
+                    continue
+                }
+                let p = state.progress[ch.id]
+                let req = requiredSteps(for: ch, usesIndependentQBank: independentQB, chapterHasCards: chapterHasCards)
+                guard let nk = req.first(where: { !p.isDone($0) }) else { continue }
+                let key = "\(ch.id)|\(nk.rawValue)"
+                guard emittedKeys.insert(key).inserted else { continue }
+                let dur = estimatedStepDuration(for: ch, kind: nk, in: state)
+                followUps.append(
+                    PlanDayDraftItem(
+                        id: "upnext-\(ch.id)-\(nk.rawValue)",
+                        title: PlanTask.chapterTitle(ch.name, kind: nk),
+                        subtitle: "\(subj.name) › \(sys.name) · \(dur)m",
+                        durationMinutes: dur,
+                        subjectTagID: tags.tag(forSubjectName: subj.name)?.id,
+                        chapterID: ch.id,
+                        subjectID: subj.id,
+                        systemID: sys.id,
+                        kind: nk,
+                        category: .upNext(chapterID: ch.id, kind: nk),
+                        isSelectedByDefault: false
+                    )
+                )
+                break
+            }
+        }
+
+        // Up to 2 related independent QBank modules unlocked/matched by selected lectures.
+        let candidates = relevantQBankCandidates(
+            in: state,
+            scheduledChapterIDs: alreadyScheduledChapterIDs,
+            selectedDraftChapterIDs: selectedSet,
+            optionDraftChapterIDs: [],
+            activeSystemKeys: touchedScopes,
+            excludeModuleIDs: existingDraftQBankIDs,
+            includeUnrelated: false
+        )
+        .filter { $0.relevance >= .partialWatchedOrPlanned }
+
+        let directlyTriggered = candidates.filter { cand in
+            !selectedSet.isDisjoint(with: cand.module.linkedChapterIDs)
+        }
+        let remainder = candidates.filter { cand in
+            selectedSet.isDisjoint(with: cand.module.linkedChapterIDs)
+        }
+        for cand in (directlyTriggered + remainder).prefix(2) {
+            let mod = cand.module
+            let duration = estimatedQBankMinutes(for: mod, fallbackMinutesPerChapter: state.settings.calculatorQBankMinutesPerChapter)
+            let reasonText = cand.reasonLabel.map { " · \($0)" } ?? ""
+            let countText = mod.questionCount > 0 ? " · \(mod.questionCount) MCQs" : ""
+            followUps.append(
+                PlanDayDraftItem(
+                    id: "sysqbank-\(mod.id)",
+                    title: PlanTask.qbankModuleTitle(mod.title),
+                    subtitle: "\(cand.subjectName) › \(cand.systemName)\(reasonText)\(countText) · \(duration)m",
+                    durationMinutes: duration,
+                    subjectTagID: tags.tag(forSubjectName: cand.subjectName)?.id,
+                    chapterID: nil,
+                    qbankModuleID: mod.id,
+                    subjectID: cand.subjectID,
+                    systemID: cand.systemID,
+                    kind: .qbank,
+                    category: .systemQBank(
+                        subjectID: cand.subjectID,
+                        systemID: cand.systemID,
+                        moduleID: mod.id,
+                        questionCount: mod.questionCount
+                    ),
+                    isSelectedByDefault: false
+                )
+            )
+        }
+
+        return followUps
+    }
+
+    /// Automatically inserts/updates breaks whenever a single selected task or combined
+    /// consecutive selected study tasks reach `>= 90` minutes without an intervening break.
+    public static func reconcileAutoBreaks(
+        items: [PlanDayDraftItem],
+        selectedIDs: Set<String>,
+        defaultBreakMinutes: Int,
+        suppressedAutoBreakAfterIDs: Set<String> = []
+    ) -> (items: [PlanDayDraftItem], selectedIDs: Set<String>) {
+        let clampedBreak = max(5, min(60, defaultBreakMinutes))
+        let nonAuto = items.filter { item in
+            if case .breakBlock(let isAuto) = item.category, isAuto {
+                return false
+            }
+            return true
+        }
+
+        var nextSelected = Set(nonAuto.map(\.id)).intersection(selectedIDs)
+        var result: [PlanDayDraftItem] = []
+        var consecutiveStudyMinutes = 0
+
+        for idx in nonAuto.indices {
+            let item = nonAuto[idx]
+            result.append(item)
+            guard nextSelected.contains(item.id) else { continue }
+
+            if item.isBreak {
+                consecutiveStudyMinutes = 0
+                continue
+            }
+
+            consecutiveStudyMinutes += max(0, item.durationMinutes)
+            if consecutiveStudyMinutes >= 90 {
+                let nextSelectedItem = nonAuto[(idx + 1)...].first { nextSelected.contains($0.id) }
+                let alreadyHasBreakNext = nextSelectedItem?.isBreak == true
+                if !alreadyHasBreakNext, !suppressedAutoBreakAfterIDs.contains(item.id) {
+                    let autoID = "autobreak-after-\(item.id)"
+                    let autoBreak = PlanDayDraftItem(
+                        id: autoID,
+                        title: "Break",
+                        subtitle: "Auto break (90m+ focus) · \(clampedBreak)m",
+                        durationMinutes: clampedBreak,
+                        subjectTagID: nil,
+                        chapterID: nil,
+                        qbankModuleID: nil,
+                        kind: nil,
+                        category: .breakBlock(isAuto: true),
+                        isSelectedByDefault: true
+                    )
+                    result.append(autoBreak)
+                    nextSelected.insert(autoID)
+                    consecutiveStudyMinutes = 0
+                }
+            }
+        }
+
+        return (result, nextSelected)
+    }
+
+    /// Detects the best gap index for inserting a custom break in `items`:
+    /// prefers the first contiguous break-less study stretch reaching >= 90m (or longest break-less stretch).
+    public static func recommendedBreakInsertIndex(
+        in items: [PlanDayDraftItem],
+        selectedIDs: Set<String>
+    ) -> Int {
+        var runs: [[Int]] = []
+        var current: [Int] = []
+        for idx in items.indices where selectedIDs.contains(items[idx].id) {
+            if items[idx].isBreak {
+                if !current.isEmpty {
+                    runs.append(current)
+                    current = []
+                }
+            } else {
+                current.append(idx)
+            }
+        }
+        if !current.isEmpty { runs.append(current) }
+
+        guard !runs.isEmpty else { return items.count }
+
+        // First break-less run crossing 90+ cumulative minutes
+        for run in runs {
+            var acc = 0
+            for idx in run {
+                acc += max(0, items[idx].durationMinutes)
+                if acc >= 90 {
+                    return idx + 1
+                }
+            }
+        }
+
+        // Otherwise pick the longest break-less run by total study minutes, splitting cleanly
+        let longest = runs.max { a, b in
+            let ma = a.reduce(0) { $0 + items[$1].durationMinutes }
+            let mb = b.reduce(0) { $0 + items[$1].durationMinutes }
+            if ma != mb { return ma < mb }
+            return a.count < b.count
+        } ?? runs[0]
+
+        if longest.count >= 2 {
+            return longest[(longest.count - 1) / 2] + 1
+        }
+        return longest[0] + 1
+    }
+
+    /// Computes a break-end alarm briefing whose motivational copy depends strictly on
+    /// how much of today's planned non-break task list is finished (never the clock time).
+    public static func breakEndBriefing(
+        for breakTask: PlanTask,
+        state: PlanState,
+        tasks: PlanTaskList,
+        studiedSecondsToday: Int,
+        cardsDue: Int,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> BreakEndBriefing {
+        let dayStart = calendar.startOfDay(for: breakTask.day ?? now)
+        let plannedToday = PlanSchedule.planned(on: dayStart, in: tasks, calendar: calendar)
+        let studyTasks = plannedToday.filter { !$0.isBreak }
+        let totalCount = studyTasks.count
+        let completedCount = studyTasks.filter { $0.isDone(in: state.progress) }.count
+        let remainingCount = max(0, totalCount - completedCount)
+        let fraction = totalCount > 0 ? Double(completedCount) / Double(totalCount) : 0
+
+        let headline: String
+        let subline: String
+        if totalCount == 0 {
+            headline = "Break complete — ready when you are."
+            subline = "Pick your next study block to keep today moving."
+        } else if remainingCount == 0 {
+            headline = "Today's planned list is cleared."
+            subline = "All \(totalCount) planned block\(totalCount == 1 ? "" : "s") complete — anything extra is bonus."
+        } else if totalCount >= 2 && remainingCount == 1 {
+            headline = "Last task on today's plan. Bring it home."
+            subline = "\(completedCount) of \(totalCount) planned tasks finished — one final block left."
+        } else if completedCount == 0 {
+            headline = "Just getting started on today's plan."
+            subline = "\(totalCount) planned block\(totalCount == 1 ? "" : "s") ahead — the first one sets your rhythm."
+        } else if fraction < 0.35 {
+            headline = "You're on the board — keep rolling."
+            subline = "\(completedCount) of \(totalCount) planned tasks complete — steady blocks add up fast."
+        } else if fraction < 0.70 {
+            headline = "Past the halfway mark on today's plan."
+            subline = "\(completedCount) of \(totalCount) planned tasks complete — stay locked into the rhythm."
+        } else {
+            headline = "You're almost done with today's plan."
+            subline = "\(completedCount) of \(totalCount) tasks complete — only \(remainingCount) left."
+        }
+
+        let undoneStudy = studyTasks.filter { !$0.isDone(in: state.progress) }
+        let breakAnchorMin = breakTask.startMinutes ?? 0
+        let nextTask = undoneStudy.first { ($0.startMinutes ?? Int.max) >= breakAnchorMin } ?? undoneStudy.first
+        let afterNext = undoneStudy.first { $0.id != nextTask?.id }
+
+        let remainingStudyMins = undoneStudy.reduce(0) { $0 + max(5, $1.durationMinutes ?? PlanTask.defaultDuration) }
+        let breakEndMinutes = breakTask.endMinutes ?? (breakAnchorMin + max(5, breakTask.durationMinutes ?? PlanTask.defaultDuration))
+        let breakEndDate = calendar.date(byAdding: .minute, value: breakEndMinutes, to: dayStart) ?? now
+
+        let laterBreaksMins = plannedToday
+            .filter { $0.isBreak && $0.id != breakTask.id && !$0.isDone(in: state.progress) && ($0.startMinutes ?? 0) >= breakEndMinutes }
+            .reduce(0) { $0 + max(5, $1.durationMinutes ?? PlanTask.defaultDuration) }
+
+        let projectedFinish = remainingStudyMins > 0
+            ? max(now, breakEndDate).addingTimeInterval(TimeInterval((remainingStudyMins + laterBreaksMins) * 60))
+            : nil
+
+        var subjectName: String?
+        var systemName: String?
+        if let cid = nextTask?.chapterID, let loc = state.syllabus.location(of: cid) {
+            subjectName = loc.subject.name
+            systemName = loc.system.name
+        } else if let qid = nextTask?.qbankModuleID, let qLoc = state.syllabus.qbankLocation(of: qid) {
+            subjectName = qLoc.subject.name
+            let sysID = qLoc.subject.resolvedSystemID(for: qLoc.module)
+            systemName = qLoc.subject.systems.first(where: { $0.id == sysID })?.name ?? qLoc.module.systemName
+        }
+
+        let doneToday = today(state.progress, now: now, calendar: calendar)
+        let daysToExam: Int? = state.settings.examDate.map { max(0, days(from: now, to: $0, calendar: calendar)) }
+
+        return BreakEndBriefing(
+            breakTaskID: breakTask.id,
+            breakTitle: breakTask.title,
+            breakEndDate: breakEndDate,
+            headline: headline,
+            subline: subline,
+            completedTasksCount: completedCount,
+            totalPlannedTasksCount: totalCount,
+            completionFraction: fraction,
+            studiedMinutesToday: max(0, studiedSecondsToday / 60),
+            remainingPlannedMinutesToday: remainingStudyMins,
+            videosDoneToday: doneToday.videos,
+            videoGoal: max(0, state.settings.dailyVideoGoal),
+            qbanksDoneToday: doneToday.qbanks,
+            qbankGoal: max(0, state.settings.dailyQBankGoal),
+            cardsDue: max(0, cardsDue),
+            nextTask: nextTask,
+            nextTaskSubjectName: subjectName,
+            nextTaskSystemName: systemName,
+            afterNextTask: afterNext,
+            projectedFinishTime: projectedFinish,
+            examName: state.settings.examName,
+            daysUntilExam: daysToExam
+        )
+    }
+
+    /// Identifies the most recently studied (subject, system) pair across `PlanProgress`,
+    /// falling back to the active next system or first tagged system when no progress exists yet.
+    public static func mostRecentlyStudiedSystem(in state: PlanState) -> LatestStudiedScope? {
+        func systemTagQuery(_ sys: PlanSystem, in syllabus: PlanSyllabus) -> String? {
+            let tags = Array(Set(sys.chapters.flatMap(\.allTags))).sorted()
+            guard !tags.isEmpty else { return nil }
+            let firstParts = tags[0].components(separatedBy: "::")
+            if firstParts.count >= 4 {
+                let prefix = "\(firstParts[0])::\(firstParts[1])::\(firstParts[2])::"
+                if tags.allSatisfy({ $0.hasPrefix(prefix) }) {
+                    let otherHasSamePrefix = syllabus.subjects.contains { subj in
+                        subj.systems.contains { otherSys in
+                            otherSys.id != sys.id && otherSys.chapters.contains { ch in
+                                ch.allTags.contains { $0.hasPrefix(prefix) }
+                            }
+                        }
+                    }
+                    if !otherHasSamePrefix {
+                        return "\"tag:\(prefix)*\""
+                    }
+                }
+            }
+            if tags.count == 1 {
+                return "\"tag:\(tags[0])\""
+            }
+            return "(" + tags.map { "\"tag:\($0)\"" }.joined(separator: " OR ") + ")"
+        }
+
+        var best: (subject: PlanSubject, system: PlanSystem, date: Date)?
+        for subject in state.syllabus.subjects {
+            for system in subject.systems {
+                var latest: Date?
+                for chapter in system.chapters {
+                    let p = state.progress[chapter.id]
+                    let candidates: [Date?] = [
+                        p.video,
+                        p.qbank,
+                        p.notes,
+                        p.flashcards,
+                        p.lastRevisedAt,
+                        p.updatedAt > .distantPast && !p.isEmpty ? p.updatedAt : nil,
+                    ]
+                    if let d = candidates.compactMap({ $0 }).max(), latest.map({ d > $0 }) ?? true {
+                        latest = d
+                    }
+                }
+                for mod in subject.qbankModules where subject.resolvedSystemID(for: mod) == system.id {
+                    let mp = state.progress[qbankModule: mod.id]
+                    let candidates: [Date?] = [
+                        mp.completedAt,
+                        mp.updatedAt > .distantPast && !mp.isEmpty ? mp.updatedAt : nil,
+                    ]
+                    if let d = candidates.compactMap({ $0 }).max(), latest.map({ d > $0 }) ?? true {
+                        latest = d
+                    }
+                }
+                if let latest {
+                    if best.map({ latest > $0.date }) ?? true {
+                        best = (subject, system, latest)
+                    }
+                }
+            }
+        }
+
+        if let best {
+            return LatestStudiedScope(
+                subjectID: best.subject.id,
+                subjectName: best.subject.name,
+                systemID: best.system.id,
+                systemName: best.system.name,
+                lastActivityAt: best.date,
+                tagQuery: systemTagQuery(best.system, in: state.syllabus)
+            )
+        }
+
+        if let nextItem = nextPerSystem(in: state).first,
+           let subj = state.syllabus.subjects.first(where: { $0.id == nextItem.subjectID }),
+           let sys = subj.systems.first(where: { $0.id == nextItem.systemID }) {
+            return LatestStudiedScope(
+                subjectID: subj.id,
+                subjectName: subj.name,
+                systemID: sys.id,
+                systemName: sys.name,
+                lastActivityAt: nil,
+                tagQuery: systemTagQuery(sys, in: state.syllabus)
+            )
+        }
+
+        for subj in state.syllabus.subjects {
+            for sys in subj.systems {
+                if let q = systemTagQuery(sys, in: state.syllabus) {
+                    return LatestStudiedScope(
+                        subjectID: subj.id,
+                        subjectName: subj.name,
+                        systemID: sys.id,
+                        systemName: sys.name,
+                        lastActivityAt: nil,
+                        tagQuery: q
+                    )
+                }
+            }
+        }
+        return nil
+    }
 }
 
 public struct VideoWorkload: Sendable, Equatable {
@@ -1832,6 +2547,7 @@ public struct PlanDayDraftItem: Sendable, Equatable, Identifiable {
         case flashcardsDue(count: Int)
         case upNext(chapterID: String, kind: PlanItemKind)
         case systemQBank(subjectID: String, systemID: String?, moduleID: String, questionCount: Int)
+        case breakBlock(isAuto: Bool)
         case custom
     }
 
@@ -1847,6 +2563,11 @@ public struct PlanDayDraftItem: Sendable, Equatable, Identifiable {
     public var kind: PlanItemKind?
     public var category: Category
     public var isSelectedByDefault: Bool
+
+    public var isBreak: Bool {
+        if case .breakBlock = category { return true }
+        return false
+    }
 
     public init(
         id: String,
@@ -1874,5 +2595,116 @@ public struct PlanDayDraftItem: Sendable, Equatable, Identifiable {
         self.kind = kind
         self.category = category
         self.isSelectedByDefault = isSelectedByDefault
+    }
+}
+
+public struct BreakEndBriefing: Sendable, Equatable, Identifiable {
+    public var id: String { breakTaskID }
+    public var breakTaskID: String
+    public var breakTitle: String
+    public var breakEndDate: Date
+    public var headline: String
+    public var subline: String
+    public var completedTasksCount: Int
+    public var totalPlannedTasksCount: Int
+    public var completionFraction: Double
+    public var studiedMinutesToday: Int
+    public var remainingPlannedMinutesToday: Int
+    public var videosDoneToday: Int
+    public var videoGoal: Int
+    public var qbanksDoneToday: Int
+    public var qbankGoal: Int
+    public var cardsDue: Int
+    public var nextTask: PlanTask?
+    public var nextTaskSubjectName: String?
+    public var nextTaskSystemName: String?
+    public var afterNextTask: PlanTask?
+    public var projectedFinishTime: Date?
+    public var examName: String
+    public var daysUntilExam: Int?
+
+    public var remainingTasksCount: Int {
+        max(0, totalPlannedTasksCount - completedTasksCount)
+    }
+
+    public var percentComplete: Int {
+        Int((completionFraction * 100).rounded())
+    }
+
+    public var isNearFinish: Bool {
+        totalPlannedTasksCount > 0 && (remainingTasksCount <= 1 || completionFraction >= 0.70)
+    }
+
+    public init(
+        breakTaskID: String,
+        breakTitle: String,
+        breakEndDate: Date,
+        headline: String,
+        subline: String,
+        completedTasksCount: Int,
+        totalPlannedTasksCount: Int,
+        completionFraction: Double,
+        studiedMinutesToday: Int,
+        remainingPlannedMinutesToday: Int,
+        videosDoneToday: Int,
+        videoGoal: Int,
+        qbanksDoneToday: Int,
+        qbankGoal: Int,
+        cardsDue: Int,
+        nextTask: PlanTask?,
+        nextTaskSubjectName: String?,
+        nextTaskSystemName: String?,
+        afterNextTask: PlanTask?,
+        projectedFinishTime: Date?,
+        examName: String,
+        daysUntilExam: Int?
+    ) {
+        self.breakTaskID = breakTaskID
+        self.breakTitle = breakTitle
+        self.breakEndDate = breakEndDate
+        self.headline = headline
+        self.subline = subline
+        self.completedTasksCount = completedTasksCount
+        self.totalPlannedTasksCount = totalPlannedTasksCount
+        self.completionFraction = completionFraction
+        self.studiedMinutesToday = studiedMinutesToday
+        self.remainingPlannedMinutesToday = remainingPlannedMinutesToday
+        self.videosDoneToday = videosDoneToday
+        self.videoGoal = videoGoal
+        self.qbanksDoneToday = qbanksDoneToday
+        self.qbankGoal = qbankGoal
+        self.cardsDue = cardsDue
+        self.nextTask = nextTask
+        self.nextTaskSubjectName = nextTaskSubjectName
+        self.nextTaskSystemName = nextTaskSystemName
+        self.afterNextTask = afterNextTask
+        self.projectedFinishTime = projectedFinishTime
+        self.examName = examName
+        self.daysUntilExam = daysUntilExam
+    }
+}
+
+public struct LatestStudiedScope: Sendable, Equatable {
+    public var subjectID: String
+    public var subjectName: String
+    public var systemID: String
+    public var systemName: String
+    public var lastActivityAt: Date?
+    public var tagQuery: String?
+
+    public init(
+        subjectID: String,
+        subjectName: String,
+        systemID: String,
+        systemName: String,
+        lastActivityAt: Date?,
+        tagQuery: String?
+    ) {
+        self.subjectID = subjectID
+        self.subjectName = subjectName
+        self.systemID = systemID
+        self.systemName = systemName
+        self.lastActivityAt = lastActivityAt
+        self.tagQuery = tagQuery
     }
 }

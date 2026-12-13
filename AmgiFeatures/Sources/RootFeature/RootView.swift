@@ -185,6 +185,10 @@ public struct RootView: View {
             selection: $selectedTab
         )
         .focusFlows(onStudyDeck: { pendingReviewDeckId = $0 })
+        .breakAlarmFlow(onOpenLibraryReview: {
+            selectedTab = .library
+            NotificationCenter.default.post(name: PlanNotifications.didTriggerTodaysReview, object: nil)
+        })
         .alert(
             "Couldn't switch profile",
             isPresented: $accountStore.hasSwitchFailure

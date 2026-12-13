@@ -286,12 +286,15 @@ struct TaskRow: View {
     let onToggle: () -> Void
     /// Starts the task's timer; nil hides the play button.
     var onPlay: (() -> Void)? = nil
+    /// Opens Keep-Awake Break Stand for break rows.
+    var onOpenBreakStand: (() -> Void)? = nil
     /// The task's timer is the one running.
     var isTiming: Bool = false
 
     @Environment(\.palette) private var palette
 
     private var tint: Color {
+        if task.isBreak { return FocusStyle.breakTeal }
         if let tagColor { return tagColor }
         if let kind = task.kind {
             switch kind {
@@ -313,12 +316,19 @@ struct TaskRow: View {
         HStack(spacing: AmgiSpacing.sm) {
             PlanCheckButton(isOn: isDone, label: task.title, tint: tint, action: onToggle)
                 .padding(.leading, -AmgiSpacing.sm)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(task.title)
-                    .amgiFont(.body)
-                    .strikethrough(isDone)
-                    .foregroundStyle(isDone ? palette.textTertiary : palette.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: AmgiSpacing.xxs) {
+                HStack(spacing: AmgiSpacing.xs) {
+                    if task.isBreak {
+                        Image(systemName: "cup.and.saucer.fill")
+                            .amgiFont(.caption)
+                            .foregroundStyle(FocusStyle.breakTeal)
+                    }
+                    Text(task.title)
+                        .amgiFont(.body)
+                        .strikethrough(isDone)
+                        .foregroundStyle(isDone ? palette.textTertiary : palette.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: AmgiSpacing.sm) {
                     if isOverdue, let day = task.day {
                         Label(day.formatted(.dateTime.day().month(.abbreviated)), systemImage: "exclamationmark.circle")
@@ -326,6 +336,9 @@ struct TaskRow: View {
                     }
                     if let start = task.startMinutes, let end = task.endMinutes {
                         Label("\(timeText(start)) – \(timeText(end))", systemImage: "clock")
+                    }
+                    if task.isBreak, let dur = task.durationMinutes {
+                        Label("\(dur)m break", systemImage: "cup.and.saucer.fill")
                     }
                     if task.repeats != .never {
                         Label(task.repeats.title, systemImage: "repeat")
@@ -344,7 +357,20 @@ struct TaskRow: View {
                 .lineLimit(1)
             }
             Spacer(minLength: 0)
-            if isTiming {
+            if task.isBreak {
+                if !isDone {
+                    Button {
+                        (onOpenBreakStand ?? { BreakAlarmCoordinator.shared.openBreakStand(for: task) })()
+                    } label: {
+                        Image(systemName: "timer")
+                            .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(FocusStyle.breakTeal)
+                            .frame(width: 36, height: 36)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open Break Stand")
+                }
+            } else if isTiming {
                 Image(systemName: "waveform.path.ecg")
                     .foregroundStyle(tint)
                     .frame(width: 44, height: 44)

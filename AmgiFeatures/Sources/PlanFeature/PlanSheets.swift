@@ -244,6 +244,22 @@ struct PlanSettingsView: View {
                 Text("Morning & evening reminders summarise today's plan. The planning reminder opens Plan Day directly for Today or Tomorrow at a time you choose.")
             }
             Section {
+                Picker("Default break length", selection: $draft.defaultBreakMinutes) {
+                    ForEach([5, 10, 15, 20, 25, 30, 45, 60], id: \.self) { mins in
+                        Text("\(mins) min").tag(mins)
+                    }
+                }
+                Picker("Break-end alarm sound", selection: $draft.breakAlarmSoundStyle) {
+                    ForEach(BreakAlarmSoundStyle.allCases) { style in
+                        Text(style.title).tag(style)
+                    }
+                }
+            } header: {
+                Text("Breaks & Alarm")
+            } footer: {
+                Text("Breaks auto-insert when study tasks reach 90+ minutes. Alerts fire only when a break finishes.")
+            }
+            Section {
                 Picker("Intervals after completion", selection: $draft.spacedRevisionIntervals) {
                     Text("7 · 21 · 45 days").tag([7, 21, 45])
                     Text("3 · 10 · 30 days").tag([3, 10, 30])

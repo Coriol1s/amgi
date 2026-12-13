@@ -102,15 +102,54 @@ public enum PlanNotifications {
     nonisolated public static let planPromptCategory = "vitals.plan.prompt"
     nonisolated public static let planPromptTargetKey = "vitalsPlanTarget"
     nonisolated public static let didOpenPlanPrompt = Notification.Name("vitals.plan.didOpenPlanPrompt")
+    nonisolated public static let breakEndCategory = "vitals.plan.breakEnd"
+    nonisolated public static let breakTaskIDKey = "vitalsBreakTaskID"
+    nonisolated public static let breakEndDateKey = "vitalsBreakEndDate"
+    nonisolated public static let breakOpenAction = "vitals.plan.break.open"
+    nonisolated public static let breakSnoozeAction = "vitals.plan.break.snooze"
+    nonisolated public static let didOpenBreakAlarm = Notification.Name("vitals.plan.didOpenBreakAlarm")
+    nonisolated public static let didSnoozeBreakAlarm = Notification.Name("vitals.plan.didSnoozeBreakAlarm")
+    nonisolated public static let didTriggerTodaysReview = Notification.Name("vitals.plan.didTriggerTodaysReview")
 
     public static func requestAuthorization() async -> Bool {
-        (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+        await BreakAlarmScheduler.requestAuthorizationIfNeeded()
+        return granted
     }
 
     /// Rebuilds every planner notification from the current plan. Cheap;
     /// call after any change to tasks, progress or reminder settings.
     public static func reschedule(state: PlanState, tasks: PlanTaskList, cardsDue: Int, now: Date = Date()) async {
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return }
+        let calendar = Calendar.current
+        var breakAlarmItems: [BreakAlarmScheduler.ScheduledBreakItem] = []
+
+        for task in tasks.tasks where task.isBreak && !task.isDone(in: state.progress) {
+            guard let day = task.day else { continue }
+            let startMin = task.startMinutes ?? PlanTask.defaultStartMinutes
+            let endMin = task.endMinutes ?? (startMin + max(5, task.durationMinutes ?? PlanTask.defaultDuration))
+            guard let fire = calendar.date(byAdding: .minute, value: endMin, to: calendar.startOfDay(for: day)),
+                  fire > now else { continue }
+            let briefing = PlanMath.breakEndBriefing(
+                for: task,
+                state: state,
+                tasks: tasks,
+                studiedSecondsToday: 0,
+                cardsDue: cardsDue,
+                now: fire,
+                calendar: calendar
+            )
+            breakAlarmItems.append(
+                BreakAlarmScheduler.ScheduledBreakItem(
+                    taskID: task.id,
+                    title: task.title,
+                    endDate: fire,
+                    nextUpTitle: briefing.nextTask?.title
+                )
+            )
+        }
+        await BreakAlarmScheduler.sync(breaks: breakAlarmItems, now: now)
+
         let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
         guard status == .authorized || status == .provisional else { return }
         let center = UNUserNotificationCenter.current()
@@ -120,7 +159,6 @@ public enum PlanNotifications {
         center.removePendingNotificationRequests(withIdentifiers: previous)
 
         let reminders = PlanReminderSettings.load()
-        let calendar = Calendar.current
         let today = calendar.startOfDay(for: now)
         var requests: [UNNotificationRequest] = []
 
@@ -131,7 +169,7 @@ public enum PlanNotifications {
                       let fire = calendar.date(byAdding: .minute, value: reminders.morningMinutes, to: day),
                       fire > now else { continue }
                 let dayTasks = PlanSchedule.tasks(on: day, in: tasks, progress: state.progress, now: day)
-                    .filter { !$0.isDone(in: state.progress) }
+                    .filter { !$0.isBreak && !$0.isDone(in: state.progress) }
                 let content = UNMutableNotificationContent()
                 content.title = morningTitle(state: state, day: day)
                 if dayTasks.isEmpty {
@@ -171,7 +209,7 @@ public enum PlanNotifications {
             let videosLeft = max(0, state.settings.dailyVideoGoal - done.videos)
             let qbanksLeft = max(0, state.settings.dailyQBankGoal - done.qbanks)
             let tasksLeft = PlanSchedule.tasks(on: today, in: tasks, progress: state.progress, now: now)
-                .filter { !$0.isDone(in: state.progress) }.count
+                .filter { !$0.isBreak && !$0.isDone(in: state.progress) }.count
             if videosLeft + qbanksLeft + tasksLeft > 0 {
                 var parts: [String] = []
                 if videosLeft > 0 { parts.append("\(videosLeft) video\(videosLeft == 1 ? "" : "s")") }
@@ -185,8 +223,8 @@ public enum PlanNotifications {
             }
         }
 
-        // Task reminders.
-        for task in tasks.tasks where !task.isDone(in: state.progress) {
+        // Task reminders (non-break study blocks fire at start).
+        for task in tasks.tasks where !task.isBreak && !task.isDone(in: state.progress) {
             guard let day = task.day, let minutes = task.reminderMinutes,
                   let fire = calendar.date(byAdding: .minute, value: minutes, to: calendar.startOfDay(for: day)),
                   fire > now else { continue }
@@ -200,6 +238,39 @@ public enum PlanNotifications {
             }
             content.sound = .default
             requests.append(request(id: "\(prefix)task.\(task.id)", content: content, at: fire, calendar: calendar))
+        }
+
+        // Break reminders fire ONLY when the break ends.
+        for task in tasks.tasks where task.isBreak && !task.isDone(in: state.progress) {
+            guard let day = task.day else { continue }
+            let startMin = task.startMinutes ?? PlanTask.defaultStartMinutes
+            let endMin = task.endMinutes ?? (startMin + max(5, task.durationMinutes ?? PlanTask.defaultDuration))
+            guard let fire = calendar.date(byAdding: .minute, value: endMin, to: calendar.startOfDay(for: day)),
+                  fire > now else { continue }
+            let briefing = PlanMath.breakEndBriefing(
+                for: task,
+                state: state,
+                tasks: tasks,
+                studiedSecondsToday: 0,
+                cardsDue: cardsDue,
+                now: fire,
+                calendar: calendar
+            )
+            let content = UNMutableNotificationContent()
+            content.title = "Break over · \(briefing.headline)"
+            if let next = briefing.nextTask {
+                content.body = "Up next: \(next.title). \(briefing.subline)"
+            } else {
+                content.body = briefing.subline
+            }
+            content.categoryIdentifier = breakEndCategory
+            content.userInfo = [
+                breakTaskIDKey: task.id,
+                breakEndDateKey: fire.timeIntervalSince1970,
+            ]
+            content.interruptionLevel = .timeSensitive
+            content.sound = .default
+            requests.append(request(id: "\(prefix)breakEnd.\(task.id)", content: content, at: fire, calendar: calendar))
         }
 
         var scheduled: [String] = []
@@ -221,7 +292,7 @@ public enum PlanNotifications {
     }
 
     private static func request(id: String, content: UNNotificationContent, at date: Date, calendar: Calendar) -> UNNotificationRequest {
-        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
         return UNNotificationRequest(identifier: id, content: content, trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false))
     }
 }

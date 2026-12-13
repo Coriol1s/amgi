@@ -35,6 +35,8 @@
 	<array>
 		<string>marrow</string>
 	</array>
+	<key>NSAlarmKitUsageDescription</key>
+	<string>Allows Vitals to fire a full-screen break-end alarm when your scheduled study break finishes.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>

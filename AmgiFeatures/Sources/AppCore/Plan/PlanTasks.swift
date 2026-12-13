@@ -47,6 +47,8 @@ public struct PlanTask: Codable, Sendable, Identifiable, Equatable {
     public var chapterID: String?
     public var qbankModuleID: String?
     public var kind: PlanItemKind?
+    /// Dedicated rest break block: excluded from study goals and never carries over.
+    public var isBreak: Bool
     /// Completion of a task that is not tied to a chapter.
     public var completedAt: Date?
     public var createdAt: Date
@@ -64,6 +66,7 @@ public struct PlanTask: Codable, Sendable, Identifiable, Equatable {
         chapterID: String? = nil,
         qbankModuleID: String? = nil,
         kind: PlanItemKind? = nil,
+        isBreak: Bool = false,
         completedAt: Date? = nil,
         createdAt: Date = Date()
     ) {
@@ -78,9 +81,30 @@ public struct PlanTask: Codable, Sendable, Identifiable, Equatable {
         self.chapterID = chapterID
         self.qbankModuleID = qbankModuleID
         self.kind = kind
+        self.isBreak = isBreak
         self.completedAt = completedAt
         self.createdAt = createdAt
         self.updatedAt = createdAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        day = try c.decodeIfPresent(Date.self, forKey: .day)
+        reminderMinutes = try c.decodeIfPresent(Int.self, forKey: .reminderMinutes)
+        durationMinutes = try c.decodeIfPresent(Int.self, forKey: .durationMinutes)
+        subjectTagID = try c.decodeIfPresent(String.self, forKey: .subjectTagID)
+        priority = try c.decodeIfPresent(Int.self, forKey: .priority) ?? 4
+        repeats = try c.decodeIfPresent(PlanTaskRepeat.self, forKey: .repeats) ?? .never
+        chapterID = try c.decodeIfPresent(String.self, forKey: .chapterID)
+        qbankModuleID = try c.decodeIfPresent(String.self, forKey: .qbankModuleID)
+        kind = try c.decodeIfPresent(PlanItemKind.self, forKey: .kind)
+        isBreak = try c.decodeIfPresent(Bool.self, forKey: .isBreak) ?? false
+        completedAt = try c.decodeIfPresent(Date.self, forKey: .completedAt)
+        let decodedCreated = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        createdAt = decodedCreated
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? decodedCreated
     }
 
     public var isChapterTask: Bool { chapterID != nil && kind != nil }
@@ -272,7 +296,7 @@ public enum PlanSchedule {
         return list.tasks.filter { task in
             guard let taskDay = task.day.map(calendar.startOfDay(for:)) else { return false }
             if taskDay == target { return true }
-            if target == today, taskDay < today, !task.isDone(in: progress) { return true }
+            if target == today, taskDay < today, !task.isBreak, !task.isDone(in: progress) { return true }
             return false
         }
         .sorted { a, b in
@@ -357,7 +381,7 @@ public enum PlanSchedule {
     }
 
     public static func isOverdue(_ task: PlanTask, progress: PlanProgress, now: Date = Date(), calendar: Calendar = .current) -> Bool {
-        guard let day = task.day, !task.isDone(in: progress) else { return false }
+        guard let day = task.day, !task.isBreak, !task.isDone(in: progress) else { return false }
         return calendar.startOfDay(for: day) < calendar.startOfDay(for: now)
     }
 
@@ -384,7 +408,8 @@ public enum PlanSchedule {
         let today = calendar.startOfDay(for: now)
         return list.tasks
             .filter { task in
-                guard !task.isDone(in: progress),
+                guard !task.isBreak,
+                      !task.isDone(in: progress),
                       let day = task.day,
                       calendar.isDate(day, inSameDayAs: today),
                       let startDate = task.startDate(calendar: calendar)
@@ -568,6 +593,117 @@ public enum PlanSchedule {
         )
     }
 
+    public struct PlanDaySlotInput: Sendable, Equatable, Identifiable {
+        public var id: String
+        public var durationMinutes: Int
+        public var pinnedStartMinutes: Int?
+
+        public init(id: String, durationMinutes: Int, pinnedStartMinutes: Int? = nil) {
+            self.id = id
+            self.durationMinutes = durationMinutes
+            self.pinnedStartMinutes = pinnedStartMinutes
+        }
+    }
+
+    /// Places Plan Day draft items on `day` respecting user-edited durations, pinned
+    /// clock times, and exact list order for Auto items around existing calendar blockers.
+    public static func slotPlanDayItems(
+        _ items: [PlanDaySlotInput],
+        day: Date,
+        existingTasks: [PlanTask],
+        excludingTaskIDs: Set<String> = [],
+        studyStartMinutes: Int = 8 * 60,
+        studyEndMinutes: Int = 24 * 60,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [String: FreeSlot] {
+        guard !items.isEmpty else { return [:] }
+        let targetStart = calendar.startOfDay(for: day)
+        let startMin = max(0, min(23 * 60 + 45, studyStartMinutes))
+        let endMin = max(startMin + 30, min(28 * 60, studyEndMinutes))
+
+        let dayStartBoundary = targetStart.addingTimeInterval(TimeInterval(startMin * 60))
+        let effectiveNow = calendar.isDate(targetStart, inSameDayAs: now)
+            ? max(now, dayStartBoundary)
+            : dayStartBoundary
+        let secsIntoDay = max(0, Int(effectiveNow.timeIntervalSince(targetStart)))
+        let roundedQuarterMin = ((secsIntoDay + 15 * 60 - 1) / (15 * 60)) * 15
+        let earliestAutoStart = targetStart.addingTimeInterval(TimeInterval(roundedQuarterMin * 60))
+
+        var occupied: [(start: Date, end: Date)] = existingTasks.compactMap { task in
+            guard !excludingTaskIDs.contains(task.id),
+                  let start = task.startDate(calendar: calendar)
+            else { return nil }
+            let dur = max(5, task.durationMinutes ?? PlanTask.defaultDuration)
+            return (start, start.addingTimeInterval(TimeInterval(dur * 60)))
+        }
+
+        var assignments: [String: FreeSlot] = [:]
+
+        // Pass 1: Reserve explicitly pinned times first.
+        for item in items {
+            guard let pinned = item.pinnedStartMinutes else { continue }
+            let clamped = max(0, min(28 * 60 - 5, pinned))
+            let dur = max(5, item.durationMinutes)
+            let slotStart = targetStart.addingTimeInterval(TimeInterval(clamped * 60))
+            let slotEnd = slotStart.addingTimeInterval(TimeInterval(dur * 60))
+            assignments[item.id] = FreeSlot(day: targetStart, startMinutes: clamped, durationMinutes: dur)
+            occupied.append((slotStart, slotEnd))
+        }
+        occupied.sort { $0.start < $1.start }
+
+        // Pass 2: Place Auto items in strict list order around occupied windows.
+        var flowCursor = earliestAutoStart
+        for item in items where item.pinnedStartMinutes == nil {
+            let durMin = max(5, item.durationMinutes)
+            let durSec = TimeInterval(durMin * 60)
+            var placed: FreeSlot?
+
+            for dayOffset in 0...14 {
+                guard let baseDay = calendar.date(byAdding: .day, value: dayOffset, to: targetStart) else { continue }
+                let windowStart = baseDay.addingTimeInterval(TimeInterval(startMin * 60))
+                let windowEnd = baseDay.addingTimeInterval(TimeInterval(endMin * 60))
+                guard windowEnd > flowCursor else { continue }
+
+                var cursor = max(windowStart, flowCursor)
+                let effDur = min(durSec, windowEnd.timeIntervalSince(windowStart))
+
+                while cursor.addingTimeInterval(effDur) <= windowEnd {
+                    let candidateEnd = cursor.addingTimeInterval(durSec)
+                    if let blocker = occupied.first(where: { $0.start < candidateEnd && $0.end > cursor }) {
+                        let blockerDay = calendar.startOfDay(for: blocker.end)
+                        let secs = max(0, Int(blocker.end.timeIntervalSince(blockerDay).rounded(.up)))
+                        let min5 = ((secs + 5 * 60 - 1) / (5 * 60)) * 5
+                        let nextCursor = blockerDay.addingTimeInterval(TimeInterval(min5 * 60))
+                        cursor = max(nextCursor, cursor.addingTimeInterval(5 * 60))
+                    } else {
+                        let slotDay = calendar.startOfDay(for: cursor)
+                        let startMinute = Int((cursor.timeIntervalSince(slotDay) / 60).rounded())
+                        placed = FreeSlot(day: slotDay, startMinutes: startMinute, durationMinutes: durMin)
+                        occupied.append((cursor, candidateEnd))
+                        occupied.sort { $0.start < $1.start }
+                        flowCursor = candidateEnd
+                        break
+                    }
+                }
+                if placed != nil { break }
+            }
+
+            if let placed {
+                assignments[item.id] = placed
+            } else {
+                let fallbackDay = calendar.date(byAdding: .day, value: 15, to: targetStart) ?? targetStart
+                let fallbackStart = max(flowCursor, fallbackDay.addingTimeInterval(TimeInterval(startMin * 60)))
+                let slotDay = calendar.startOfDay(for: fallbackStart)
+                let startMinute = Int((fallbackStart.timeIntervalSince(slotDay) / 60).rounded())
+                assignments[item.id] = FreeSlot(day: slotDay, startMinutes: startMinute, durationMinutes: durMin)
+                flowCursor = fallbackStart.addingTimeInterval(durSec)
+            }
+        }
+
+        return assignments
+    }
+
     /// Monday-based week containing `date`.
     public static func week(containing date: Date, calendar: Calendar = .current) -> [Date] {
         var cal = calendar
@@ -576,10 +712,10 @@ public enum PlanSchedule {
         return (0..<7).compactMap { cal.date(byAdding: .day, value: $0, to: start) }
     }
 
-    /// Planned vs done for the tasks dated within `days`.
+    /// Planned vs done for the non-break study tasks dated within `days`.
     public static func plannedVersusDone(_ days: [Date], list: PlanTaskList, progress: PlanProgress, calendar: Calendar = .current) -> (planned: Int, done: Int) {
         let set = Set(days.map { calendar.startOfDay(for: $0) })
-        let inRange = list.tasks.filter { $0.day.map { set.contains(calendar.startOfDay(for: $0)) } ?? false }
+        let inRange = list.tasks.filter { !$0.isBreak && ($0.day.map { set.contains(calendar.startOfDay(for: $0)) } ?? false) }
         return (inRange.count, inRange.filter { $0.isDone(in: progress) }.count)
     }
 

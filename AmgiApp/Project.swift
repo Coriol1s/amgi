@@ -42,9 +42,9 @@ let project = Project(
                 .target(name: "AmgiWidget"),
             ],
             settings: .settings(base: cxxSettings.merging([
-                // On-device summaries use FoundationModels (iOS 26); link it
-                // weakly so the app still launches on iOS 18–25.
-                "OTHER_LDFLAGS": "$(inherited) -weak_framework FoundationModels",
+                // On-device summaries use FoundationModels (iOS 26) and break alarms use
+                // AlarmKit (iOS 26); link them weakly so the app still launches on iOS 18–25.
+                "OTHER_LDFLAGS": "$(inherited) -weak_framework FoundationModels -weak_framework AlarmKit",
                 "ASSETCATALOG_COMPILER_APPICON_NAME": "Dojang",
                 "ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES[sdk=iphone*]": "Handwritten DeepTeal Midnight Celadon Persimmon",
             ]) { _, value in value })

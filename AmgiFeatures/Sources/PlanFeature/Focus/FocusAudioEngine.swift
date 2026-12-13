@@ -13,6 +13,9 @@ import AVFoundation
 import Darwin
 import Foundation
 import Observation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 enum BrownNoiseTone: String, CaseIterable, Identifiable {
     case deep
@@ -68,8 +71,12 @@ final class FocusAudioPlayer {
 
     @ObservationIgnored private var ambientPlayer: AVAudioPlayer?
     @ObservationIgnored private var chimePlayer: AVAudioPlayer?
+    @ObservationIgnored private var breakAlarmPlayer: AVAudioPlayer?
+    @ObservationIgnored private var breakAlarmRepeatTask: Task<Void, Never>?
     @ObservationIgnored private var wavCache: [BrownNoiseTone: Data] = [:]
     @ObservationIgnored private var cachedChimeWAV: Data?
+    @ObservationIgnored private var cachedWarmBreakChimeWAV: Data?
+    @ObservationIgnored private var cachedPersistentAlarmWAV: Data?
 
     private enum Keys {
         static let tone = "vitals.focus.brownNoise.tone"
@@ -149,6 +156,75 @@ final class FocusAudioPlayer {
         }
     }
 
+    package func startBreakAlarm(style: BreakAlarmSoundStyle) {
+        stopBreakAlarm()
+        switch style {
+        case .hapticsOnly:
+            triggerBreakHaptic()
+            breakAlarmRepeatTask = Task { @MainActor [weak self] in
+                for _ in 0..<10 {
+                    try? await Task.sleep(for: .seconds(3.0))
+                    guard !Task.isCancelled, let self else { break }
+                    self.triggerBreakHaptic()
+                }
+            }
+        case .warmChime:
+            configureSession()
+            playBreakWAV(warmBreakChimeData(), volume: 0.72, loops: 0)
+            triggerBreakHaptic()
+            breakAlarmRepeatTask = Task { @MainActor [weak self] in
+                for _ in 0..<13 {
+                    try? await Task.sleep(for: .seconds(4.5))
+                    guard !Task.isCancelled, let self else { break }
+                    self.configureSession()
+                    self.playBreakWAV(self.warmBreakChimeData(), volume: 0.72, loops: 0)
+                    self.triggerBreakHaptic()
+                }
+                self?.deactivateSessionIfIdle()
+            }
+        case .persistentAlarm:
+            configureSession()
+            playBreakWAV(persistentAlarmData(), volume: 0.85, loops: -1)
+            triggerBreakHaptic()
+            breakAlarmRepeatTask = Task { @MainActor [weak self] in
+                for _ in 0..<30 {
+                    try? await Task.sleep(for: .seconds(2.0))
+                    guard !Task.isCancelled, let self else { break }
+                    self.triggerBreakHaptic()
+                }
+            }
+        }
+    }
+
+    package func stopBreakAlarm() {
+        breakAlarmRepeatTask?.cancel()
+        breakAlarmRepeatTask = nil
+        breakAlarmPlayer?.stop()
+        breakAlarmPlayer = nil
+        deactivateSessionIfIdle()
+    }
+
+    private func playBreakWAV(_ data: Data, volume: Float, loops: Int) {
+        do {
+            let player = try AVAudioPlayer(data: data)
+            player.numberOfLoops = loops
+            player.volume = volume
+            player.prepareToPlay()
+            player.play()
+            breakAlarmPlayer = player
+        } catch {
+            // Non-fatal when audio hardware is unavailable (e.g., simulator/CI).
+        }
+    }
+
+    private func triggerBreakHaptic() {
+        #if canImport(UIKit) && !os(watchOS)
+        let generator = UINotificationFeedbackGenerator()
+        generator.prepare()
+        generator.notificationOccurred(.success)
+        #endif
+    }
+
     private func restartAmbient() {
         ambientPlayer?.stop()
         ambientPlayer = nil
@@ -165,7 +241,10 @@ final class FocusAudioPlayer {
 
     private func deactivateSessionIfIdle() {
         #if canImport(UIKit)
-        if chimePlayer?.isPlaying != true {
+        if !isPlaying,
+           chimePlayer?.isPlaying != true,
+           breakAlarmPlayer?.isPlaying != true,
+           breakAlarmRepeatTask == nil {
             try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
         }
         #endif
@@ -182,6 +261,20 @@ final class FocusAudioPlayer {
         if let cachedChimeWAV { return cachedChimeWAV }
         let built = Self.synthesizeChimeWAV()
         cachedChimeWAV = built
+        return built
+    }
+
+    private func warmBreakChimeData() -> Data {
+        if let cachedWarmBreakChimeWAV { return cachedWarmBreakChimeWAV }
+        let built = Self.synthesizeWarmBreakChimeWAV()
+        cachedWarmBreakChimeWAV = built
+        return built
+    }
+
+    private func persistentAlarmData() -> Data {
+        if let cachedPersistentAlarmWAV { return cachedPersistentAlarmWAV }
+        let built = Self.synthesizePersistentAlarmWAV()
+        cachedPersistentAlarmWAV = built
         return built
     }
 
@@ -284,6 +377,68 @@ final class FocusAudioPlayer {
             let n2 = (sin(2 * .pi * 783.99 * t2) * 0.72 + sin(2 * .pi * 1567.98 * t2) * 0.16) * env2
 
             let val = quantizeSample((n1 + n2) * 0.38)
+            samples[i * 2] = val
+            samples[i * 2 + 1] = val
+        }
+        return encodeStereoWAV(samples: samples, sampleRate: UInt32(sampleRate))
+    }
+
+    nonisolated static func synthesizeWarmBreakChimeWAV() -> Data {
+        let sampleRate = 24_000.0
+        let duration = 2.6
+        let frames = Int(sampleRate * duration)
+        var samples = [Int16](repeating: 0, count: frames * 2)
+        // Warm C-major triad shimmer: C5 -> E5 -> G5 -> C6
+        let notes: [(freq: Double, onset: Double, decay: Double, amp: Double)] = [
+            (523.25, 0.00, 2.2, 0.34),
+            (659.25, 0.20, 2.1, 0.30),
+            (783.99, 0.40, 2.0, 0.28),
+            (1046.50, 0.64, 1.7, 0.22),
+        ]
+
+        for i in 0..<frames {
+            let t = Double(i) / sampleRate
+            var mix = 0.0
+            for note in notes where t >= note.onset {
+                let dt = t - note.onset
+                let env = min(1.0, dt / 0.020) * exp(-dt * note.decay)
+                let fundamental = sin(2 * .pi * note.freq * dt) * 0.78
+                let overtone = sin(2 * .pi * note.freq * 2.0 * dt) * 0.14
+                mix += (fundamental + overtone) * env * note.amp
+            }
+            let val = quantizeSample(mix * 0.85)
+            samples[i * 2] = val
+            samples[i * 2 + 1] = val
+        }
+        return encodeStereoWAV(samples: samples, sampleRate: UInt32(sampleRate))
+    }
+
+    nonisolated static func synthesizePersistentAlarmWAV() -> Data {
+        let sampleRate = 24_000.0
+        let duration = 2.0
+        let frames = Int(sampleRate * duration)
+        var samples = [Int16](repeating: 0, count: frames * 2)
+        // Clear ascending bell pulse (E5 -> A5 -> C6), designed for seamless loop
+        let notes: [(freq: Double, onset: Double)] = [
+            (659.25, 0.00),
+            (880.00, 0.24),
+            (1046.50, 0.48),
+            (880.00, 1.00),
+            (1046.50, 1.24),
+        ]
+
+        for i in 0..<frames {
+            let t = Double(i) / sampleRate
+            var mix = 0.0
+            for note in notes where t >= note.onset {
+                let dt = t - note.onset
+                guard dt < 0.45 else { continue }
+                let env = min(1.0, dt / 0.012) * exp(-dt * 5.2)
+                let tone = sin(2 * .pi * note.freq * dt) * 0.74
+                    + sin(2 * .pi * note.freq * 2.0 * dt) * 0.20
+                mix += tone * env * 0.36
+            }
+            let val = quantizeSample(mix)
             samples[i * 2] = val
             samples[i * 2 + 1] = val
         }

@@ -250,8 +250,9 @@ package struct CalendarView: View {
         let cal = Calendar.current
         let isSelected = cal.isDate(day, inSameDayAs: selected)
         let isToday = cal.isDateInToday(day)
-        let colors = Array(Set(planned.compactMap { model.tag(for: $0)?.id })).sorted().prefix(3)
-        let hasTasks = !planned.isEmpty
+        let studyPlanned = planned.filter { !$0.isBreak }
+        let colors = Array(Set(studyPlanned.compactMap { model.tag(for: $0)?.id })).sorted().prefix(3)
+        let hasTasks = !studyPlanned.isEmpty
         let selectedFill = colorScheme == .dark ? palette.accent.opacity(0.24) : palette.accent
         let selectedText = colorScheme == .dark ? palette.textPrimary : Color.white
         return Button {
@@ -329,16 +330,28 @@ package struct CalendarView: View {
             tagColor: model.color(for: task),
             tagName: model.tag(for: task)?.name,
             onToggle: { Task { await model.toggleTask(task) } },
-            onPlay: model.isDone(task) ? nil : { Task { await focus.start(task) } },
+            onPlay: (task.isBreak || model.isDone(task)) ? nil : { Task { await focus.start(task) } },
+            onOpenBreakStand: task.isBreak && !model.isDone(task) ? { BreakAlarmCoordinator.shared.openBreakStand(for: task) } : nil,
             isTiming: focus.isActive(task)
         )
         .contentShape(Rectangle())
-        .onTapGesture { editing = .edit(task) }
+        .onTapGesture {
+            if task.isBreak {
+                BreakAlarmCoordinator.shared.openBreakStand(for: task)
+            } else {
+                editing = .edit(task)
+            }
+        }
         .contextMenu { taskMenu(task) }
     }
 
     @ViewBuilder
     private func taskMenu(_ task: PlanTask) -> some View {
+        if task.isBreak {
+            Button("Open Break Stand", systemImage: "cup.and.saucer.fill") {
+                BreakAlarmCoordinator.shared.openBreakStand(for: task)
+            }
+        }
         Button(model.isDone(task) ? "Mark Not Done" : "Mark Done", systemImage: "checkmark.circle") {
             Task { await model.toggleTask(task) }
         }
@@ -576,8 +589,8 @@ package struct CalendarView: View {
         let blockWidth = max(20, columnWidth - 2)
         let top = CGFloat(slot.start) / 60 * h
         let height = max(Self.plannedMinimumHeight, CGFloat(min(slot.end, 24 * 60) - slot.start) / 60 * h - 3)
-        let color = model.color(for: task) ?? palette.accent
-        let studied = focus.blocks(for: task, on: selected, now: now)
+        let color = task.isBreak ? FocusStyle.breakTeal : (model.color(for: task) ?? palette.accent)
+        let studied = task.isBreak ? [] : focus.blocks(for: task, on: selected, now: now)
         let done = model.isDone(task)
         TimelineBlock(
             task: task,
@@ -585,11 +598,17 @@ package struct CalendarView: View {
             isDone: done,
             height: height,
             ghost: !studied.isEmpty,
-            onPlay: done || focus.isActive(task) ? nil : { Task { await focus.start(task) } }
+            onPlay: (task.isBreak || done || focus.isActive(task)) ? nil : { Task { await focus.start(task) } }
         )
         .frame(width: blockWidth, height: height)
         .offset(x: x, y: top)
-        .onTapGesture { editing = .edit(task) }
+        .onTapGesture {
+            if task.isBreak {
+                BreakAlarmCoordinator.shared.openBreakStand(for: task)
+            } else {
+                editing = .edit(task)
+            }
+        }
         .contextMenu { taskMenu(task) }
         ForEach(studied) { block in
             studiedView(task, block: block, color: color, x: x + 6, width: max(20, blockWidth - 12), now: now)
@@ -806,6 +825,8 @@ struct TimelineBlock: View {
                 HStack(spacing: 4) {
                     if isDone {
                         Image(systemName: "checkmark.circle.fill")
+                    } else if task.isBreak {
+                        Image(systemName: "cup.and.saucer.fill")
                     } else if let kind = task.kind, height >= 40 {
                         Image(systemName: kind.symbol)
                     }
@@ -825,15 +846,29 @@ struct TimelineBlock: View {
             .padding(.horizontal, 6)
             .padding(.vertical, height >= 40 ? 6 : 2)
             Spacer(minLength: 0)
-            if let onPlay {
+            if task.isBreak && !isDone && height >= 36 {
+                Image(systemName: "timer")
+                    .amgiFont(.captionBold)
+                    .foregroundStyle(color)
+                    .padding(.trailing, 8)
+                    .frame(maxHeight: .infinity)
+            } else if let onPlay {
                 PlayCircle(color: color, size: height >= 44 ? 36 : max(18, height - 8), action: onPlay)
                     .padding(.trailing, 6)
                     .frame(maxHeight: .infinity)
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(color.opacity(isDone ? 0.08 : (scheme == .dark ? 0.16 : 0.16)))
+        .background(color.opacity(isDone ? 0.08 : (task.isBreak ? (scheme == .dark ? 0.14 : 0.10) : 0.16)))
         .clipShape(shape)
+        .overlay {
+            if task.isBreak {
+                shape.strokeBorder(
+                    color.opacity(isDone ? 0.25 : 0.55),
+                    style: StrokeStyle(lineWidth: 1.2, dash: [5, 4])
+                )
+            }
+        }
         .opacity(isDone ? 0.55 : 1)
     }
 

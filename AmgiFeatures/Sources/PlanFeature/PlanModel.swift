@@ -1094,19 +1094,26 @@ extension PlanModel {
     @discardableResult
     func rebalanceRestOfDay() async -> (movedToday: Int, rolledTomorrow: Int) {
         let cal = Calendar.current
-        let todayStart = cal.startOfDay(for: Date())
+        let now = Date()
+        let todayStart = cal.startOfDay(for: now)
+        let eligibleList = PlanTaskList(tasks: tasks.tasks.filter { task in
+            guard task.isBreak, let day = task.day, let endMin = task.endMinutes else { return true }
+            let endDate = cal.date(byAdding: .minute, value: endMin, to: cal.startOfDay(for: day)) ?? now
+            return endDate > now
+        })
         let slots = PlanSchedule.rebalanceToday(
-            in: tasks,
+            in: eligibleList,
             progress: state.progress,
             studyStartMinutes: state.settings.studyStartMinutes,
-            studyEndMinutes: state.settings.studyEndMinutes
+            studyEndMinutes: state.settings.studyEndMinutes,
+            now: now,
+            calendar: cal
         )
         guard !slots.isEmpty else {
             toast = "Nothing left to rebalance today"
             return (0, 0)
         }
         mutationGeneration += 1
-        let now = Date()
         for i in tasks.tasks.indices {
             guard let slot = slots[tasks.tasks[i].id] else { continue }
             tasks.tasks[i].day = slot.day
@@ -1178,43 +1185,131 @@ extension PlanModel {
         toast = "Moved \(slots.count) task\(slots.count == 1 ? "" : "s") to tomorrow's free time"
     }
 
+    package func snoozeBreak(taskID: String, minutes: Int = 5) async {
+        guard let idx = tasks.tasks.firstIndex(where: { $0.id == taskID && $0.isBreak }) else { return }
+        let cal = Calendar.current
+        let now = Date()
+        let dayStart = cal.startOfDay(for: now)
+        let newEndDate = now.addingTimeInterval(TimeInterval(max(1, minutes) * 60))
+        let newEndMinute = min(28 * 60 - 5, max(5, Int(ceil(newEndDate.timeIntervalSince(dayStart) / 60.0))))
+
+        let existing = tasks.tasks[idx]
+        let existingStartOnToday: Int? = if let d = existing.day, cal.isDate(d, inSameDayAs: dayStart),
+                                            let s = existing.startMinutes, s < newEndMinute, (newEndMinute - s) <= 180 {
+            s
+        } else {
+            nil
+        }
+        let updatedStart = existingStartOnToday ?? max(0, newEndMinute - max(5, minutes))
+        let updatedDuration = max(5, newEndMinute - updatedStart)
+
+        mutationGeneration += 1
+        tasks.tasks[idx].day = dayStart
+        tasks.tasks[idx].reminderMinutes = updatedStart
+        tasks.tasks[idx].durationMinutes = updatedDuration
+        tasks.tasks[idx].completedAt = nil
+        tasks.tasks[idx].updatedAt = now
+
+        _ = await PlanNotifications.requestAuthorization()
+        await saveTasksChange {
+            try await PlanTaskRepository.update { list in
+                guard let i = list.tasks.firstIndex(where: { $0.id == taskID }) else { return }
+                list.tasks[i].day = dayStart
+                list.tasks[i].reminderMinutes = updatedStart
+                list.tasks[i].durationMinutes = updatedDuration
+                list.tasks[i].completedAt = nil
+                list.tasks[i].updatedAt = now
+            }
+        }
+        toast = "Snoozed break by \(minutes)m"
+    }
+
+    package func completeBreak(taskID: String) async {
+        guard let idx = tasks.tasks.firstIndex(where: { $0.id == taskID && $0.isBreak }) else { return }
+        let now = Date()
+        BreakAlarmScheduler.cancel(taskID: taskID)
+        mutationGeneration += 1
+        tasks.tasks[idx].completedAt = now
+        tasks.tasks[idx].updatedAt = now
+        await saveTasksChange {
+            try await PlanTaskRepository.update { list in
+                guard let i = list.tasks.firstIndex(where: { $0.id == taskID }) else { return }
+                list.tasks[i].completedAt = now
+                list.tasks[i].updatedAt = now
+            }
+        }
+    }
+
+    /// Commits everything the user chose in Plan Day (carry-overs, lectures,
+    /// QBanks, flashcards, breaks) to `targetDay` in exact list order, respecting
+    /// edited durations and Pinned vs Auto start times.
     func commitPlanDay(
         targetDay: Date,
-        carryOvers: [PlanTask],
-        newItems: [PlanDayNewTaskInput]
+        entries: [PlanDayCommitEntry]
     ) async {
+        guard !entries.isEmpty else { return }
         let cal = Calendar.current
         let dayStart = cal.startOfDay(for: targetDay)
         let now = Date()
-        let createdRaw: [PlanTask] = newItems.map { item in
-            PlanTask(
-                title: item.title,
-                day: dayStart,
-                reminderMinutes: nil,
-                durationMinutes: max(5, item.durationMinutes),
-                subjectTagID: item.subjectTagID,
-                chapterID: item.chapterID,
-                qbankModuleID: item.qbankModuleID,
-                kind: item.kind,
-                createdAt: now
-            )
-        }
-        let targets = carryOvers + createdRaw
-        guard !targets.isEmpty else { return }
 
-        let slots = PlanSchedule.rescheduleToDay(
-            targets,
+        var slotInputs: [PlanSchedule.PlanDaySlotInput] = []
+        var carryOverIDs: Set<String> = []
+        var carryOverUpdates: [String: (duration: Int, slotKey: String)] = [:]
+        var createdRaw: [(slotKey: String, task: PlanTask)] = []
+
+        for (idx, entry) in entries.enumerated() {
+            let slotKey = "entry-\(idx)"
+            switch entry {
+            case .carryOver(let carry):
+                let dur = max(5, carry.durationMinutes)
+                slotInputs.append(
+                    PlanSchedule.PlanDaySlotInput(
+                        id: slotKey,
+                        durationMinutes: dur,
+                        pinnedStartMinutes: carry.pinnedStartMinutes
+                    )
+                )
+                carryOverIDs.insert(carry.task.id)
+                carryOverUpdates[carry.task.id] = (dur, slotKey)
+            case .new(let input):
+                let dur = max(5, input.durationMinutes)
+                slotInputs.append(
+                    PlanSchedule.PlanDaySlotInput(
+                        id: slotKey,
+                        durationMinutes: dur,
+                        pinnedStartMinutes: input.pinnedStartMinutes
+                    )
+                )
+                let newTask = PlanTask(
+                    title: input.title,
+                    day: dayStart,
+                    reminderMinutes: input.pinnedStartMinutes,
+                    durationMinutes: dur,
+                    subjectTagID: input.subjectTagID,
+                    chapterID: input.chapterID,
+                    qbankModuleID: input.qbankModuleID,
+                    kind: input.kind,
+                    isBreak: input.isBreak,
+                    createdAt: now
+                )
+                createdRaw.append((slotKey, newTask))
+            }
+        }
+
+        let slots = PlanSchedule.slotPlanDayItems(
+            slotInputs,
             day: dayStart,
-            allTasks: tasks.tasks + createdRaw,
+            existingTasks: tasks.tasks,
+            excludingTaskIDs: carryOverIDs,
             studyStartMinutes: state.settings.studyStartMinutes,
             studyEndMinutes: state.settings.studyEndMinutes,
             now: now,
             calendar: cal
         )
 
-        let createdSlotted: [PlanTask] = createdRaw.map { task in
-            var copy = task
-            if let slot = slots[task.id] {
+        let createdSlotted: [PlanTask] = createdRaw.map { pair in
+            var copy = pair.task
+            if let slot = slots[pair.slotKey] {
                 copy.day = slot.day
                 copy.reminderMinutes = slot.startMinutes
                 copy.durationMinutes = slot.durationMinutes
@@ -1224,12 +1319,11 @@ extension PlanModel {
 
         mutationGeneration += 1
         for i in tasks.tasks.indices {
-            guard let slot = slots[tasks.tasks[i].id] else { continue }
+            guard let info = carryOverUpdates[tasks.tasks[i].id],
+                  let slot = slots[info.slotKey] else { continue }
             tasks.tasks[i].day = slot.day
             tasks.tasks[i].reminderMinutes = slot.startMinutes
-            if tasks.tasks[i].durationMinutes == nil {
-                tasks.tasks[i].durationMinutes = slot.durationMinutes
-            }
+            tasks.tasks[i].durationMinutes = info.duration
             tasks.tasks[i].updatedAt = now
         }
         tasks.tasks.append(contentsOf: createdSlotted)
@@ -1238,20 +1332,25 @@ extension PlanModel {
         await saveTasksChange {
             try await PlanTaskRepository.update { list in
                 for i in list.tasks.indices {
-                    guard let slot = slots[list.tasks[i].id] else { continue }
+                    guard let info = carryOverUpdates[list.tasks[i].id],
+                          let slot = slots[info.slotKey] else { continue }
                     list.tasks[i].day = slot.day
                     list.tasks[i].reminderMinutes = slot.startMinutes
-                    if list.tasks[i].durationMinutes == nil {
-                        list.tasks[i].durationMinutes = slot.durationMinutes
-                    }
+                    list.tasks[i].durationMinutes = info.duration
                     list.tasks[i].updatedAt = now
                 }
                 list.tasks.append(contentsOf: createdSlotted)
             }
         }
 
-        let total = carryOvers.count + createdSlotted.count
+        let studyCount = entries.reduce(0) { count, entry in
+            switch entry {
+            case .carryOver(let c): count + (c.task.isBreak ? 0 : 1)
+            case .new(let n): count + (n.isBreak ? 0 : 1)
+            }
+        }
         let label = cal.isDateInToday(dayStart) ? "Today" : (cal.isDateInTomorrow(dayStart) ? "Tomorrow" : dayStart.formatted(.dateTime.weekday(.abbreviated)))
+        let total = studyCount > 0 ? studyCount : entries.count
         toast = "Planned \(total) task\(total == 1 ? "" : "s") for \(label)"
     }
 
@@ -1872,6 +1971,12 @@ extension PlanModel {
     }
 }
 
+struct PlanDayCarryOverInput: Sendable {
+    var task: PlanTask
+    var durationMinutes: Int
+    var pinnedStartMinutes: Int? = nil
+}
+
 struct PlanDayNewTaskInput: Sendable {
     var title: String
     var durationMinutes: Int
@@ -1879,6 +1984,13 @@ struct PlanDayNewTaskInput: Sendable {
     var chapterID: String?
     var qbankModuleID: String? = nil
     var kind: PlanItemKind?
+    var pinnedStartMinutes: Int? = nil
+    var isBreak: Bool = false
+}
+
+enum PlanDayCommitEntry: Sendable {
+    case carryOver(PlanDayCarryOverInput)
+    case new(PlanDayNewTaskInput)
 }
 
 struct PlanDayGroup: Identifiable {

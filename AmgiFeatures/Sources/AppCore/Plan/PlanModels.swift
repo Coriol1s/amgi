@@ -24,6 +24,22 @@ public enum PlanKeys {
     }
 }
 
+public enum BreakAlarmSoundStyle: String, Codable, Sendable, CaseIterable, Identifiable {
+    case warmChime = "warm_chime"
+    case persistentAlarm = "persistent_alarm"
+    case hapticsOnly = "haptics_only"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .warmChime: "Warm Chime"
+        case .persistentAlarm: "Persistent Alarm"
+        case .hapticsOnly: "Haptics Only"
+        }
+    }
+}
+
 public struct PlanSettings: Codable, Sendable, Equatable {
     public var examName: String
     public var examDate: Date?
@@ -69,6 +85,10 @@ public struct PlanSettings: Codable, Sendable, Equatable {
     public var calculatorFlashcardsMinutesPerDay: Int
     /// Intervals in days after chapter completion for spaced revision reminders (empty = off).
     public var spacedRevisionIntervals: [Int]
+    /// Default break block length (minutes) inserted manually or automatically when tasks reach 90+ min.
+    public var defaultBreakMinutes: Int
+    /// Sound style used by the Break-End Alarm screen.
+    public var breakAlarmSoundStyle: BreakAlarmSoundStyle
 
     public init(
         examName: String = "NEET PG",
@@ -93,7 +113,9 @@ public struct PlanSettings: Codable, Sendable, Equatable {
         calculatorIncludeFlashcards: Bool = true,
         calculatorQBankMinutesPerChapter: Int = 25,
         calculatorFlashcardsMinutesPerDay: Int = 30,
-        spacedRevisionIntervals: [Int] = [7, 21, 45]
+        spacedRevisionIntervals: [Int] = [7, 21, 45],
+        defaultBreakMinutes: Int = 15,
+        breakAlarmSoundStyle: BreakAlarmSoundStyle = .warmChime
     ) {
         self.examName = examName
         self.examDate = examDate
@@ -118,6 +140,8 @@ public struct PlanSettings: Codable, Sendable, Equatable {
         self.calculatorQBankMinutesPerChapter = max(5, min(120, calculatorQBankMinutesPerChapter))
         self.calculatorFlashcardsMinutesPerDay = max(0, min(240, calculatorFlashcardsMinutesPerDay))
         self.spacedRevisionIntervals = spacedRevisionIntervals
+        self.defaultBreakMinutes = max(5, min(60, defaultBreakMinutes))
+        self.breakAlarmSoundStyle = breakAlarmSoundStyle
     }
 
     // Decodes settings saved by older versions, which lack newer keys.
@@ -153,6 +177,9 @@ public struct PlanSettings: Codable, Sendable, Equatable {
         let fMins = try c.decodeIfPresent(Int.self, forKey: .calculatorFlashcardsMinutesPerDay) ?? d.calculatorFlashcardsMinutesPerDay
         calculatorFlashcardsMinutesPerDay = max(0, min(240, fMins))
         spacedRevisionIntervals = (try c.decodeIfPresent([Int].self, forKey: .spacedRevisionIntervals) ?? d.spacedRevisionIntervals).filter { $0 > 0 }
+        let brk = try c.decodeIfPresent(Int.self, forKey: .defaultBreakMinutes) ?? d.defaultBreakMinutes
+        defaultBreakMinutes = max(5, min(60, brk))
+        breakAlarmSoundStyle = try c.decodeIfPresent(BreakAlarmSoundStyle.self, forKey: .breakAlarmSoundStyle) ?? d.breakAlarmSoundStyle
     }
 
     /// Converts a raw lecture length (minutes) into a suggested study task duration

@@ -496,4 +496,260 @@ struct PlanWorkflowTests {
         #expect(nextLecture?.chapterID == "c3")
         #expect(nextLecture?.kind == .video)
     }
+
+    @Test func planDayBaseDraft_excludesBreaksFromCarryOversAndLeavesAnchorsUnchecked() {
+        let yesterday = date(2026, 12, 7, hour: 10)
+        let today = date(2026, 12, 8, hour: 9)
+
+        let ch1 = PlanChapter(id: "c1", name: "01 Diarrhea", tag: "Marrow::Med::GI::01")
+        let ch2 = PlanChapter(id: "c2", name: "02 Celiac", tag: "Marrow::Med::GI::02")
+        let qb1 = PlanQBankModule(
+            id: "qb1",
+            number: 1,
+            title: "Diarrhea & Malabsorption",
+            systemName: "Gastrointestinal System",
+            systemID: "s1",
+            questionCount: 20,
+            linkedChapterIDs: ["c1"]
+        )
+        let sys = PlanSystem(id: "s1", name: "Gastroenterology", chapters: [ch1, ch2])
+        let med = PlanSubject(id: "med", name: "Medicine", source: .tags, systems: [sys], qbankModules: [qb1])
+
+        var progress = PlanProgress()
+        progress["c1"].set(.video, done: true, at: yesterday) // ch1 watched -> qb1 ready, ch2 next anchor
+
+        let overdueBreak = PlanTask(
+            id: "old-break",
+            title: "Break",
+            day: yesterday,
+            reminderMinutes: 12 * 60,
+            durationMinutes: 15,
+            isBreak: true
+        )
+        let overdueTask = PlanTask(
+            id: "old-study",
+            title: "Revise Liver",
+            day: yesterday,
+            reminderMinutes: 14 * 60,
+            durationMinutes: 30,
+            kind: .notes
+        )
+
+        let state = PlanState(
+            settings: PlanSettings(),
+            syllabus: PlanSyllabus(subjects: [med]),
+            progress: progress
+        )
+        let items = PlanMath.planDayBaseDraft(
+            targetDay: today,
+            state: state,
+            tasks: PlanTaskList(tasks: [overdueBreak, overdueTask]),
+            tags: SubjectTagList(),
+            cardsDue: 25,
+            now: today,
+            calendar: calendar
+        )
+
+        #expect(!items.contains(where: { $0.id == "carry-old-break" }))
+        let carry = items.first(where: { $0.id == "carry-old-study" })
+        #expect(carry?.isSelectedByDefault == true)
+
+        let flashcards = items.first(where: {
+            if case .flashcardsDue = $0.category { return true }
+            return false
+        })
+        #expect(flashcards?.isSelectedByDefault == true)
+
+        let anchorLecture = items.first(where: { $0.chapterID == "c2" && $0.kind == .video })
+        #expect(anchorLecture != nil)
+        #expect(anchorLecture?.isSelectedByDefault == false)
+
+        let readyQBank = items.first(where: { $0.qbankModuleID == "qb1" })
+        #expect(readyQBank != nil)
+        #expect(readyQBank?.isSelectedByDefault == false)
+    }
+
+    @Test func planDayAdaptiveFollowUps_unlocksNextLectureAndTwoQBanksAndChains() {
+        let ch1 = PlanChapter(id: "c1", name: "01 GI Basics", tag: "Marrow::Med::GI::01")
+        let ch2 = PlanChapter(id: "c2", name: "02 Diarrhea", tag: "Marrow::Med::GI::02")
+        let ch3 = PlanChapter(id: "c3", name: "03 IBD", tag: "Marrow::Med::GI::03")
+        let qb1 = PlanQBankModule(
+            id: "qb1",
+            number: 1,
+            title: "Diarrhea MCQs",
+            systemName: "GI",
+            systemID: "s1",
+            questionCount: 15,
+            linkedChapterIDs: ["c2"]
+        )
+        let qb2 = PlanQBankModule(
+            id: "qb2",
+            number: 2,
+            title: "GI Basics MCQs",
+            systemName: "GI",
+            systemID: "s1",
+            questionCount: 18,
+            linkedChapterIDs: ["c1"]
+        )
+        let qb3 = PlanQBankModule(
+            id: "qb3",
+            number: 3,
+            title: "IBD MCQs",
+            systemName: "GI",
+            systemID: "s1",
+            questionCount: 20,
+            linkedChapterIDs: ["c3"]
+        )
+        let sys = PlanSystem(id: "s1", name: "GI", chapters: [ch1, ch2, ch3])
+        let med = PlanSubject(id: "med", name: "Medicine", source: .tags, systems: [sys], qbankModules: [qb1, qb2, qb3])
+        let state = PlanState(settings: PlanSettings(), syllabus: PlanSyllabus(subjects: [med]), progress: PlanProgress())
+
+        // Selecting c1 + c2 unlocks next sequential lecture c3 and up to 2 related QBanks
+        let firstWave = PlanMath.planDayAdaptiveFollowUps(
+            in: state,
+            alreadyScheduledChapterIDs: [],
+            selectedLectureChapterIDs: ["c1"],
+            existingDraftChapterKindKeys: ["c1|video"],
+            existingDraftQBankIDs: [],
+            activeSystemKeys: ["med|s1"],
+            tags: SubjectTagList()
+        )
+        #expect(firstWave.contains(where: { $0.chapterID == "c2" && $0.kind == .video && !$0.isSelectedByDefault }))
+        let unlockedQBanks = firstWave.filter { $0.qbankModuleID != nil }
+        #expect(!unlockedQBanks.isEmpty && unlockedQBanks.count <= 2)
+        #expect(unlockedQBanks.contains(where: { $0.qbankModuleID == "qb2" }))
+
+        // Checking c2 chains and unlocks c3
+        let secondWave = PlanMath.planDayAdaptiveFollowUps(
+            in: state,
+            alreadyScheduledChapterIDs: [],
+            selectedLectureChapterIDs: ["c1", "c2"],
+            existingDraftChapterKindKeys: ["c1|video", "c2|video"],
+            existingDraftQBankIDs: [],
+            activeSystemKeys: ["med|s1"],
+            tags: SubjectTagList()
+        )
+        #expect(secondWave.contains(where: { $0.chapterID == "c3" && $0.kind == .video }))
+    }
+
+    @Test func reconcileAutoBreaks_insertsAtNinetyMinutesAndRespectsSuppression() {
+        let t1 = PlanDayDraftItem(
+            id: "t1", title: "Lecture 1", subtitle: "", durationMinutes: 50,
+            subjectTagID: nil, chapterID: "c1", kind: .video, category: .upNext(chapterID: "c1", kind: .video), isSelectedByDefault: true
+        )
+        let t2 = PlanDayDraftItem(
+            id: "t2", title: "Lecture 2", subtitle: "", durationMinutes: 45,
+            subjectTagID: nil, chapterID: "c2", kind: .video, category: .upNext(chapterID: "c2", kind: .video), isSelectedByDefault: true
+        )
+        let t3 = PlanDayDraftItem(
+            id: "t3", title: "QBank", subtitle: "", durationMinutes: 30,
+            subjectTagID: nil, chapterID: nil, kind: .qbank, category: .custom, isSelectedByDefault: true
+        )
+
+        // Two 50+45 = 95m selected tasks cross 90m threshold -> auto-break after t2
+        let res = PlanMath.reconcileAutoBreaks(
+            items: [t1, t2, t3],
+            selectedIDs: ["t1", "t2", "t3"],
+            defaultBreakMinutes: 20
+        )
+        #expect(res.items.map(\.id) == ["t1", "t2", "autobreak-after-t2", "t3"])
+        #expect(res.items[2].isBreak)
+        #expect(res.items[2].durationMinutes == 20)
+        #expect(res.selectedIDs.contains("autobreak-after-t2"))
+
+        // Suppressing that auto-break prevents respawn
+        let suppressed = PlanMath.reconcileAutoBreaks(
+            items: [t1, t2, t3],
+            selectedIDs: ["t1", "t2", "t3"],
+            defaultBreakMinutes: 20,
+            suppressedAutoBreakAfterIDs: ["t2"]
+        )
+        #expect(!suppressed.items.contains(where: { $0.isBreak }))
+
+        // Manual placement recommender finds gap right after t2 (index 2 in [t1, t2, t3])
+        let insertIdx = PlanMath.recommendedBreakInsertIndex(in: [t1, t2, t3], selectedIDs: ["t1", "t2", "t3"])
+        #expect(insertIdx == 2)
+    }
+
+    @Test func slotPlanDayItems_pinsExplicitTimesFirstAndFlowsAutoInOrder() {
+        let day = date(2026, 12, 8, hour: 8, minute: 0)
+        let blocker = PlanTask(
+            id: "blocker",
+            title: "Morning Rounds",
+            day: day,
+            reminderMinutes: 10 * 60, // 10:00 - 11:00
+            durationMinutes: 60
+        )
+        let inputs: [PlanSchedule.PlanDaySlotInput] = [
+            .init(id: "auto1", durationMinutes: 45, pinnedStartMinutes: nil),
+            .init(id: "brk", durationMinutes: 15, pinnedStartMinutes: 11 * 60), // Pinned 11:00 - 11:15
+            .init(id: "auto2", durationMinutes: 45, pinnedStartMinutes: nil),
+        ]
+
+        let slots = PlanSchedule.slotPlanDayItems(
+            inputs,
+            day: day,
+            existingTasks: [blocker],
+            studyStartMinutes: 9 * 60,
+            studyEndMinutes: 22 * 60,
+            now: day,
+            calendar: calendar
+        )
+
+        #expect(slots["brk"]?.startMinutes == 11 * 60)
+        #expect(slots["brk"]?.durationMinutes == 15)
+        // auto1 fits at 9:00-9:45 before blocker (10:00-11:00)
+        #expect(slots["auto1"]?.startMinutes == 9 * 60)
+        // auto2 cannot fit in 9:45-10:00 and pinned break occupies 11:00-11:15, so auto2 lands at 11:15
+        #expect(slots["auto2"]?.startMinutes == 11 * 60 + 15)
+    }
+
+    @Test func breakEndBriefing_tracksTaskCompletionStrictlyIndependentOfClockTime() {
+        let day = date(2026, 12, 8, hour: 9, minute: 0)
+        let t1 = PlanTask(id: "t1", title: "Done Lecture", day: day, reminderMinutes: 9 * 60, durationMinutes: 45, completedAt: day)
+        let brk = PlanTask(id: "b1", title: "Break", day: day, reminderMinutes: 9 * 60 + 45, durationMinutes: 15, isBreak: true)
+        let t2 = PlanTask(id: "t2", title: "Next QBank", day: day, reminderMinutes: 10 * 60, durationMinutes: 30, kind: .qbank)
+        let list = PlanTaskList(tasks: [t1, brk, t2])
+        let state = PlanState(settings: PlanSettings(examName: "INICET"), syllabus: sampleSyllabus(), progress: PlanProgress())
+
+        let morningTime = date(2026, 12, 8, hour: 10, minute: 0)
+        let lateNightTime = date(2026, 12, 8, hour: 23, minute: 0)
+
+        let bMorning = PlanMath.breakEndBriefing(for: brk, state: state, tasks: list, studiedSecondsToday: 2700, cardsDue: 10, now: morningTime, calendar: calendar)
+        let bNight = PlanMath.breakEndBriefing(for: brk, state: state, tasks: list, studiedSecondsToday: 2700, cardsDue: 10, now: lateNightTime, calendar: calendar)
+
+        // Breaks excluded: 1 completed of 2 non-break tasks -> 50%, headline identical regardless of clock time
+        #expect(bMorning.completedTasksCount == 1)
+        #expect(bMorning.totalPlannedTasksCount == 2)
+        #expect(bMorning.percentComplete == 50)
+        #expect(bMorning.headline == bNight.headline)
+        #expect(bMorning.subline == bNight.subline)
+        #expect(bMorning.nextTask?.id == "t2")
+        #expect(bMorning.projectedFinishTime == date(2026, 12, 8, hour: 10, minute: 30))
+    }
+
+    @Test func mostRecentlyStudiedSystem_picksLatestActivityAcrossSubjectsAndBuildsQuery() {
+        let older = date(2026, 12, 5, hour: 14)
+        let newer = date(2026, 12, 8, hour: 19)
+
+        let cardioCh = PlanChapter(id: "cv1", name: "01 ECG", tag: "Marrow::Med::CVS::01")
+        let giCh = PlanChapter(id: "gi1", name: "01 Diarrhea", tag: "Marrow::Med::GI::01")
+        let cvSys = PlanSystem(id: "cvs", name: "Cardiovascular System", chapters: [cardioCh])
+        let giSys = PlanSystem(id: "gi", name: "Gastrointestinal System", chapters: [giCh])
+        let giQB = PlanQBankModule(id: "qb-gi", number: 1, title: "Diarrhea", systemID: "gi", questionCount: 12)
+        let med = PlanSubject(id: "med", name: "Medicine", source: .tags, systems: [cvSys, giSys], qbankModules: [giQB])
+
+        var progress = PlanProgress()
+        progress["cv1"].set(.video, done: true, at: older)
+        progress[qbankModule: "qb-gi"] = QBankModuleProgress(completedAt: newer, result: QBankResult(correct: 10, total: 12), updatedAt: newer)
+
+        let state = PlanState(settings: PlanSettings(), syllabus: PlanSyllabus(subjects: [med]), progress: progress)
+        let scope = PlanMath.mostRecentlyStudiedSystem(in: state)
+
+        #expect(scope?.subjectID == "med")
+        #expect(scope?.systemID == "gi")
+        #expect(scope?.systemName == "Gastrointestinal System")
+        #expect(scope?.lastActivityAt == newer)
+        #expect(scope?.tagQuery?.contains("Marrow::Med::GI::") == true)
+    }
 }

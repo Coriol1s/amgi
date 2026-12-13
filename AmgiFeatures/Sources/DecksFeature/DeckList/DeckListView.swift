@@ -60,7 +60,13 @@ package struct DeckListView: View {
             state: model.state,
             selectedDeckID: pendingDeck?.id.rawValue,
             onRefresh: { await model.load() },
-            onStartReview: { pendingDeck = model.firstReviewableDeck() },
+            onStartReview: {
+                Task {
+                    if let deck = await model.resolveTodaysReviewDeck() {
+                        pendingDeck = deck
+                    }
+                }
+            },
             onTapDeck: { row in pendingDeck = row.asDeckInfo },
             onDeleteDeck: { rawID in await model.delete(DeckID(rawID)) },
             onRenameDeck: { row in renameTarget = row },
@@ -93,6 +99,13 @@ package struct DeckListView: View {
             }
         }
         .task(id: store.generation) { await model.load() }
+        .onReceive(NotificationCenter.default.publisher(for: PlanNotifications.didTriggerTodaysReview)) { _ in
+            Task {
+                if let deck = await model.resolveTodaysReviewDeck() {
+                    pendingDeck = deck
+                }
+            }
+        }
     }
 
     @ToolbarContentBuilder

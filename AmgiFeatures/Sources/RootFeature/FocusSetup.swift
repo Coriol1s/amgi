@@ -49,6 +49,15 @@ final class FocusNotificationDelegate: NSObject, UNUserNotificationCenterDelegat
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         let category = notification.request.content.categoryIdentifier
+        if category == PlanNotifications.breakEndCategory {
+            let taskID = notification.request.content.userInfo[PlanNotifications.breakTaskIDKey] as? String
+            await MainActor.run {
+                if let taskID {
+                    BreakAlarmCoordinator.shared.triggerAlarm(forTaskID: taskID)
+                }
+            }
+            return []
+        }
         if FocusNotifications.isFocus(category) || category == PlanNotifications.planPromptCategory {
             return [.banner, .list, .sound]
         }
@@ -60,6 +69,19 @@ final class FocusNotificationDelegate: NSObject, UNUserNotificationCenterDelegat
         didReceive response: UNNotificationResponse
     ) async {
         let category = response.notification.request.content.categoryIdentifier
+        if category == PlanNotifications.breakEndCategory {
+            let taskID = response.notification.request.content.userInfo[PlanNotifications.breakTaskIDKey] as? String
+            if let taskID {
+                if response.actionIdentifier == PlanNotifications.breakSnoozeAction {
+                    await PlanModel.shared.snoozeBreak(taskID: taskID, minutes: 5)
+                } else {
+                    await MainActor.run {
+                        BreakAlarmCoordinator.shared.triggerAlarm(forTaskID: taskID)
+                    }
+                }
+            }
+            return
+        }
         if category == PlanNotifications.planPromptCategory {
             let targetRaw = response.notification.request.content.userInfo[PlanNotifications.planPromptTargetKey] as? String
             let target = PlanReminderTargetDay(rawValue: targetRaw ?? "") ?? .tomorrow

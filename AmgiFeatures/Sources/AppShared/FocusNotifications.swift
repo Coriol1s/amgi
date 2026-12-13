@@ -59,12 +59,21 @@ public enum FocusNotifications {
             textInputButtonTitle: "Log",
             textInputPlaceholder: "Correct/total, e.g. 42/60 (blank: no score)"
         )
+        let breakOpen = UNNotificationAction(
+            identifier: PlanNotifications.breakOpenAction, title: "Open Briefing",
+            options: [.foreground], icon: UNNotificationActionIcon(systemImageName: "sparkles")
+        )
+        let breakSnooze = UNNotificationAction(
+            identifier: PlanNotifications.breakSnoozeAction, title: "+5 min Snooze",
+            options: [], icon: UNNotificationActionIcon(systemImageName: "bell.and.waves.left.and.right")
+        )
         let center = UNUserNotificationCenter.current()
         center.setNotificationCategories([
             UNNotificationCategory(identifier: Category.timesUp, actions: [finish, keep], intentIdentifiers: []),
             UNNotificationCategory(identifier: Category.capped, actions: [finish], intentIdentifiers: []),
             UNNotificationCategory(identifier: Category.marrowVideo, actions: [markWatched, notNow], intentIdentifiers: []),
             UNNotificationCategory(identifier: Category.marrowQBank, actions: [logScore, notNow], intentIdentifiers: []),
+            UNNotificationCategory(identifier: PlanNotifications.breakEndCategory, actions: [breakOpen, breakSnooze], intentIdentifiers: []),
         ])
     }
 

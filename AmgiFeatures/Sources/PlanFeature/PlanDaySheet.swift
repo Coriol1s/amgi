@@ -13,6 +13,10 @@ import SwiftUI
 import Theme
 import UI
 
+struct PlanDayEditTarget: Identifiable {
+    let id: String
+}
+
 struct PlanDaySheet: View {
     let model: PlanModel
     var initialTarget: PlanReminderTargetDay
@@ -24,7 +28,15 @@ struct PlanDaySheet: View {
     @State private var draftItems: [PlanDayDraftItem] = []
     @State private var selectedIDs: Set<String> = []
     @State private var manuallyAddedIDs: Set<String> = []
+    @State private var dynamicItemIDs: Set<String> = []
+    @State private var editedItemIDs: Set<String> = []
+    @State private var durationOverrides: [String: Int] = [:]
+    @State private var pinnedStartOverrides: [String: Int] = [:]
+    @State private var suppressedAutoBreakAfterIDs: Set<String> = []
+    @State private var editingTarget: PlanDayEditTarget?
     @State private var showAddTaskSheet = false
+    @State private var showBreakComposer = false
+    @State private var dragTargetID: String?
     @State private var didInitialize = false
 
     private var targetDay: Date {
@@ -43,14 +55,28 @@ struct PlanDaySheet: View {
         model.plannedTasks(on: targetDay)
     }
 
+    private func effectiveDuration(for item: PlanDayDraftItem) -> Int {
+        max(5, durationOverrides[item.id] ?? item.durationMinutes)
+    }
+
     private var alreadyPlannedMinutes: Int {
-        existingOnTarget.reduce(0) { $0 + ($1.durationMinutes ?? PlanTask.defaultDuration) }
+        existingOnTarget
+            .filter { !$0.isBreak }
+            .reduce(0) { $0 + ($1.durationMinutes ?? PlanTask.defaultDuration) }
     }
 
     private var checkedMinutes: Int {
         draftItems
-            .filter { selectedIDs.contains($0.id) }
-            .reduce(0) { $0 + $1.durationMinutes }
+            .filter { selectedIDs.contains($0.id) && !$0.isBreak }
+            .reduce(0) { $0 + effectiveDuration(for: $1) }
+    }
+
+    private var checkedStudyCount: Int {
+        draftItems.filter { selectedIDs.contains($0.id) && !$0.isBreak }.count
+    }
+
+    private var checkedBreakCount: Int {
+        draftItems.filter { selectedIDs.contains($0.id) && $0.isBreak }.count
     }
 
     private var totalPlannedMinutes: Int { alreadyPlannedMinutes + checkedMinutes }
@@ -77,20 +103,20 @@ struct PlanDaySheet: View {
 
     private var plannedVideoCount: Int {
         let existingUndone = existingOnTarget.filter {
-            !$0.isDone(in: model.state.progress) && ($0.kind == .video || ($0.isChapterTask && $0.kind == nil))
+            !$0.isBreak && !$0.isDone(in: model.state.progress) && ($0.kind == .video || ($0.isChapterTask && $0.kind == nil))
         }.count
         let checkedNew = draftItems.filter { item in
-            selectedIDs.contains(item.id) && item.kind == .video
+            selectedIDs.contains(item.id) && !item.isBreak && item.kind == .video
         }.count
         return doneTodayCounts.videos + existingUndone + checkedNew
     }
 
     private var plannedQBankCount: Int {
         let existingUndone = existingOnTarget.filter {
-            !$0.isDone(in: model.state.progress) && ($0.isQBankModuleTask || $0.kind == .qbank)
+            !$0.isBreak && !$0.isDone(in: model.state.progress) && ($0.isQBankModuleTask || $0.kind == .qbank)
         }.count
         let checkedNew = draftItems.filter { item in
-            selectedIDs.contains(item.id) && (item.qbankModuleID != nil || item.kind == .qbank)
+            selectedIDs.contains(item.id) && !item.isBreak && (item.qbankModuleID != nil || item.kind == .qbank)
         }.count
         return doneTodayCounts.qbanks + existingUndone + checkedNew
     }
@@ -108,7 +134,7 @@ struct PlanDaySheet: View {
         var optionChapters = Set<String>()
         var scopes = Set<String>()
 
-        for task in existingOnTarget {
+        for task in existingOnTarget where !task.isBreak {
             if let cid = task.chapterID, let loc = model.state.syllabus.location(of: cid) {
                 scopes.insert("\(loc.subject.id)|\(loc.system.id)")
             }
@@ -119,7 +145,7 @@ struct PlanDaySheet: View {
             }
         }
 
-        for item in draftItems {
+        for item in draftItems where !item.isBreak {
             if let sID = item.subjectID, let sysID = item.systemID {
                 scopes.insert("\(sID)|\(sysID)")
             }
@@ -140,78 +166,34 @@ struct PlanDaySheet: View {
         return (scheduled, selectedChapters, optionChapters, scopes, usedQBanks, usedChapters)
     }
 
-    private var unlockedQBankSuggestions: [RankedQBankCandidate] {
-        let ctx = relevanceContext
-        return Array(
-            PlanMath.relevantQBankCandidates(
-                in: model.state,
-                scheduledChapterIDs: ctx.scheduledChapters,
-                selectedDraftChapterIDs: ctx.selectedDraftChapters,
-                optionDraftChapterIDs: ctx.optionDraftChapters,
-                activeSystemKeys: ctx.activeScopes,
-                excludeModuleIDs: ctx.usedQBankIDs,
-                includeUnrelated: false
-            )
-            .filter { $0.relevance >= .partialWatchedOrPlanned }
-            .prefix(2)
-        )
-    }
-
-    private var nextUnscheduledLecture: PlanDayDraftItem? {
-        PlanMath.nextUnscheduledLectureDraft(
-            in: model.state,
-            excludingChapterIDs: relevanceContext.usedChapterIDs,
-            tags: model.subjectTags,
-            chapterHasCards: { ch in model.hasCards(ch) ?? (!ch.allTags.isEmpty) }
-        )
-    }
-
     /// Previews exact free slots each checked draft item will receive on commit.
     private var previewSlotsByDraftID: [String: PlanSchedule.FreeSlot] {
         let checked = draftItems.filter { selectedIDs.contains($0.id) }
         guard !checked.isEmpty else { return [:] }
-        var targets: [PlanTask] = []
-        var taskToDraftID: [String: String] = [:]
-        var extraNew: [PlanTask] = []
 
+        var inputs: [PlanSchedule.PlanDaySlotInput] = []
+        var excludedIDs: Set<String> = []
         for item in checked {
-            switch item.category {
-            case .carryOver(let taskID):
-                if let existing = model.tasks.tasks.first(where: { $0.id == taskID }) {
-                    targets.append(existing)
-                    taskToDraftID[existing.id] = item.id
-                }
-            default:
-                let probe = PlanTask(
-                    title: item.title,
-                    day: targetDay,
-                    durationMinutes: item.durationMinutes,
-                    subjectTagID: item.subjectTagID,
-                    chapterID: item.chapterID,
-                    qbankModuleID: item.qbankModuleID,
-                    kind: item.kind
+            inputs.append(
+                PlanSchedule.PlanDaySlotInput(
+                    id: item.id,
+                    durationMinutes: effectiveDuration(for: item),
+                    pinnedStartMinutes: pinnedStartOverrides[item.id]
                 )
-                targets.append(probe)
-                extraNew.append(probe)
-                taskToDraftID[probe.id] = item.id
+            )
+            if case .carryOver(let taskID) = item.category {
+                excludedIDs.insert(taskID)
             }
         }
 
-        let slots = PlanSchedule.rescheduleToDay(
-            targets,
+        return PlanSchedule.slotPlanDayItems(
+            inputs,
             day: targetDay,
-            allTasks: model.tasks.tasks + extraNew,
+            existingTasks: model.tasks.tasks,
+            excludingTaskIDs: excludedIDs,
             studyStartMinutes: model.state.settings.studyStartMinutes,
             studyEndMinutes: model.state.settings.studyEndMinutes
         )
-
-        var mapped: [String: PlanSchedule.FreeSlot] = [:]
-        for (taskID, slot) in slots {
-            if let draftID = taskToDraftID[taskID] {
-                mapped[draftID] = slot
-            }
-        }
-        return mapped
     }
 
     var body: some View {
@@ -253,6 +235,51 @@ struct PlanDaySheet: View {
                         appendManualDraft(item)
                     }
                 )
+            }
+        }
+        .sheet(isPresented: $showBreakComposer) {
+            NavigationStack {
+                PlanDayBreakComposerSheet(
+                    defaultDuration: model.state.settings.defaultBreakMinutes,
+                    placementHint: breakPlacementHintText,
+                    initialPinMinutes: suggestedBreakPinMinutes,
+                    onConfirm: { title, duration, pinnedStartMinutes in
+                        insertCustomBreak(title: title, duration: duration, pinnedStartMinutes: pinnedStartMinutes)
+                    }
+                )
+            }
+        }
+        .sheet(item: $editingTarget) { editTarget in
+            if let item = draftItems.first(where: { $0.id == editTarget.id }) {
+                let idx = draftItems.firstIndex(where: { $0.id == editTarget.id }) ?? 0
+                NavigationStack {
+                    PlanDayEditItemSheet(
+                        item: item,
+                        currentDuration: effectiveDuration(for: item),
+                        currentPinnedStart: pinnedStartOverrides[item.id],
+                        previewSlotStart: previewSlotsByDraftID[item.id]?.startMinutes,
+                        canMoveUp: idx > 0,
+                        canMoveDown: idx + 1 < draftItems.count,
+                        canRemove: item.isBreak || manuallyAddedIDs.contains(item.id),
+                        onSave: { newTitle, newDuration, newPinnedStart in
+                            applyItemEdit(
+                                id: item.id,
+                                title: newTitle,
+                                duration: newDuration,
+                                pinnedStart: newPinnedStart
+                            )
+                        },
+                        onMoveUp: {
+                            moveDraftItem(id: item.id, offset: -1)
+                        },
+                        onMoveDown: {
+                            moveDraftItem(id: item.id, offset: 1)
+                        },
+                        onRemove: {
+                            removeDraftItem(item)
+                        }
+                    )
+                }
             }
         }
         .onAppear {
@@ -396,21 +423,36 @@ struct PlanDaySheet: View {
 
     private var checklistCard: some View {
         let previews = previewSlotsByDraftID
-        let unlockedQBanks = unlockedQBankSuggestions
-        let nextLecture = nextUnscheduledLecture
+        let headerSummary: String = {
+            if checkedStudyCount == 0 && checkedBreakCount == 0 {
+                return "Today's plan"
+            }
+            var parts: [String] = []
+            if checkedStudyCount > 0 {
+                parts.append("\(checkedStudyCount) task\(checkedStudyCount == 1 ? "" : "s") · \(durationLabel(checkedMinutes))")
+            }
+            if checkedBreakCount > 0 {
+                parts.append("\(checkedBreakCount) break\(checkedBreakCount == 1 ? "" : "s")")
+            }
+            return parts.joined(separator: " + ")
+        }()
+
         return AmgiCard {
             VStack(alignment: .leading, spacing: AmgiSpacing.md) {
                 HStack {
-                    Text("Suggested & added tasks")
+                    Text(headerSummary)
                         .amgiFont(.bodyEmphasis)
                         .foregroundStyle(palette.textPrimary)
                     Spacer()
                     if !draftItems.isEmpty {
                         Button(selectedIDs.count == draftItems.count ? "Deselect all" : "Select all") {
-                            if selectedIDs.count == draftItems.count {
-                                selectedIDs.removeAll()
-                            } else {
-                                selectedIDs = Set(draftItems.map(\.id))
+                            withAnimation(AmgiMotion.quick) {
+                                if selectedIDs.count == draftItems.count {
+                                    selectedIDs.removeAll()
+                                } else {
+                                    selectedIDs = Set(draftItems.map(\.id))
+                                }
+                                reconcileDraft()
                             }
                         }
                         .amgiFont(.captionBold)
@@ -419,7 +461,7 @@ struct PlanDaySheet: View {
                 }
 
                 if draftItems.isEmpty {
-                    Text("Everything due or up next is already scheduled. Tap Add Task below to pick lectures, QBanks, or custom tasks.")
+                    Text("Everything due or up next is already scheduled. Tap Add Task or Break below to build today.")
                         .amgiFont(.caption)
                         .foregroundStyle(palette.textSecondary)
                 } else {
@@ -430,47 +472,20 @@ struct PlanDaySheet: View {
                     }
                 }
 
-                if !unlockedQBanks.isEmpty {
-                    VStack(alignment: .leading, spacing: AmgiSpacing.xs) {
-                        Text("Matching QBank unlocked by your lectures")
-                            .amgiFont(.micro)
-                            .foregroundStyle(palette.textSecondary)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: AmgiSpacing.xs) {
-                                ForEach(unlockedQBanks) { cand in
-                                    Button {
-                                        addQBankCandidate(cand)
-                                    } label: {
-                                        Label("Add QBank: \(cand.module.title)", systemImage: "plus.circle.fill")
-                                            .amgiFont(.captionBold)
-                                            .foregroundStyle(palette.warning)
-                                            .padding(.horizontal, AmgiSpacing.sm)
-                                            .padding(.vertical, 6)
-                                            .background(Capsule().fill(palette.warning.opacity(0.14)))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-                    }
-                }
-
                 HStack(spacing: AmgiSpacing.sm) {
-                    if let nextLecture {
-                        Button {
-                            appendManualDraft(nextLecture)
-                        } label: {
-                            Label("Next Lecture", systemImage: "plus.circle")
-                                .amgiFont(.captionBold)
-                                .foregroundStyle(palette.accent)
-                                .frame(maxWidth: .infinity, minHeight: 38)
-                                .background(
-                                    RoundedRectangle(cornerRadius: AmgiRadius.control, style: .continuous)
-                                        .fill(palette.accent.opacity(0.12))
-                                )
-                        }
-                        .buttonStyle(.plain)
+                    Button {
+                        showBreakComposer = true
+                    } label: {
+                        Label("Break", systemImage: "cup.and.saucer.fill")
+                            .amgiFont(.captionBold)
+                            .foregroundStyle(FocusStyle.breakTeal)
+                            .frame(maxWidth: .infinity, minHeight: 38)
+                            .background(
+                                RoundedRectangle(cornerRadius: AmgiRadius.control, style: .continuous)
+                                    .fill(FocusStyle.breakTeal.opacity(0.12))
+                            )
                     }
+                    .buttonStyle(.plain)
 
                     Button {
                         showAddTaskSheet = true
@@ -492,38 +507,72 @@ struct PlanDaySheet: View {
 
     private func draftRow(_ item: PlanDayDraftItem, slot: PlanSchedule.FreeSlot?) -> some View {
         let checked = selectedIDs.contains(item.id)
-        let tagColor = item.subjectTagID.flatMap { model.color(for: model.subjectTags[$0]) } ?? palette.accent
-        let swapChoices = qbankAlternatives(for: item)
-        let isManual = manuallyAddedIDs.contains(item.id)
+        let dur = effectiveDuration(for: item)
+        let pinnedMin = pinnedStartOverrides[item.id]
+        let tagColor: Color = if item.isBreak {
+            FocusStyle.breakTeal
+        } else {
+            item.subjectTagID.flatMap { model.color(for: model.subjectTags[$0]) } ?? palette.accent
+        }
+        let swapChoices = item.isBreak ? [] : qbankAlternatives(for: item)
+        let isTargeted = dragTargetID == item.id
+
+        let rowFill: Color = if item.isBreak {
+            checked ? FocusStyle.breakTeal.opacity(0.10) : palette.surfaceElevated
+        } else {
+            palette.surfaceElevated
+        }
+
+        let durationPillLabel: String = {
+            if let pinnedMin {
+                return "\(PlanSettings.formatStudyMinute(pinnedMin)) · \(dur)m"
+            }
+            if checked, let slot {
+                return "\(PlanSettings.formatStudyMinute(slot.startMinutes)) · \(dur)m"
+            }
+            return "\(dur)m"
+        }()
 
         return HStack(spacing: AmgiSpacing.xs) {
             Button {
-                withAnimation(AmgiMotion.quick) {
-                    if checked { selectedIDs.remove(item.id) } else { selectedIDs.insert(item.id) }
-                }
+                toggleSelection(for: item)
             } label: {
                 HStack(spacing: AmgiSpacing.sm) {
                     Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 20))
+                        .amgiFont(.cardTitle)
                         .foregroundStyle(checked ? tagColor : palette.textTertiary)
                         .frame(width: 28, height: 28)
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.title)
-                            .amgiFont(.bodyEmphasis)
-                            .foregroundStyle(palette.textPrimary)
-                            .multilineTextAlignment(.leading)
-                            .lineLimit(2)
+                    VStack(alignment: .leading, spacing: AmgiSpacing.xxs) {
+                        HStack(spacing: AmgiSpacing.xs) {
+                            if item.isBreak {
+                                Image(systemName: "cup.and.saucer.fill")
+                                    .amgiFont(.micro)
+                                    .foregroundStyle(FocusStyle.breakTeal)
+                            }
+                            Text(item.title)
+                                .amgiFont(.bodyEmphasis)
+                                .foregroundStyle(palette.textPrimary)
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(2)
+                        }
 
-                        Text(item.subtitle)
-                            .amgiFont(.micro)
-                            .foregroundStyle(palette.textSecondary)
-
-                        if let slot {
-                            let slotTime = "\(PlanSettings.formatStudyMinute(slot.startMinutes)) – \(PlanSettings.formatStudyMinute(slot.startMinutes + slot.durationMinutes))"
-                            Text(Calendar.current.isDate(slot.day, inSameDayAs: targetDay) ? "Slot: \(slotTime)" : "Rolls to \(slot.day.formatted(.dateTime.weekday(.abbreviated))) \(slotTime)")
-                                .amgiFont(.micro, .monospacedDigits)
-                                .foregroundStyle(palette.link)
+                        if let slot, checked {
+                            let endMin = slot.startMinutes + slot.durationMinutes
+                            let slotTime = "\(PlanSettings.formatStudyMinute(slot.startMinutes)) – \(PlanSettings.formatStudyMinute(endMin))"
+                            let prefix = pinnedMin != nil ? "Pinned · " : "Slot: "
+                            Text(
+                                Calendar.current.isDate(slot.day, inSameDayAs: targetDay)
+                                    ? "\(prefix)\(slotTime)"
+                                    : "Rolls to \(slot.day.formatted(.dateTime.weekday(.abbreviated))) \(slotTime)"
+                            )
+                            .amgiFont(.micro, .monospacedDigits)
+                            .foregroundStyle(item.isBreak ? FocusStyle.breakTeal : palette.link)
+                        } else {
+                            Text(item.subtitle)
+                                .amgiFont(.micro)
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(2)
                         }
                     }
 
@@ -553,58 +602,225 @@ struct PlanDaySheet: View {
                 }
             }
 
-            if isManual {
-                Button {
-                    withAnimation(AmgiMotion.quick) {
-                        draftItems.removeAll { $0.id == item.id }
-                        selectedIDs.remove(item.id)
-                        manuallyAddedIDs.remove(item.id)
+            Button {
+                editingTarget = PlanDayEditTarget(id: item.id)
+            } label: {
+                HStack(spacing: AmgiSpacing.xxs) {
+                    if pinnedMin != nil {
+                        Image(systemName: "pin.fill")
+                            .amgiFont(.micro)
                     }
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(palette.textTertiary)
-                        .frame(width: 28, height: 36)
+                    Text(durationPillLabel)
+                        .amgiFont(.micro, .monospacedDigits)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Remove \(item.title)")
+                .foregroundStyle(pinnedMin != nil ? palette.accent : palette.textSecondary)
+                .padding(.horizontal, AmgiSpacing.sm)
+                .padding(.vertical, AmgiSpacing.xs + 2)
+                .background(
+                    Capsule()
+                        .fill(palette.surface)
+                        .overlay(
+                            Capsule().strokeBorder(
+                                pinnedMin != nil ? palette.accent.opacity(0.45) : palette.border,
+                                lineWidth: 1
+                            )
+                        )
+                )
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Edit time and duration for \(item.title)")
+
+            Image(systemName: "line.3.horizontal")
+                .amgiFont(.caption)
+                .foregroundStyle(palette.textTertiary)
+                .frame(width: 22, height: 32)
         }
         .padding(AmgiSpacing.sm)
         .background(
             RoundedRectangle(cornerRadius: AmgiRadius.inset, style: .continuous)
-                .fill(palette.surfaceElevated)
+                .fill(rowFill)
+                .overlay(
+                    RoundedRectangle(cornerRadius: AmgiRadius.inset, style: .continuous)
+                        .strokeBorder(
+                            isTargeted ? palette.accent : (item.isBreak ? FocusStyle.breakTeal.opacity(0.28) : palette.border.opacity(0.0)),
+                            lineWidth: isTargeted ? 1.5 : 1
+                        )
+                )
         )
+        .draggable(item.id)
+        .dropDestination(for: String.self) { droppedIDs, _ in
+            dragTargetID = nil
+            guard let sourceID = droppedIDs.first, sourceID != item.id else { return false }
+            moveDraftItem(fromID: sourceID, toID: item.id)
+            return true
+        } isTargeted: { targeted in
+            dragTargetID = targeted ? item.id : (dragTargetID == item.id ? nil : dragTargetID)
+        }
     }
 
     private var commitButton: some View {
-        let count = selectedIDs.count
+        let totalSelected = selectedIDs.count
+        let labelText: String = {
+            if totalSelected == 0 {
+                return "Select items to schedule"
+            }
+            if checkedStudyCount > 0 && checkedBreakCount > 0 {
+                return "Place \(checkedStudyCount) Task\(checkedStudyCount == 1 ? "" : "s") & \(checkedBreakCount) Break\(checkedBreakCount == 1 ? "" : "s")"
+            }
+            return "Place \(totalSelected) Item\(totalSelected == 1 ? "" : "s") on Calendar"
+        }()
+
         return Button {
             commit()
         } label: {
-            Text(count == 0 ? "Select items to schedule" : "Place \(count) Task\(count == 1 ? "" : "s") on Calendar")
+            Text(labelText)
                 .amgiFont(.bodyEmphasis)
-                .foregroundStyle(count == 0 ? palette.textTertiary : palette.background)
+                .foregroundStyle(totalSelected == 0 ? palette.textTertiary : palette.background)
                 .frame(maxWidth: .infinity, minHeight: 50)
-                .background(Capsule().fill(count == 0 ? palette.surfaceElevated : palette.accent))
+                .background(Capsule().fill(totalSelected == 0 ? palette.surfaceElevated : palette.accent))
         }
         .buttonStyle(.plain)
-        .disabled(count == 0)
+        .disabled(totalSelected == 0)
     }
 
-    // MARK: - Actions
+    // MARK: - Actions & Real-Time Adaptive Reconciliation
+
+    private var breakPlacementHintText: String {
+        let idx = PlanMath.recommendedBreakInsertIndex(in: draftItems, selectedIDs: selectedIDs)
+        let previous = draftItems.prefix(idx).last(where: { selectedIDs.contains($0.id) && !$0.isBreak })
+        if let previous {
+            return "Inserts after \"\(previous.title)\" at the longest unbroken stretch."
+        }
+        return "Appends a calm break block ready to drag anywhere."
+    }
+
+    private var suggestedBreakPinMinutes: Int {
+        let previews = previewSlotsByDraftID
+        let idx = PlanMath.recommendedBreakInsertIndex(in: draftItems, selectedIDs: selectedIDs)
+        if let prev = draftItems.prefix(idx).last(where: { selectedIDs.contains($0.id) }),
+           let slot = previews[prev.id] {
+            return slot.startMinutes + slot.durationMinutes
+        }
+        return max(model.state.settings.studyStartMinutes, 12 * 60)
+    }
 
     private func rebuildDraft() {
-        draftItems = PlanMath.planDayDraft(
+        let base = PlanMath.planDayBaseDraft(
             targetDay: targetDay,
             state: model.state,
             tasks: model.tasks,
             tags: model.subjectTags,
             cardsDue: model.cards.total,
-            requiredDailyMinutes: model.currentProjection?.requiredDailyMinutes,
             chapterHasCards: { ch in model.hasCards(ch) ?? (!ch.allTags.isEmpty) }
         )
-        selectedIDs = Set(draftItems.filter(\.isSelectedByDefault).map(\.id))
+        draftItems = base
+        selectedIDs = Set(base.filter(\.isSelectedByDefault).map(\.id))
         manuallyAddedIDs.removeAll()
+        dynamicItemIDs.removeAll()
+        editedItemIDs.removeAll()
+        durationOverrides.removeAll()
+        pinnedStartOverrides.removeAll()
+        suppressedAutoBreakAfterIDs.removeAll()
+        reconcileDraft()
+    }
+
+    private func toggleSelection(for item: PlanDayDraftItem) {
+        withAnimation(AmgiMotion.quick) {
+            if selectedIDs.contains(item.id) {
+                selectedIDs.remove(item.id)
+                if case .breakBlock(let isAuto) = item.category, isAuto {
+                    let prefix = "autobreak-after-"
+                    if item.id.hasPrefix(prefix) {
+                        suppressedAutoBreakAfterIDs.insert(String(item.id.dropFirst(prefix.count)))
+                    }
+                }
+            } else {
+                selectedIDs.insert(item.id)
+            }
+            reconcileDraft()
+        }
+    }
+
+    private func reconcileDraft() {
+        // 1. Strip transient auto-breaks and unselected, unedited dynamic items
+        var kept: [PlanDayDraftItem] = []
+        for var item in draftItems {
+            if case .breakBlock(let isAuto) = item.category, isAuto {
+                continue
+            }
+            if dynamicItemIDs.contains(item.id)
+                && !selectedIDs.contains(item.id)
+                && !editedItemIDs.contains(item.id)
+                && !manuallyAddedIDs.contains(item.id) {
+                continue
+            }
+            if let overrideDur = durationOverrides[item.id] {
+                item.durationMinutes = overrideDur
+            }
+            kept.append(item)
+        }
+
+        // 2. Compute current adaptive follow-ups from checked lectures
+        let selectedLectureIDs = kept.compactMap { item -> String? in
+            guard selectedIDs.contains(item.id), !item.isBreak, item.kind == .video else { return nil }
+            return item.chapterID
+        }
+        let scheduledChapterIDs = Set(existingOnTarget.compactMap(\.chapterID))
+        var existingChapterKindKeys = Set(kept.compactMap { item -> String? in
+            guard let cid = item.chapterID, let k = item.kind else { return nil }
+            return "\(cid)|\(k.rawValue)"
+        })
+        for task in existingOnTarget {
+            if let cid = task.chapterID, let k = task.kind {
+                existingChapterKindKeys.insert("\(cid)|\(k.rawValue)")
+            }
+        }
+        let existingQBankIDs = Set(kept.compactMap(\.qbankModuleID))
+            .union(existingOnTarget.compactMap(\.qbankModuleID))
+
+        var activeScopes = relevanceContext.activeScopes
+        for cid in selectedLectureIDs {
+            if let loc = model.state.syllabus.location(of: cid) {
+                activeScopes.insert("\(loc.subject.id)|\(loc.system.id)")
+            }
+        }
+
+        let followUps = PlanMath.planDayAdaptiveFollowUps(
+            in: model.state,
+            alreadyScheduledChapterIDs: scheduledChapterIDs,
+            selectedLectureChapterIDs: selectedLectureIDs,
+            existingDraftChapterKindKeys: existingChapterKindKeys,
+            existingDraftQBankIDs: existingQBankIDs,
+            activeSystemKeys: activeScopes,
+            tags: model.subjectTags,
+            chapterHasCards: { ch in model.hasCards(ch) ?? (!ch.allTags.isEmpty) }
+        )
+
+        var newDynamicIDs = dynamicItemIDs.intersection(Set(kept.map(\.id)))
+        for var followUp in followUps where !kept.contains(where: { $0.id == followUp.id }) {
+            if let overrideDur = durationOverrides[followUp.id] {
+                followUp.durationMinutes = overrideDur
+            }
+            kept.append(followUp)
+            newDynamicIDs.insert(followUp.id)
+        }
+        dynamicItemIDs = newDynamicIDs
+
+        // 3. Reconcile >=90m auto-breaks inline
+        let reconciled = PlanMath.reconcileAutoBreaks(
+            items: kept,
+            selectedIDs: selectedIDs,
+            defaultBreakMinutes: model.state.settings.defaultBreakMinutes,
+            suppressedAutoBreakAfterIDs: suppressedAutoBreakAfterIDs
+        )
+        draftItems = reconciled.items.map { item in
+            var copy = item
+            if let overrideDur = durationOverrides[item.id] {
+                copy.durationMinutes = overrideDur
+            }
+            return copy
+        }
+        selectedIDs = reconciled.selectedIDs
     }
 
     private func appendManualDraft(_ item: PlanDayDraftItem) {
@@ -614,37 +830,127 @@ struct PlanDaySheet: View {
                 manuallyAddedIDs.insert(item.id)
             }
             selectedIDs.insert(item.id)
+            reconcileDraft()
         }
     }
 
-    private func addQBankCandidate(_ cand: RankedQBankCandidate) {
-        let mod = cand.module
-        let duration = PlanMath.estimatedQBankMinutes(
-            for: mod,
-            fallbackMinutesPerChapter: model.state.settings.calculatorQBankMinutesPerChapter
-        )
-        let reasonText = cand.reasonLabel.map { " · \($0)" } ?? ""
-        let countText = mod.questionCount > 0 ? " · \(mod.questionCount) MCQs" : ""
+    private func insertCustomBreak(title: String, duration: Int, pinnedStartMinutes: Int?) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = trimmed.isEmpty ? "Break" : trimmed
+        let clampedDur = max(5, min(90, duration))
+
+        if clampedDur != model.state.settings.defaultBreakMinutes {
+            var updated = model.state.settings
+            updated.defaultBreakMinutes = clampedDur
+            Task { await model.saveSettings(updated) }
+        }
+
+        let id = "break-\(UUID().uuidString)"
         let item = PlanDayDraftItem(
-            id: "sysqbank-\(mod.id)",
-            title: PlanTask.qbankModuleTitle(mod.title),
-            subtitle: "\(cand.subjectName) › \(cand.systemName)\(reasonText)\(countText) · \(duration)m",
-            durationMinutes: duration,
-            subjectTagID: model.subjectTags.tag(forSubjectName: cand.subjectName)?.id,
+            id: id,
+            title: label,
+            subtitle: "Break · \(clampedDur)m",
+            durationMinutes: clampedDur,
+            subjectTagID: nil,
             chapterID: nil,
-            qbankModuleID: mod.id,
-            subjectID: cand.subjectID,
-            systemID: cand.systemID,
-            kind: .qbank,
-            category: .systemQBank(
-                subjectID: cand.subjectID,
-                systemID: cand.systemID,
-                moduleID: mod.id,
-                questionCount: mod.questionCount
-            ),
+            qbankModuleID: nil,
+            kind: nil,
+            category: .breakBlock(isAuto: false),
             isSelectedByDefault: true
         )
-        appendManualDraft(item)
+
+        withAnimation(AmgiMotion.quick) {
+            let insertIndex = min(
+                draftItems.count,
+                max(0, PlanMath.recommendedBreakInsertIndex(in: draftItems, selectedIDs: selectedIDs))
+            )
+            draftItems.insert(item, at: insertIndex)
+            selectedIDs.insert(id)
+            manuallyAddedIDs.insert(id)
+            editedItemIDs.insert(id)
+            durationOverrides[id] = clampedDur
+            if let pinnedStartMinutes {
+                pinnedStartOverrides[id] = pinnedStartMinutes
+            }
+            reconcileDraft()
+        }
+    }
+
+    private func applyItemEdit(id: String, title: String, duration: Int, pinnedStart: Int?) {
+        let clampedDur = max(5, min(240, duration))
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        withAnimation(AmgiMotion.quick) {
+            if let idx = draftItems.firstIndex(where: { $0.id == id }) {
+                if !trimmedTitle.isEmpty {
+                    draftItems[idx].title = trimmedTitle
+                }
+                if case .breakBlock(true) = draftItems[idx].category {
+                    // Promote edited auto-break to persistent custom break so edits stick
+                    draftItems[idx].category = .breakBlock(isAuto: false)
+                    draftItems[idx].subtitle = "Custom break · \(clampedDur)m"
+                }
+                draftItems[idx].durationMinutes = clampedDur
+            }
+            durationOverrides[id] = clampedDur
+            if let pinnedStart {
+                pinnedStartOverrides[id] = pinnedStart
+            } else {
+                pinnedStartOverrides.removeValue(forKey: id)
+            }
+            editedItemIDs.insert(id)
+            selectedIDs.insert(id)
+            reconcileDraft()
+        }
+    }
+
+    private func moveDraftItem(fromID: String, toID: String) {
+        guard let fromIndex = draftItems.firstIndex(where: { $0.id == fromID }),
+              let toIndex = draftItems.firstIndex(where: { $0.id == toID }),
+              fromIndex != toIndex else { return }
+        withAnimation(AmgiMotion.quick) {
+            var moving = draftItems.remove(at: fromIndex)
+            if case .breakBlock(true) = moving.category {
+                moving.category = .breakBlock(isAuto: false)
+                moving.subtitle = "Custom break · \(effectiveDuration(for: moving))m"
+            }
+            editedItemIDs.insert(moving.id)
+            draftItems.insert(moving, at: toIndex)
+            reconcileDraft()
+        }
+    }
+
+    private func moveDraftItem(id: String, offset: Int) {
+        guard let fromIndex = draftItems.firstIndex(where: { $0.id == id }) else { return }
+        let targetIndex = max(0, min(draftItems.count - 1, fromIndex + offset))
+        guard targetIndex != fromIndex else { return }
+        withAnimation(AmgiMotion.quick) {
+            var moving = draftItems.remove(at: fromIndex)
+            if case .breakBlock(true) = moving.category {
+                moving.category = .breakBlock(isAuto: false)
+                moving.subtitle = "Custom break · \(effectiveDuration(for: moving))m"
+            }
+            editedItemIDs.insert(moving.id)
+            draftItems.insert(moving, at: targetIndex)
+            reconcileDraft()
+        }
+    }
+
+    private func removeDraftItem(_ item: PlanDayDraftItem) {
+        withAnimation(AmgiMotion.quick) {
+            if case .breakBlock(true) = item.category {
+                let prefix = "autobreak-after-"
+                if item.id.hasPrefix(prefix) {
+                    suppressedAutoBreakAfterIDs.insert(String(item.id.dropFirst(prefix.count)))
+                }
+            }
+            draftItems.removeAll { $0.id == item.id }
+            selectedIDs.remove(item.id)
+            manuallyAddedIDs.remove(item.id)
+            editedItemIDs.remove(item.id)
+            durationOverrides.removeValue(forKey: item.id)
+            pinnedStartOverrides.removeValue(forKey: item.id)
+            reconcileDraft()
+        }
     }
 
     private func qbankAlternatives(for item: PlanDayDraftItem) -> [RankedQBankCandidate] {
@@ -707,38 +1013,53 @@ struct PlanDaySheet: View {
         if wasManual {
             manuallyAddedIDs.insert(replacement.id)
         }
+        editedItemIDs.insert(replacement.id)
+        reconcileDraft()
     }
 
     private func commit() {
         let chosen = draftItems.filter { selectedIDs.contains($0.id) }
         guard !chosen.isEmpty else { return }
 
-        var carryOvers: [PlanTask] = []
-        var newInputs: [PlanDayNewTaskInput] = []
-
+        var entries: [PlanDayCommitEntry] = []
         for item in chosen {
+            let dur = effectiveDuration(for: item)
+            let pinned = pinnedStartOverrides[item.id]
             switch item.category {
             case .carryOver(let taskID):
                 if let existing = model.tasks.tasks.first(where: { $0.id == taskID }) {
-                    carryOvers.append(existing)
+                    entries.append(
+                        .carryOver(
+                            PlanDayCarryOverInput(
+                                task: existing,
+                                durationMinutes: dur,
+                                pinnedStartMinutes: pinned
+                            )
+                        )
+                    )
                 }
             default:
-                newInputs.append(
-                    PlanDayNewTaskInput(
-                        title: item.title,
-                        durationMinutes: item.durationMinutes,
-                        subjectTagID: item.subjectTagID,
-                        chapterID: item.chapterID,
-                        qbankModuleID: item.qbankModuleID,
-                        kind: item.kind
+                entries.append(
+                    .new(
+                        PlanDayNewTaskInput(
+                            title: item.title,
+                            durationMinutes: dur,
+                            subjectTagID: item.subjectTagID,
+                            chapterID: item.chapterID,
+                            qbankModuleID: item.qbankModuleID,
+                            kind: item.kind,
+                            pinnedStartMinutes: pinned,
+                            isBreak: item.isBreak
+                        )
                     )
                 )
             }
         }
 
+        guard !entries.isEmpty else { return }
         let destination = targetDay
         Task {
-            await model.commitPlanDay(targetDay: destination, carryOvers: carryOvers, newItems: newInputs)
+            await model.commitPlanDay(targetDay: destination, entries: entries)
         }
         dismiss()
     }
@@ -1189,5 +1510,280 @@ private struct PlanDayAddTaskSheet: View {
                 .disabled(customTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
+    }
+}
+
+// MARK: - Custom Break Composer Sheet
+
+private struct PlanDayBreakComposerSheet: View {
+    let defaultDuration: Int
+    let placementHint: String
+    let initialPinMinutes: Int
+    let onConfirm: (String, Int, Int?) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.palette) private var palette
+
+    @State private var title: String = "Break"
+    @State private var duration: Int
+    @State private var usePinnedTime = false
+    @State private var pinDate: Date
+
+    private static let presets = [10, 15, 20, 30, 45, 60]
+    private static let labelSuggestions = ["Break", "Coffee Break", "Lunch", "Walk"]
+
+    init(
+        defaultDuration: Int,
+        placementHint: String,
+        initialPinMinutes: Int,
+        onConfirm: @escaping (String, Int, Int?) -> Void
+    ) {
+        self.defaultDuration = defaultDuration
+        self.placementHint = placementHint
+        self.initialPinMinutes = initialPinMinutes
+        self.onConfirm = onConfirm
+        _duration = State(initialValue: max(5, min(90, defaultDuration)))
+        let todayStart = Calendar.current.startOfDay(for: Date())
+        _pinDate = State(initialValue: Calendar.current.date(byAdding: .minute, value: initialPinMinutes, to: todayStart) ?? Date())
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Break title", text: $title)
+                    .amgiFont(.body)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: AmgiSpacing.xs) {
+                        ForEach(Self.labelSuggestions, id: \.self) { label in
+                            Button {
+                                title = label
+                            } label: {
+                                Text(label)
+                                    .amgiFont(.captionBold)
+                                    .foregroundStyle(title == label ? palette.background : palette.textSecondary)
+                                    .padding(.horizontal, AmgiSpacing.md)
+                                    .padding(.vertical, AmgiSpacing.xs + 2)
+                                    .background(
+                                        Capsule().fill(title == label ? FocusStyle.breakTeal : palette.surfaceElevated)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            } header: {
+                Text("Break Label")
+            }
+
+            Section {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: AmgiSpacing.xs) {
+                        ForEach(Self.presets, id: \.self) { mins in
+                            Button {
+                                duration = mins
+                            } label: {
+                                Text("\(mins)m")
+                                    .amgiFont(.captionBold, .monospacedDigits)
+                                    .foregroundStyle(duration == mins ? palette.background : palette.textPrimary)
+                                    .padding(.horizontal, AmgiSpacing.md)
+                                    .padding(.vertical, AmgiSpacing.xs + 2)
+                                    .background(
+                                        Capsule().fill(duration == mins ? palette.accent : palette.surfaceElevated)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                Stepper("Duration: \(duration) min", value: $duration, in: 5...90, step: 5)
+            } header: {
+                Text("Length (remembered as default)")
+            }
+
+            Section {
+                Toggle("Pin specific start time", isOn: $usePinnedTime)
+                if usePinnedTime {
+                    DatePicker("Start time", selection: $pinDate, displayedComponents: .hourAndMinute)
+                }
+            } header: {
+                Text("Placement")
+            } footer: {
+                Text(usePinnedTime ? "Break stays locked at that clock time; Auto tasks flow around it." : placementHint)
+            }
+        }
+        .navigationTitle("Insert Break")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { dismiss() }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Insert Break") {
+                    let pinned: Int? = if usePinnedTime {
+                        Self.minutesOfDay(from: pinDate)
+                    } else {
+                        nil
+                    }
+                    onConfirm(title, duration, pinned)
+                    dismiss()
+                }
+            }
+        }
+    }
+
+    private static func minutesOfDay(from date: Date) -> Int {
+        let comps = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return ((comps.hour ?? 0) * 60) + (comps.minute ?? 0)
+    }
+}
+
+// MARK: - Edit Duration, Time & Order Sheet
+
+private struct PlanDayEditItemSheet: View {
+    let item: PlanDayDraftItem
+    let canMoveUp: Bool
+    let canMoveDown: Bool
+    let canRemove: Bool
+    let onSave: (String, Int, Int?) -> Void
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+    let onRemove: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.palette) private var palette
+
+    @State private var title: String
+    @State private var duration: Int
+    @State private var usePinnedTime: Bool
+    @State private var pinDate: Date
+
+    private static let durationPresets = [15, 20, 30, 45, 60, 90, 120]
+
+    init(
+        item: PlanDayDraftItem,
+        currentDuration: Int,
+        currentPinnedStart: Int?,
+        previewSlotStart: Int?,
+        canMoveUp: Bool,
+        canMoveDown: Bool,
+        canRemove: Bool,
+        onSave: @escaping (String, Int, Int?) -> Void,
+        onMoveUp: @escaping () -> Void,
+        onMoveDown: @escaping () -> Void,
+        onRemove: @escaping () -> Void
+    ) {
+        self.item = item
+        self.canMoveUp = canMoveUp
+        self.canMoveDown = canMoveDown
+        self.canRemove = canRemove
+        self.onSave = onSave
+        self.onMoveUp = onMoveUp
+        self.onMoveDown = onMoveDown
+        self.onRemove = onRemove
+
+        _title = State(initialValue: item.title)
+        _duration = State(initialValue: max(5, min(240, currentDuration)))
+        _usePinnedTime = State(initialValue: currentPinnedStart != nil)
+        let seedMinutes = currentPinnedStart ?? previewSlotStart ?? (9 * 60)
+        let dayStart = Calendar.current.startOfDay(for: Date())
+        _pinDate = State(initialValue: Calendar.current.date(byAdding: .minute, value: seedMinutes, to: dayStart) ?? Date())
+    }
+
+    var body: some View {
+        Form {
+            if item.isBreak {
+                Section("Break Label") {
+                    TextField("Break title", text: $title)
+                        .amgiFont(.body)
+                }
+            }
+
+            Section("Duration") {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: AmgiSpacing.xs) {
+                        ForEach(Self.durationPresets, id: \.self) { mins in
+                            Button {
+                                duration = mins
+                            } label: {
+                                Text("\(mins)m")
+                                    .amgiFont(.captionBold, .monospacedDigits)
+                                    .foregroundStyle(duration == mins ? palette.background : palette.textPrimary)
+                                    .padding(.horizontal, AmgiSpacing.md)
+                                    .padding(.vertical, AmgiSpacing.xs + 2)
+                                    .background(
+                                        Capsule().fill(duration == mins ? palette.accent : palette.surfaceElevated)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                Stepper("Length: \(duration) min", value: $duration, in: 5...240, step: 5)
+            }
+
+            Section {
+                Toggle("Pin specific start time", isOn: $usePinnedTime)
+                if usePinnedTime {
+                    DatePicker("Start time", selection: $pinDate, displayedComponents: .hourAndMinute)
+                }
+            } header: {
+                Text("Start Time")
+            } footer: {
+                Text(usePinnedTime ? "Pinned items anchor first; Auto items flow sequentially around them." : "Auto places this item in list order in the next open slot.")
+            }
+
+            Section("List Position") {
+                HStack(spacing: AmgiSpacing.md) {
+                    Button {
+                        onMoveUp()
+                    } label: {
+                        Label("Move Up", systemImage: "arrow.up")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .disabled(!canMoveUp)
+
+                    Button {
+                        onMoveDown()
+                    } label: {
+                        Label("Move Down", systemImage: "arrow.down")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .disabled(!canMoveDown)
+                }
+            }
+
+            if canRemove {
+                Section {
+                    Button(item.isBreak ? "Remove Break" : "Remove Task", role: .destructive) {
+                        onRemove()
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .navigationTitle(item.isBreak ? "Edit Break" : "Edit Slot & Duration")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { dismiss() }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Apply") {
+                    let pinned: Int? = if usePinnedTime {
+                        Self.minutesOfDay(from: pinDate)
+                    } else {
+                        nil
+                    }
+                    onSave(title, duration, pinned)
+                    dismiss()
+                }
+            }
+        }
+    }
+
+    private static func minutesOfDay(from date: Date) -> Int {
+        let comps = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return ((comps.hour ?? 0) * 60) + (comps.minute ?? 0)
     }
 }

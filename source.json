@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.80",
+          "buildVersion": "80",
+          "date": "2026-12-13T21:57:29Z",
+          "localizedDescription": "Calendar drag: track the finger in scroll-content space so the block can't jump if content moves",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-80/Vitals.ipa",
+          "size": 25073436,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.78",
           "buildVersion": "78",
           "date": "2026-12-13T20:50:36Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Sync on every open, poll while open, push on background",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-74/Vitals.ipa",
           "size": 24979912,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.73",
-          "buildVersion": "73",
-          "date": "2026-12-13T11:35:33Z",
-          "localizedDescription": "Fix CalendarView frame overload and PlanModel package Foundation import",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-73/Vitals.ipa",
-          "size": 24913669,
           "minOSVersion": "18.0"
         }
       ],

@@ -61,7 +61,14 @@ public struct RootView: View {
             .onChange(of: accountStore.selectedID) {
                 pendingReviewDeckId = nil
             }
-            .onChange(of: scenePhase) { oldPhase, newPhase in
+            // `initial: true` so a cold launch syncs too; it does not
+            // always deliver a change from `.inactive` to `.active`.
+            .onChange(of: scenePhase, initial: true) { oldPhase, newPhase in
+                if newPhase == .background {
+                    // Push what changed here (a started timer, a moved task)
+                    // while iOS still gives a few seconds of runtime.
+                    AutoSync.runInBackground()
+                }
                 if newPhase == .active {
                     Task {
                         let applied = await PlanRepository.applyPendingMarks()
@@ -75,10 +82,12 @@ public struct RootView: View {
                     // load before the widget refresh and the sync queue up
                     // behind it. Syncing on every return (at most every 30 s)
                     // is what brings a timer or task from the other device.
+                    // The sync starts after ~1 s; the widget refresh no longer
+                    // delays it.
+                    AutoSync.requestQuick(after: .seconds(1), minimumInterval: .seconds(5))
                     Task {
                         try? await Task.sleep(for: .seconds(3))
                         await writeWidgetSnapshot()
-                        AutoSync.requestQuick(after: .zero, minimumInterval: .seconds(30))
                     }
                 }
                 // A suspended app can resume past the scheduler's day
@@ -86,6 +95,18 @@ public struct RootView: View {
                 // stay frozen until the next mutation (#64).
                 if oldPhase == .background, newPhase != .background {
                     refreshIfDayRolledOver()
+                }
+            }
+            // While the app is open, look for changes from the other device
+            // every 30 s so a timer started there shows up here by itself.
+            // The loop ends with the view or when the app leaves the
+            // foreground.
+            .task(id: scenePhase) {
+                guard scenePhase == .active else { return }
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(30))
+                    guard !Task.isCancelled else { return }
+                    AutoSync.requestQuick(after: .zero, minimumInterval: .seconds(20))
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: AutoSync.didPullChanges)) { _ in

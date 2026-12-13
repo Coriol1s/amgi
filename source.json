@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.77",
+          "buildVersion": "77",
+          "date": "2026-12-13T19:50:02Z",
+          "localizedDescription": "Plan tab today = study day: goals, time studied and today's plan roll over at study start",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-77/Vitals.ipa",
+          "size": 25068775,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.76",
           "buildVersion": "76",
           "date": "2026-12-13T17:08:57Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Fix Swift 6.2 captured var in PlanModel.commitPlanDay",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-68/Vitals.ipa",
           "size": 24791972,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.65",
-          "buildVersion": "65",
-          "date": "2026-12-12T06:30:53Z",
-          "localizedDescription": "CI: skip Homebrew protobuf install when engine cache and committed protos match",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-65/Vitals.ipa",
-          "size": 24495725,
           "minOSVersion": "18.0"
         }
       ],

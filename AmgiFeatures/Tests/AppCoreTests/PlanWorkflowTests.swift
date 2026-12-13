@@ -1271,4 +1271,103 @@ struct PlanWorkflowTests {
         #expect(lateSlots["n2"]?.day == tomorrow)
         #expect(lateSlots["n2"]?.startMinutes == 0)
     }
+
+    // MARK: Rest breaks (90-minute rule) on rebalance
+
+    private func restBreakFixture(_ now: Date, durations: [Int]) -> (tasks: [PlanTask], slots: [String: PlanSchedule.FreeSlot]) {
+        let dayStart = calendar.startOfDay(for: now)
+        var tasks: [PlanTask] = []
+        var slots: [String: PlanSchedule.FreeSlot] = [:]
+        var cursor = 10 * 60
+        for (i, minutes) in durations.enumerated() {
+            let task = PlanTask(id: "t\(i)", title: "Task \(i)", day: dayStart, reminderMinutes: cursor, durationMinutes: minutes)
+            tasks.append(task)
+            slots[task.id] = PlanSchedule.FreeSlot(day: dayStart, startMinutes: cursor, durationMinutes: minutes)
+            cursor += minutes
+        }
+        return (tasks, slots)
+    }
+
+    @Test func restBreaks_addsOneAfterNinetyMinutesWhenMoreStudyFollows() {
+        let now = date(2026, 12, 8, hour: 10)
+        let fixture = restBreakFixture(now, durations: [45, 45, 30])
+        let breaks = PlanSchedule.restBreaks(
+            for: fixture.tasks,
+            slots: fixture.slots,
+            allTasks: fixture.tasks,
+            progress: PlanProgress(),
+            breakMinutes: 15,
+            calendar: calendar
+        )
+        #expect(breaks.count == 1)
+        #expect(breaks.first?.isBreak == true)
+        #expect(breaks.first?.durationMinutes == 15)
+        #expect(breaks.first?.breakStartedAt == nil)
+        // Sorts straight after the second task, ahead of the third.
+        #expect(breaks.first?.reminderMinutes == 10 * 60 + 45 + 1)
+    }
+
+    @Test func restBreaks_skipsShortRunsAndTheLastItem() {
+        let now = date(2026, 12, 8, hour: 10)
+        let short = restBreakFixture(now, durations: [45, 30])
+        #expect(PlanSchedule.restBreaks(
+            for: short.tasks, slots: short.slots, allTasks: short.tasks,
+            progress: PlanProgress(), breakMinutes: 15, calendar: calendar
+        ).isEmpty)
+
+        // 90 minutes land on the final item: nothing follows, so no break.
+        let tail = restBreakFixture(now, durations: [45, 45])
+        #expect(PlanSchedule.restBreaks(
+            for: tail.tasks, slots: tail.slots, allTasks: tail.tasks,
+            progress: PlanProgress(), breakMinutes: 15, calendar: calendar
+        ).isEmpty)
+    }
+
+    @Test func restBreaks_countsStudyJustFinishedAndResetsAtBreaks() {
+        let now = date(2026, 12, 8, hour: 11)
+        let dayStart = calendar.startOfDay(for: now)
+        let done = PlanTask(id: "done", title: "Done", day: dayStart, reminderMinutes: 9 * 60 + 30, durationMinutes: 60, completedAt: now)
+        let a = PlanTask(id: "a", title: "A", day: dayStart, reminderMinutes: 10 * 60 + 30, durationMinutes: 30)
+        let b = PlanTask(id: "b", title: "B", day: dayStart, reminderMinutes: 11 * 60, durationMinutes: 30)
+        let slots = [
+            "a": PlanSchedule.FreeSlot(day: dayStart, startMinutes: 10 * 60 + 30, durationMinutes: 30),
+            "b": PlanSchedule.FreeSlot(day: dayStart, startMinutes: 11 * 60, durationMinutes: 30),
+        ]
+        // 60 done minutes right before + 30 for A = 90, and B follows.
+        let breaks = PlanSchedule.restBreaks(
+            for: [a, b], slots: slots, allTasks: [done, a, b],
+            progress: PlanProgress(), breakMinutes: 10, calendar: calendar
+        )
+        #expect(breaks.count == 1)
+        #expect(breaks.first?.reminderMinutes == 10 * 60 + 30 + 1)
+
+        // An existing break between them resets the count.
+        let rest = PlanTask(id: "rest", title: "Break", day: dayStart, reminderMinutes: 10 * 60 + 30, durationMinutes: 10, isBreak: true)
+        let withBreak = [
+            "rest": PlanSchedule.FreeSlot(day: dayStart, startMinutes: 10 * 60 + 30, durationMinutes: 10),
+            "b": PlanSchedule.FreeSlot(day: dayStart, startMinutes: 10 * 60 + 40, durationMinutes: 30),
+        ]
+        #expect(PlanSchedule.restBreaks(
+            for: [rest, b], slots: withBreak, allTasks: [done, rest, b],
+            progress: PlanProgress(), breakMinutes: 10, calendar: calendar
+        ).isEmpty)
+    }
+
+    @Test func rebalanceToday_leavesAStartedBreakAlone() {
+        let now = date(2026, 12, 8, hour: 10)
+        let dayStart = calendar.startOfDay(for: now)
+        var running = PlanTask(id: "run", title: "Break", day: dayStart, reminderMinutes: 10 * 60, durationMinutes: 15, isBreak: true)
+        running.breakStartedAt = now
+        let planned = PlanTask(id: "p", title: "Planned", day: dayStart, reminderMinutes: 9 * 60, durationMinutes: 30)
+        let slots = PlanSchedule.rebalanceToday(
+            in: PlanTaskList(tasks: [running, planned]),
+            progress: PlanProgress(),
+            ignoreStudyHours: true,
+            now: now,
+            calendar: calendar
+        )
+        #expect(slots["run"] == nil)
+        // The planned task goes after the running break rather than on top of it.
+        #expect((slots["p"]?.startMinutes ?? 0) >= 10 * 60 + 15)
+    }
 }

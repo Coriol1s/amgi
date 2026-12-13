@@ -1429,7 +1429,7 @@ extension PlanModel {
             let endDate = cal.date(byAdding: .minute, value: endMin, to: cal.startOfDay(for: day)) ?? now
             return endDate > now
         })
-        let slots = PlanSchedule.rebalanceToday(
+        var slots = PlanSchedule.rebalanceToday(
             in: eligibleList,
             progress: state.progress,
             studyStartMinutes: state.settings.studyStartMinutes,
@@ -1442,9 +1442,43 @@ extension PlanModel {
             toast = "Nothing left to rebalance today"
             return (0, 0)
         }
+
+        // The 90-minute rule: a break after every 90+ minutes of study in a row.
+        // They are placeholders (not started), like the ones Plan Day adds.
+        let rebalanced = eligibleList.tasks.filter { slots[$0.id] != nil }
+        let restBreaks = PlanSchedule.restBreaks(
+            for: rebalanced,
+            slots: slots,
+            allTasks: eligibleList.tasks,
+            progress: state.progress,
+            breakMinutes: state.settings.defaultBreakMinutes,
+            calendar: cal
+        )
+        if !restBreaks.isEmpty {
+            slots = PlanSchedule.rescheduleToFreeTime(
+                rebalanced + restBreaks,
+                allTasks: eligibleList.tasks,
+                studyStartMinutes: 0,
+                studyEndMinutes: 24 * 60,
+                now: now,
+                calendar: cal
+            )
+        }
+        let frozenSlots = slots
+        let breakIDs = Set(restBreaks.map(\.id))
+        let addedBreaks: [PlanTask] = restBreaks.compactMap { rest in
+            guard let slot = frozenSlots[rest.id] else { return nil }
+            var placed = rest
+            placed.day = slot.day
+            placed.reminderMinutes = slot.startMinutes
+            placed.durationMinutes = slot.durationMinutes
+            placed.updatedAt = now
+            return placed
+        }
+
         mutationGeneration += 1
         for i in tasks.tasks.indices {
-            guard let slot = slots[tasks.tasks[i].id] else { continue }
+            guard let slot = frozenSlots[tasks.tasks[i].id] else { continue }
             tasks.tasks[i].day = slot.day
             tasks.tasks[i].reminderMinutes = slot.startMinutes
             if tasks.tasks[i].durationMinutes == nil {
@@ -1452,10 +1486,11 @@ extension PlanModel {
             }
             tasks.tasks[i].updatedAt = now
         }
+        tasks.tasks.append(contentsOf: addedBreaks)
         await saveTasksChange {
             try await PlanTaskRepository.update { list in
                 for i in list.tasks.indices {
-                    guard let slot = slots[list.tasks[i].id] else { continue }
+                    guard let slot = frozenSlots[list.tasks[i].id] else { continue }
                     list.tasks[i].day = slot.day
                     list.tasks[i].reminderMinutes = slot.startMinutes
                     if list.tasks[i].durationMinutes == nil {
@@ -1463,14 +1498,18 @@ extension PlanModel {
                     }
                     list.tasks[i].updatedAt = now
                 }
+                list.tasks.append(contentsOf: addedBreaks)
             }
         }
-        let movedToday = slots.values.filter { cal.isDate($0.day, inSameDayAs: todayStart) }.count
-        let rolledTomorrow = slots.count - movedToday
+        let movedToday = frozenSlots
+            .filter { !breakIDs.contains($0.key) && cal.isDate($0.value.day, inSameDayAs: todayStart) }
+            .count
+        let rolledTomorrow = frozenSlots.count - breakIDs.count - movedToday
+        let breakNote = addedBreaks.isEmpty ? "" : " · added \(addedBreaks.count) break\(addedBreaks.count == 1 ? "" : "s")"
         if rolledTomorrow > 0 {
-            toast = "Rebalanced \(movedToday) today · \(rolledTomorrow) rolled to tomorrow"
+            toast = "Rebalanced \(movedToday) today · \(rolledTomorrow) rolled to tomorrow" + breakNote
         } else {
-            toast = "Rebalanced \(movedToday) item\(movedToday == 1 ? "" : "s") from now"
+            toast = "Rebalanced \(movedToday) item\(movedToday == 1 ? "" : "s") from now" + breakNote
         }
         return (movedToday, rolledTomorrow)
     }

@@ -1146,6 +1146,7 @@ public enum PlanSchedule {
         let targets = list.tasks
             .filter { task in
                 guard !task.isDone(in: progress),
+                      !task.isBreakStarted,
                       let day = task.day,
                       calendar.isDate(day, inSameDayAs: today),
                       task.startMinutes != nil
@@ -1165,6 +1166,112 @@ public enum PlanSchedule {
             now: now,
             calendar: calendar
         )
+    }
+
+    /// Study minutes in a row after which a rest break is due.
+    public static let restBreakThresholdMinutes = 90
+
+    /// The breaks the 90-minute rule asks for in a rebalanced day. `slots` is
+    /// where each of `targets` lands. One break goes right after the item that
+    /// takes a run of study to `thresholdMinutes` or more, when more study
+    /// follows it. Study already done just before the first slot counts toward
+    /// the first run, and a gap of 10 minutes or more counts as a rest.
+    ///
+    /// Each returned break carries its predecessor's day and start plus one
+    /// minute, so a second `rescheduleToFreeTime` pass over `targets + breaks`
+    /// places it directly after that item.
+    public static func restBreaks(
+        for targets: [PlanTask],
+        slots: [String: FreeSlot],
+        allTasks: [PlanTask],
+        progress: PlanProgress,
+        breakMinutes: Int,
+        thresholdMinutes: Int = restBreakThresholdMinutes,
+        calendar: Calendar = .current
+    ) -> [PlanTask] {
+        let length = max(gridStepMinutes, min(60, breakMinutes))
+        let targetIDs = Set(targets.map(\.id))
+        var placed: [(task: PlanTask, slot: FreeSlot)] = []
+        for task in targets {
+            if let slot = slots[task.id] { placed.append((task, slot)) }
+        }
+        let byDay = Dictionary(grouping: placed) { calendar.startOfDay(for: $0.slot.day) }
+
+        var result: [PlanTask] = []
+        for day in byDay.keys.sorted() {
+            let items = (byDay[day] ?? []).sorted { $0.slot.startMinutes < $1.slot.startMinutes }
+            guard let first = items.first else { continue }
+            var run = studyRun(
+                endingAt: first.slot.startMinutes,
+                on: day,
+                in: allTasks,
+                excluding: targetIDs,
+                progress: progress,
+                calendar: calendar
+            )
+            var previousEnd = first.slot.startMinutes
+            for (index, item) in items.enumerated() {
+                let start = item.slot.startMinutes
+                if start - previousEnd >= 10 { run = 0 }
+                previousEnd = start + item.slot.durationMinutes
+                if item.task.isBreak {
+                    run = 0
+                    continue
+                }
+                run += item.slot.durationMinutes
+                guard run >= thresholdMinutes,
+                      index + 1 < items.count,
+                      !items[index + 1].task.isBreak
+                else { continue }
+                let oldStart = item.task.startMinutes ?? start
+                result.append(
+                    PlanTask(
+                        title: "Break",
+                        day: item.task.day ?? day,
+                        reminderMinutes: oldStart + 1,
+                        durationMinutes: length,
+                        isBreak: true
+                    )
+                )
+                run = 0
+            }
+        }
+        return result
+    }
+
+    /// Minutes of unbroken study finished just before `minute` on `day`:
+    /// done tasks chained back from it with gaps under 5 minutes, stopping at
+    /// a break.
+    private static func studyRun(
+        endingAt minute: Int,
+        on day: Date,
+        in allTasks: [PlanTask],
+        excluding ids: Set<String>,
+        progress: PlanProgress,
+        calendar: Calendar
+    ) -> Int {
+        let earlier = allTasks
+            .filter { task in
+                guard !ids.contains(task.id),
+                      task.isDone(in: progress) || task.isBreakStarted,
+                      let taskDay = task.day,
+                      calendar.isDate(taskDay, inSameDayAs: day),
+                      let start = task.startMinutes,
+                      let end = task.endMinutes
+                else { return false }
+                return start < minute && end <= minute + 5
+            }
+            .sorted { ($0.endMinutes ?? 0) > ($1.endMinutes ?? 0) }
+
+        var boundary = minute
+        var run = 0
+        for task in earlier {
+            guard let start = task.startMinutes, let end = task.endMinutes, boundary - end <= 5 else { break }
+            if task.isBreak { break }
+            run += end - start
+            boundary = start
+        }
+        return run
     }
 
     public struct PlanDaySlotInput: Sendable, Equatable, Identifiable {

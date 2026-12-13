@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.74",
+          "buildVersion": "74",
+          "date": "2026-12-13T13:21:29Z",
+          "localizedDescription": "Sync on every open, poll while open, push on background",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-74/Vitals.ipa",
+          "size": 24979912,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.73",
           "buildVersion": "73",
           "date": "2026-12-13T11:35:33Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Option 1 Markdown/JSON QBank+Schema import & export, General system preservation, and strict Schema-to-flashcard matching",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-63/Vitals.ipa",
           "size": 24383211,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.62",
-          "buildVersion": "62",
-          "date": "2026-12-08T12:51:25Z",
-          "localizedDescription": "Fix syntax error in isStatusPillText",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-62/Vitals.ipa",
-          "size": 24319309,
           "minOSVersion": "18.0"
         }
       ],

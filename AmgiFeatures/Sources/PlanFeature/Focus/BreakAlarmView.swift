@@ -164,9 +164,7 @@ package final class BreakAlarmCoordinator {
     }
 
     fileprivate static func breakEndDate(for task: PlanTask, calendar: Calendar = .current) -> Date? {
-        guard task.isBreak, let day = task.day, let startMin = task.startMinutes else { return nil }
-        let endMin = task.endMinutes ?? (startMin + max(5, task.durationMinutes ?? PlanTask.defaultDuration))
-        return calendar.date(byAdding: .minute, value: endMin, to: calendar.startOfDay(for: day))
+        task.breakEndDate(calendar: calendar)
     }
 
     private static func signature(for taskID: String, endDate: Date) -> String {

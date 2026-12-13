@@ -33,6 +33,7 @@ package struct CalendarView: View {
     @State private var focus = FocusModel.shared
     @State private var selected = Calendar.current.startOfDay(for: Date())
     @State private var editing: TaskEditTarget?
+    @State private var showWeek = false
     @State private var showMonth = false
     @State private var showPlanner = false
     @State private var showTags = false
@@ -64,7 +65,7 @@ package struct CalendarView: View {
     static let hourHeight: CGFloat = 120
     /// How long a block is held before it lifts to move or resize. Shorter
     /// touches and swipes fall through to scrolling and the day swipe.
-    static let holdSeconds: Double = 1.2
+    static let holdSeconds: Double = 0.9
     /// A finger that moves further than this before the hold ends is scrolling.
     static let holdSlop: CGFloat = 12
     static let gutter: CGFloat = 56
@@ -112,6 +113,21 @@ package struct CalendarView: View {
             }
         }
         .sheet(isPresented: $showMonth) { monthPicker }
+        .sheet(isPresented: $showWeek) {
+            NavigationStack {
+                WeekOverviewView(
+                    model: model,
+                    days: Self.stripDays(offset: 0),
+                    selected: selected,
+                    onSelect: { day in
+                        select(day)
+                        showWeek = false
+                    },
+                    onClose: { showWeek = false }
+                )
+            }
+            .presentationDetents([.large])
+        }
         .navigationDestination(isPresented: $showPlanner) { PlannerView(model: model, onStudyDeck: onStudyDeck) }
         .navigationDestination(isPresented: $showTags) { SubjectTagsView(model: model) }
         .alert(message ?? "", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
@@ -206,6 +222,17 @@ package struct CalendarView: View {
                     .background(Capsule().fill(palette.surfaceElevated))
                     .buttonStyle(.plain)
                 }
+                Button("This week") {
+                    showWeek = true
+                }
+                .amgiFont(.captionBold)
+                .foregroundStyle(palette.textPrimary)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, AmgiSpacing.sm)
+                .frame(height: 32)
+                .background(Capsule().fill(palette.surfaceElevated))
+                .buttonStyle(.plain)
                 Button("Plan Day") {
                     showPlanDay = true
                 }
@@ -227,8 +254,7 @@ package struct CalendarView: View {
             let visibleDays: [Date] = (-1...1).flatMap { delta -> [Date] in
                 let off = currentOffset + delta
                 guard Self.weekRange.contains(off) else { return [] }
-                let start = Calendar.current.date(byAdding: .day, value: 7 * off, to: Self.thisWeekStart) ?? Self.thisWeekStart
-                return PlanSchedule.week(containing: start)
+                return Self.stripDays(offset: off)
             }
             let weekTasksByDay = model.plannedTasksByDay(for: visibleDays)
 
@@ -253,14 +279,22 @@ package struct CalendarView: View {
         .background(palette.surface)
     }
 
+    /// The strip starts at today: page 0 is today and the six days after it.
     private static var thisWeekStart: Date {
-        PlanSchedule.week(containing: Date()).first ?? Calendar.current.startOfDay(for: Date())
+        Calendar.current.startOfDay(for: Date())
+    }
+
+    private static func stripDays(offset: Int) -> [Date] {
+        let cal = Calendar.current
+        let start = cal.date(byAdding: .day, value: 7 * offset, to: thisWeekStart) ?? thisWeekStart
+        return (0..<7).compactMap { cal.date(byAdding: .day, value: $0, to: start) }
     }
 
     private func weekOffset(of day: Date) -> Int {
-        let start = PlanSchedule.week(containing: day).first ?? day
-        let days = Calendar.current.dateComponents([.day], from: Self.thisWeekStart, to: start).day ?? 0
-        return Int((Double(days) / 7).rounded())
+        let days = Calendar.current.dateComponents(
+            [.day], from: Self.thisWeekStart, to: Calendar.current.startOfDay(for: day)
+        ).day ?? 0
+        return Int((Double(days) / 7).rounded(.down))
     }
 
     /// Swiping the strip moves the selected day by whole weeks.
@@ -277,8 +311,7 @@ package struct CalendarView: View {
 
     private func weekRow(_ offset: Int, tasksByDay: [Date: [PlanTask]]) -> some View {
         let cal = Calendar.current
-        let start = cal.date(byAdding: .day, value: 7 * offset, to: Self.thisWeekStart) ?? Self.thisWeekStart
-        let days = PlanSchedule.week(containing: start)
+        let days = Self.stripDays(offset: offset)
         return HStack(spacing: 0) {
             ForEach(days, id: \.self) { day in
                 dayCell(day, planned: tasksByDay[cal.startOfDay(for: day)] ?? [])
@@ -724,26 +757,6 @@ package struct CalendarView: View {
         let isDraggingThis = dragState?.taskID == task.id
         let isInteractive = !done
 
-        let moveGesture = LongPressGesture(minimumDuration: Self.holdSeconds, maximumDistance: Self.holdSlop)
-            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: NamedCoordinateSpace.named("calendarTimeline")))
-            .onChanged { value in
-                switch value {
-                case .second(true, nil):
-                    beginDrag(mode: .move, task: task)
-                case .second(true, let drag?):
-                    updateMoveDrag(task: task, translationY: drag.translation.height)
-                default:
-                    break
-                }
-            }
-            .onEnded { value in
-                if case .second(true, _) = value {
-                    commitDrag()
-                } else {
-                    dragState = nil
-                }
-            }
-
         let blockCore = TimelineBlock(
             task: task,
             color: color,
@@ -756,37 +769,26 @@ package struct CalendarView: View {
             onPlay: (task.isBreak || done || focus.isActive(task)) ? nil : { Task { await focus.start(task) } },
             menuContent: { taskMenu(task) }
         )
-        .overlay(alignment: .bottom) {
+        .overlay {
             if isInteractive {
-                Color.clear
-                    .frame(
-                        width: min(max(48, blockWidth * 0.45), 96),
-                        height: height >= 34 ? 18 : 14
-                    )
-                    .offset(y: 4)
-                    .contentShape(Rectangle())
-                    .highPriorityGesture(
-                        LongPressGesture(minimumDuration: Self.holdSeconds, maximumDistance: Self.holdSlop)
-                            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: NamedCoordinateSpace.named("calendarTimeline")))
-                            .onChanged { value in
-                                switch value {
-                                case .second(true, nil):
-                                    beginDrag(mode: .resize, task: task)
-                                case .second(true, let drag?):
-                                    updateResizeDrag(task: task, translationY: drag.translation.height)
-                                default:
-                                    break
-                                }
-                            }
-                            .onEnded { value in
-                                if case .second(true, _) = value {
-                                    commitDrag()
-                                } else {
-                                    dragState = nil
-                                }
-                            }
-                    )
-                    .accessibilityLabel("Resize duration of \(task.title)")
+                BlockHoldOverlay(
+                    holdSeconds: Self.holdSeconds,
+                    slop: Self.holdSlop,
+                    resizeZoneHeight: height >= 34 ? 22 : 14,
+                    passThroughTrailing: 96,
+                    onBegan: { resize in
+                        beginDrag(mode: resize ? .resize : .move, task: task)
+                    },
+                    onMoved: { dy in
+                        if dragState?.mode == .resize {
+                            updateResizeDrag(task: task, translationY: dy)
+                        } else {
+                            updateMoveDrag(task: task, translationY: dy)
+                        }
+                    },
+                    onEnded: { commitDrag() },
+                    onCancelled: { dragState = nil }
+                )
             }
         }
         .overlay(alignment: .topLeading) {
@@ -806,7 +808,7 @@ package struct CalendarView: View {
         }
 
         if isInteractive {
-            blockCore.gesture(moveGesture)
+            blockCore
         } else {
             blockCore.contextMenu { taskMenu(task) }
         }
@@ -1410,5 +1412,106 @@ struct FocusStudiedBlock: View {
         )
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title), \(subtitle)")
+    }
+}
+
+
+/// The next seven days at a glance, today first. Tapping a day opens it in the calendar.
+private struct WeekOverviewView: View {
+    let model: PlanModel
+    let days: [Date]
+    let selected: Date
+    let onSelect: (Date) -> Void
+    let onClose: () -> Void
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        let byDay = model.plannedTasksByDay(for: days)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: AmgiSpacing.md) {
+                ForEach(days, id: \.self) { day in
+                    dayCard(day, tasks: byDay[Calendar.current.startOfDay(for: day)] ?? [])
+                }
+            }
+            .padding(AmgiSpacing.lg)
+        }
+        .background(palette.background)
+        .navigationTitle("This week")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) { Button("Done", action: onClose) }
+        }
+    }
+
+    private func dayCard(_ day: Date, tasks: [PlanTask]) -> some View {
+        let cal = Calendar.current
+        let isToday = cal.isDateInToday(day)
+        let ordered = tasks.sorted {
+            ($0.startMinutes ?? Int.max, $0.createdAt) < ($1.startMinutes ?? Int.max, $1.createdAt)
+        }
+        let study = ordered.filter { !$0.isBreak }
+        let minutes = study.reduce(0) { $0 + ($1.durationMinutes ?? PlanTask.defaultDuration) }
+        let doneCount = study.filter { model.isDone($0) }.count
+        return Button {
+            onSelect(day)
+        } label: {
+            VStack(alignment: .leading, spacing: AmgiSpacing.sm) {
+                HStack {
+                    Text(day.formatted(.dateTime.weekday(.wide).day().month(.abbreviated)))
+                        .amgiFont(.bodyEmphasis)
+                        .foregroundStyle(isToday ? palette.accent : palette.textPrimary)
+                    if isToday {
+                        Text("Today")
+                            .amgiFont(.micro)
+                            .foregroundStyle(palette.accent)
+                    }
+                    Spacer()
+                    Text(study.isEmpty ? "Free" : "\(doneCount)/\(study.count) · \(minutes / 60)h \(minutes % 60)m")
+                        .amgiFont(.caption, .monospacedDigits)
+                        .foregroundStyle(palette.textSecondary)
+                }
+                ForEach(ordered) { task in
+                    row(task)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(AmgiSpacing.md)
+            .background(
+                RoundedRectangle(cornerRadius: AmgiRadius.control, style: .continuous)
+                    .fill(palette.surfaceElevated)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: AmgiRadius.control, style: .continuous)
+                    .strokeBorder(Calendar.current.isDate(day, inSameDayAs: selected) ? palette.accent : Color.clear, lineWidth: 1.5)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func row(_ task: PlanTask) -> some View {
+        let done = model.isDone(task)
+        let color = task.isBreak ? FocusStyle.breakTeal : (model.color(for: task) ?? palette.accent)
+        let time: String = {
+            guard let start = task.startMinutes else { return "Any time" }
+            return PlanSettings.formatStudyMinute(start)
+        }()
+        return HStack(spacing: AmgiSpacing.sm) {
+            RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 3, height: 26)
+            Text(time)
+                .amgiFont(.micro, .monospacedDigits)
+                .foregroundStyle(palette.textSecondary)
+                .frame(width: 62, alignment: .leading)
+            Text(task.title)
+                .strikethrough(done)
+                .amgiFont(.caption)
+                .foregroundStyle(done ? palette.textTertiary : palette.textPrimary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            if done {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(palette.positive)
+                    .font(.system(size: 13))
+            }
+        }
     }
 }

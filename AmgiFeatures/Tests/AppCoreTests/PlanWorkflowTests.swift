@@ -1370,4 +1370,63 @@ struct PlanWorkflowTests {
         // The planned task goes after the running break rather than on top of it.
         #expect((slots["p"]?.startMinutes ?? 0) >= 10 * 60 + 15)
     }
+
+    // MARK: Completion reflow and cross-midnight cascade
+
+    @Test func completion_beforeSlotMovesBlockAndPullsLaterTasksUp() {
+        let now = date(2026, 12, 8, hour: 14)
+        let day = calendar.startOfDay(for: now)
+        let early = PlanTask(id: "early", title: "E", day: day, reminderMinutes: 20 * 60, durationMinutes: 30)
+        let next = PlanTask(id: "next", title: "N", day: day, reminderMinutes: 20 * 60 + 30, durationMinutes: 30)
+        let changes = PlanSchedule.reflowAfterCompletion(
+            taskID: "early",
+            actualStart: date(2026, 12, 8, hour: 13, minute: 30),
+            actualEnd: now,
+            allTasks: [early, next],
+            progress: PlanProgress(),
+            now: now,
+            calendar: calendar
+        )
+        #expect(changes["early"]?.startMinutes == 13 * 60 + 30)
+        #expect(changes["early"]?.durationMinutes == 30)
+        // The freed 30 minutes pull the next task up, never before now.
+        #expect(changes["next"]?.startMinutes == 20 * 60)
+    }
+
+    @Test func completion_lateShiftsLaterTasksDown() {
+        let now = date(2026, 12, 8, hour: 10, minute: 20)
+        let day = calendar.startOfDay(for: now)
+        let running = PlanTask(id: "run", title: "R", day: day, reminderMinutes: 9 * 60 + 30, durationMinutes: 30)
+        let next = PlanTask(id: "next", title: "N", day: day, reminderMinutes: 10 * 60, durationMinutes: 30)
+        let changes = PlanSchedule.reflowAfterCompletion(
+            taskID: "run",
+            actualStart: date(2026, 12, 8, hour: 9, minute: 30),
+            actualEnd: now,
+            allTasks: [running, next],
+            progress: PlanProgress(),
+            now: now,
+            calendar: calendar
+        )
+        #expect(changes["run"]?.durationMinutes == 50)
+        #expect(changes["next"]?.startMinutes == 10 * 60 + 20)
+    }
+
+    @Test func cascade_pushesNextDayTasksWhenTailSpillsPastMidnight() {
+        let day = date(2026, 12, 8, hour: 0)
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: day) ?? day
+        let late = PlanTask(id: "late", title: "L", day: day, reminderMinutes: 23 * 60, durationMinutes: 60)
+        let after = PlanTask(id: "after", title: "A", day: tomorrow, reminderMinutes: 0, durationMinutes: 30)
+        let changes = PlanSchedule.reflowAfterEdit(
+            editedTaskID: "late",
+            oldStartMinutes: 23 * 60,
+            oldDurationMinutes: 60,
+            newStartMinutes: 23 * 60,
+            newDurationMinutes: 90,
+            day: day,
+            allTasks: [late, after],
+            progress: PlanProgress(),
+            calendar: calendar
+        )
+        #expect(changes["after"]?.startMinutes == 30)
+    }
 }

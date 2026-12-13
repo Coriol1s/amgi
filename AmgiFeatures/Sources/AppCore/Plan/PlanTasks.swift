@@ -115,6 +115,18 @@ public struct PlanTask: Codable, Sendable, Identifiable, Equatable {
 
     /// A break the user has started, so its end should be announced.
     public var isBreakStarted: Bool { isBreak && breakStartedAt != nil }
+
+    /// When the break ends. A started break runs its full length from the moment it was started;
+    /// one that hasn't been started ends where the calendar block ends.
+    public func breakEndDate(calendar: Calendar = .current) -> Date? {
+        guard isBreak else { return nil }
+        let minutes = max(5, durationMinutes ?? PlanTask.defaultDuration)
+        if let breakStartedAt {
+            return breakStartedAt.addingTimeInterval(TimeInterval(minutes * 60))
+        }
+        guard let day, let start = startMinutes else { return nil }
+        return calendar.date(byAdding: .minute, value: start + minutes, to: calendar.startOfDay(for: day))
+    }
     public var isQBankModuleTask: Bool { qbankModuleID != nil }
 
     public static let defaultDuration = 30
@@ -694,7 +706,7 @@ public enum PlanSchedule {
     ///   `allowReorder` is enabled and the dragged item crosses a neighbor's midpoint (reordering
     ///   and packing with zero gap).
     /// - Completed items remain anchored at their existing times.
-    public static func reflowAfterEdit(
+    private static func reflowAfterEditCore(
         editedTaskID: String,
         oldStartMinutes: Int,
         oldDurationMinutes: Int,
@@ -924,7 +936,7 @@ public enum PlanSchedule {
 
     /// Dynamically pushes colliding/following undone tasks & breaks down when a new item is inserted
     /// on the fly at `[startMinutes, startMinutes + durationMinutes)`, ignoring study hours.
-    public static func reflowAfterInsert(
+    private static func reflowAfterInsertCore(
         insertedTaskID: String,
         startMinutes: Int,
         durationMinutes: Int,
@@ -1004,7 +1016,7 @@ public enum PlanSchedule {
     /// Dynamically adjusts following undone tasks & breaks when `taskID` finishes earlier or later
     /// than planned (`actualEndMinutes`), updating its duration and cascading the delta across the
     /// full clock (ignoring study hours 8 AM – 12 AM; completed items stay anchored).
-    public static func reflowAfterActualEnd(
+    private static func reflowAfterActualEndCore(
         taskID: String,
         actualEndMinutes: Int,
         actualStartMinutes: Int? = nil,
@@ -1092,6 +1104,287 @@ public enum PlanSchedule {
             prevEnd = placed + tDur
         }
 
+        return changes
+    }
+
+
+    // MARK: Cross-midnight cascade and completion reflow
+
+    /// Dynamically moves the following undone items when `editedTaskID` is moved or resized,
+    /// carrying the shift into the next days' tasks as well (see `cascadeAcrossDays`).
+    public static func reflowAfterEdit(
+        editedTaskID: String,
+        oldStartMinutes: Int,
+        oldDurationMinutes: Int,
+        newStartMinutes: Int,
+        newDurationMinutes: Int,
+        day: Date,
+        allTasks: [PlanTask],
+        progress: PlanProgress,
+        allowReorder: Bool = false,
+        calendar: Calendar = .current
+    ) -> [String: CalendarTimeChange] {
+        let core = reflowAfterEditCore(
+            editedTaskID: editedTaskID,
+            oldStartMinutes: oldStartMinutes,
+            oldDurationMinutes: oldDurationMinutes,
+            newStartMinutes: newStartMinutes,
+            newDurationMinutes: newDurationMinutes,
+            day: day,
+            allTasks: allTasks,
+            progress: progress,
+            allowReorder: allowReorder,
+            calendar: calendar
+        )
+        return cascadeAcrossDays(
+            core, startDay: day, allTasks: allTasks, progress: progress,
+            includingIDs: [editedTaskID], calendar: calendar
+        )
+    }
+
+    /// Like the core insert reflow, plus the carry into following days.
+    public static func reflowAfterInsert(
+        insertedTaskID: String,
+        startMinutes: Int,
+        durationMinutes: Int,
+        day: Date,
+        allTasks: [PlanTask],
+        progress: PlanProgress,
+        calendar: Calendar = .current
+    ) -> [String: CalendarTimeChange] {
+        let core = reflowAfterInsertCore(
+            insertedTaskID: insertedTaskID,
+            startMinutes: startMinutes,
+            durationMinutes: durationMinutes,
+            day: day,
+            allTasks: allTasks,
+            progress: progress,
+            calendar: calendar
+        )
+        return cascadeAcrossDays(
+            core, startDay: day, allTasks: allTasks, progress: progress,
+            includingIDs: [insertedTaskID], calendar: calendar
+        )
+    }
+
+    /// Like the core actual-end reflow, plus the carry into following days.
+    public static func reflowAfterActualEnd(
+        taskID: String,
+        actualEndMinutes: Int,
+        actualStartMinutes: Int? = nil,
+        day: Date,
+        allTasks: [PlanTask],
+        progress: PlanProgress,
+        calendar: Calendar = .current
+    ) -> [String: CalendarTimeChange] {
+        let core = reflowAfterActualEndCore(
+            taskID: taskID,
+            actualEndMinutes: actualEndMinutes,
+            actualStartMinutes: actualStartMinutes,
+            day: day,
+            allTasks: allTasks,
+            progress: progress,
+            calendar: calendar
+        )
+        return cascadeAcrossDays(
+            core, startDay: day, allTasks: allTasks, progress: progress,
+            includingIDs: [taskID], calendar: calendar
+        )
+    }
+
+    /// The reflow functions only know one day. After one of them has moved the tail of `startDay`,
+    /// this carries the same shift into the undone tasks on the days after it:
+    /// - the tail got later (or spilled past midnight): later-day tasks that now overlap move down;
+    /// - the tail got earlier: later-day tasks packed right behind it (gaps of 10 minutes or less)
+    ///   follow it up, and the chain stops at the first real gap.
+    public static func cascadeAcrossDays(
+        _ changes: [String: CalendarTimeChange],
+        startDay: Date,
+        allTasks: [PlanTask],
+        progress: PlanProgress,
+        includingIDs: Set<String>,
+        calendar: Calendar = .current
+    ) -> [String: CalendarTimeChange] {
+        guard !changes.isEmpty else { return changes }
+        let base = calendar.startOfDay(for: startDay)
+        func dayIndex(_ date: Date) -> Int {
+            calendar.dateComponents([.day], from: base, to: calendar.startOfDay(for: date)).day ?? 0
+        }
+
+        var oldTailEnd = Int.min
+        var newTailEnd = Int.min
+        var later: [(task: PlanTask, start: Int, duration: Int)] = []
+        for task in allTasks {
+            guard let day = task.day, let start = task.startMinutes else { continue }
+            let index = dayIndex(day)
+            let duration = max(gridStepMinutes, task.durationMinutes ?? PlanTask.defaultDuration)
+            if index == 0 {
+                guard includingIDs.contains(task.id) || !task.isDone(in: progress) else { continue }
+                oldTailEnd = max(oldTailEnd, start + duration)
+                if let change = changes[task.id] {
+                    let changedIndex = change.day.map(dayIndex) ?? 0
+                    newTailEnd = max(newTailEnd, changedIndex * 24 * 60 + change.startMinutes + change.durationMinutes)
+                } else {
+                    newTailEnd = max(newTailEnd, start + duration)
+                }
+            } else if index > 0, !task.isDone(in: progress), !includingIDs.contains(task.id), changes[task.id] == nil {
+                later.append((task, index * 24 * 60 + start, duration))
+            }
+        }
+        guard oldTailEnd != Int.min, !later.isEmpty else { return changes }
+        guard max(oldTailEnd, newTailEnd) >= 24 * 60 - 10 else { return changes }
+        let delta = newTailEnd - oldTailEnd
+        guard delta != 0 else { return changes }
+
+        later.sort {
+            if $0.start != $1.start { return $0.start < $1.start }
+            if $0.task.priority != $1.task.priority { return $0.task.priority < $1.task.priority }
+            if $0.task.createdAt != $1.task.createdAt { return $0.task.createdAt < $1.task.createdAt }
+            return $0.task.id < $1.task.id
+        }
+
+        var result = changes
+        var previousOldEnd = oldTailEnd
+        var previousNewEnd = newTailEnd
+        var chained = true
+        for item in later {
+            let gap = item.start - previousOldEnd
+            var newStart = item.start
+            if delta < 0 {
+                if chained, gap <= 10 {
+                    newStart = min(item.start, previousNewEnd + max(0, gap))
+                } else {
+                    chained = false
+                    newStart = max(item.start, previousNewEnd)
+                }
+            } else {
+                newStart = max(item.start, previousNewEnd)
+            }
+            newStart = max(0, ceilToGrid(newStart))
+            if newStart != item.start {
+                let dayOffset = newStart / (24 * 60)
+                result[item.task.id] = CalendarTimeChange(
+                    taskID: item.task.id,
+                    day: calendar.date(byAdding: .day, value: dayOffset, to: base),
+                    startMinutes: newStart % (24 * 60),
+                    durationMinutes: item.duration
+                )
+            }
+            previousOldEnd = item.start + item.duration
+            previousNewEnd = newStart + item.duration
+        }
+        return result
+    }
+
+    /// A task was finished at `actualEnd` (having been worked on since `actualStart`).
+    ///
+    /// - Finished before its planned start: its block moves to when it really happened, and every
+    ///   undone task planned after the old slot moves up by the slot's length (never before now).
+    /// - Finished early inside its slot: the block shrinks to the real end and the rest move up.
+    /// - Finished late: the block grows to the real end and the rest move down.
+    ///
+    /// Works in minutes from the start of today so it follows tasks across days.
+    public static func reflowAfterCompletion(
+        taskID: String,
+        actualStart: Date,
+        actualEnd: Date,
+        allTasks: [PlanTask],
+        progress: PlanProgress,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [String: CalendarTimeChange] {
+        let base = calendar.startOfDay(for: now)
+        func dayIndex(_ date: Date) -> Int {
+            calendar.dateComponents([.day], from: base, to: calendar.startOfDay(for: date)).day ?? 0
+        }
+        func minutes(_ date: Date) -> Int { Int((date.timeIntervalSince(base) / 60).rounded(.down)) }
+        func floorGrid(_ value: Int) -> Int {
+            Int((Double(value) / Double(gridStepMinutes)).rounded(.down)) * gridStepMinutes
+        }
+        func ceilGrid(_ value: Int) -> Int {
+            Int((Double(value) / Double(gridStepMinutes)).rounded(.up)) * gridStepMinutes
+        }
+        func place(_ absolute: Int) -> (day: Date?, start: Int) {
+            let offset = Int((Double(absolute) / Double(24 * 60)).rounded(.down))
+            let start = absolute - offset * 24 * 60
+            return (calendar.date(byAdding: .day, value: offset, to: base), start)
+        }
+
+        guard let target = allTasks.first(where: { $0.id == taskID }),
+              let targetDay = target.day,
+              let targetStart = target.startMinutes
+        else { return [:] }
+
+        let oldStart = dayIndex(targetDay) * 24 * 60 + targetStart
+        let oldDuration = max(gridStepMinutes, target.durationMinutes ?? PlanTask.defaultDuration)
+        let oldEnd = oldStart + oldDuration
+        let rawEnd = minutes(actualEnd)
+        let finishedEarlierThanPlanned = rawEnd < oldStart
+
+        let newStart = finishedEarlierThanPlanned
+            ? min(floorGrid(minutes(actualStart)), floorGrid(rawEnd) - gridStepMinutes)
+            : oldStart
+        let newEnd = max(newStart + gridStepMinutes, ceilGrid(rawEnd))
+        let newDuration = newEnd - newStart
+        let vacated = newEnd <= oldStart
+        let shift = vacated ? -oldDuration : newEnd - oldEnd
+        if !vacated, newStart == oldStart, newDuration == oldDuration { return [:] }
+
+        let placed = place(newStart)
+        var changes: [String: CalendarTimeChange] = [
+            taskID: CalendarTimeChange(
+                taskID: taskID,
+                day: placed.day,
+                startMinutes: placed.start,
+                durationMinutes: newDuration
+            )
+        ]
+
+        struct Item { var task: PlanTask; var start: Int; var duration: Int }
+        var before: [Item] = []
+        var after: [Item] = []
+        for task in allTasks {
+            guard task.id != taskID,
+                  !task.isDone(in: progress),
+                  let day = task.day,
+                  let start = task.startMinutes
+            else { continue }
+            let item = Item(
+                task: task,
+                start: dayIndex(day) * 24 * 60 + start,
+                duration: max(gridStepMinutes, task.durationMinutes ?? PlanTask.defaultDuration)
+            )
+            if item.start > oldStart || (item.start == oldStart && task.id > taskID) {
+                after.append(item)
+            } else {
+                before.append(item)
+            }
+        }
+        after.sort {
+            if $0.start != $1.start { return $0.start < $1.start }
+            if $0.task.priority != $1.task.priority { return $0.task.priority < $1.task.priority }
+            if $0.task.createdAt != $1.task.createdAt { return $0.task.createdAt < $1.task.createdAt }
+            return $0.task.id < $1.task.id
+        }
+
+        let nowCeil = ceilGrid(minutes(now))
+        var previousEnd = max(nowCeil, newEnd)
+        for item in before where item.start + item.duration > nowCeil {
+            previousEnd = max(previousEnd, item.start + item.duration)
+        }
+        for item in after {
+            let landing = max(ceilGrid(item.start + shift), previousEnd)
+            if landing != item.start {
+                let spot = place(landing)
+                changes[item.task.id] = CalendarTimeChange(
+                    taskID: item.task.id,
+                    day: spot.day,
+                    startMinutes: spot.start,
+                    durationMinutes: item.duration
+                )
+            }
+            previousEnd = landing + item.duration
+        }
         return changes
     }
 

@@ -126,10 +126,7 @@ public enum PlanNotifications {
 
         // Only breaks the user started: a planned break is a placeholder.
         for task in tasks.tasks where task.isBreakStarted && !task.isDone(in: state.progress) {
-            guard let day = task.day, let startMin = task.startMinutes else { continue }
-            let endMin = task.endMinutes ?? (startMin + max(5, task.durationMinutes ?? PlanTask.defaultDuration))
-            guard let fire = calendar.date(byAdding: .minute, value: endMin, to: calendar.startOfDay(for: day)),
-                  fire > now else { continue }
+            guard let fire = task.breakEndDate(calendar: calendar), fire > now else { continue }
             let briefing = PlanMath.breakEndBriefing(
                 for: task,
                 state: state,
@@ -242,10 +239,7 @@ public enum PlanNotifications {
 
         // Break reminders fire ONLY when a started break ends.
         for task in tasks.tasks where task.isBreakStarted && !task.isDone(in: state.progress) {
-            guard let day = task.day, let startMin = task.startMinutes else { continue }
-            let endMin = task.endMinutes ?? (startMin + max(5, task.durationMinutes ?? PlanTask.defaultDuration))
-            guard let fire = calendar.date(byAdding: .minute, value: endMin, to: calendar.startOfDay(for: day)),
-                  fire > now else { continue }
+            guard let fire = task.breakEndDate(calendar: calendar), fire > now else { continue }
             let briefing = PlanMath.breakEndBriefing(
                 for: task,
                 state: state,

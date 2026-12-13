@@ -442,6 +442,7 @@ package final class PlanModel {
         if !loaded {
             await ensureStateLoaded()
             await refreshTodayStudySeconds()
+            await repairEarlyCompletedTasks()
             afterChange()
             return
         }
@@ -461,6 +462,7 @@ package final class PlanModel {
         }
         refreshReviewActiveDaysInBackground()
         await refreshTodayStudySeconds()
+        await repairEarlyCompletedTasks()
         if changed {
             saveCache()
             scheduleWidgetSnapshotWrite()
@@ -569,15 +571,8 @@ package final class PlanModel {
         }
         afterChange()
         if done, adjustSchedule {
-            let cal = Calendar.current
-            if let timedToday = tasks.tasks.first(where: { task in
-                guard task.chapterID == chapterID,
-                      (task.kind ?? .video) == kind,
-                      let startMin = task.startMinutes,
-                      let taskDay = task.day else { return false }
-                if cal.isDate(taskDay, inSameDayAs: now) { return true }
-                let elapsed = now.timeIntervalSince(cal.startOfDay(for: taskDay))
-                return startMin >= 20 * 60 && elapsed > 0 && elapsed < 28 * 3600
+            if let timedToday = scheduledTask(near: now, where: { task in
+                task.chapterID == chapterID && (task.kind ?? .video) == kind
             }) {
                 await adjustScheduleForActualEnd(taskID: timedToday.id, actualEnd: now, fromActiveTimer: false)
             }
@@ -943,6 +938,9 @@ package final class PlanModel {
         await editTask(edited)
     }
 
+    /// A task has just been finished (`actualEnd`). Early or late, the rest of the plan follows it:
+    /// finished before its slot, its block moves to when it really happened and everything after
+    /// moves up; finished late, everything after moves down. See `PlanSchedule.reflowAfterCompletion`.
     package func adjustScheduleForActualEnd(
         taskID: String,
         actualEnd: Date = Date(),
@@ -952,66 +950,99 @@ package final class PlanModel {
         guard Self.isDynamicFlowEnabled else { return }
         guard let target = tasks.tasks.first(where: { $0.id == taskID }),
               let taskDay = target.day,
-              let oldStart = target.startMinutes else {
+              let oldStartMinutes = target.startMinutes else {
             return
         }
         let cal = Calendar.current
-        let dayStart = cal.startOfDay(for: taskDay)
-        let elapsedFromDayStart = actualEnd.timeIntervalSince(dayStart)
-        guard elapsedFromDayStart > 0, elapsedFromDayStart < 28 * 3600 else { return }
-        if !cal.isDate(taskDay, inSameDayAs: actualEnd) {
-            guard oldStart >= 20 * 60 else { return }
-        }
+        let base = cal.startOfDay(for: actualEnd)
+        let dayOffset = cal.dateComponents([.day], from: base, to: cal.startOfDay(for: taskDay)).day ?? 0
+        let oldStart = dayOffset * 24 * 60 + oldStartMinutes
         let oldDur = max(5, target.durationMinutes ?? PlanTask.defaultDuration)
         let oldEnd = oldStart + oldDur
-        let rawActualEndMin = Int((actualEnd.timeIntervalSince(dayStart) / 60.0).rounded(.down))
+        let endMinutes = Int(actualEnd.timeIntervalSince(base) / 60)
 
-        var resolvedActualStart: Int?
-        if fromActiveTimer {
-            guard rawActualEndMin > 0, rawActualEndMin < 28 * 60 else { return }
-            if rawActualEndMin <= oldStart {
-                guard let actualStart, cal.isDate(actualStart, inSameDayAs: dayStart) else { return }
-                let s = Int((actualStart.timeIntervalSince(dayStart) / 60.0).rounded(.down))
-                guard s >= 0, s < rawActualEndMin else { return }
-                let hasBetween = tasks.tasks.contains { other in
-                    other.id != taskID
-                        && (other.day.map { cal.isDate($0, inSameDayAs: dayStart) } ?? false)
-                        && (other.startMinutes.map {
-                            let end = $0 + max(5, other.durationMinutes ?? PlanTask.defaultDuration)
-                            return $0 < oldStart && end > s
-                        } ?? false)
-                }
-                guard !hasBetween else { return }
-                resolvedActualStart = s
+        let startDate: Date
+        if endMinutes < oldStart {
+            // Done before its slot. A timer says when it began; otherwise assume the
+            // planned length ended now.
+            if fromActiveTimer, let actualStart, actualStart < actualEnd {
+                startDate = actualStart
+            } else {
+                startDate = actualEnd.addingTimeInterval(-TimeInterval(oldDur * 60))
             }
         } else {
-            guard rawActualEndMin > oldStart, rawActualEndMin <= oldEnd + 180 else { return }
-            if rawActualEndMin > oldEnd {
-                let hasInterveningAnchor = tasks.tasks.contains { other in
-                    other.id != taskID
-                        && other.isDone(in: state.progress)
-                        && (other.day.map { cal.isDate($0, inSameDayAs: dayStart) } ?? false)
-                        && (other.startMinutes.map { $0 >= oldEnd && $0 < rawActualEndMin } ?? false)
-                }
-                guard !hasInterveningAnchor else { return }
-            }
+            // Within or after its slot. Long after means it was ticked off later, not run late.
+            guard endMinutes <= oldEnd + 180 else { return }
+            startDate = actualEnd
         }
 
-        let changes = PlanSchedule.reflowAfterActualEnd(
+        let changes = PlanSchedule.reflowAfterCompletion(
             taskID: taskID,
-            actualEndMinutes: rawActualEndMin,
-            actualStartMinutes: resolvedActualStart,
-            day: dayStart,
+            actualStart: startDate,
+            actualEnd: actualEnd,
             allTasks: tasks.tasks,
             progress: state.progress,
+            now: actualEnd,
             calendar: cal
         )
         guard !changes.isEmpty else { return }
         let otherCount = changes.keys.filter { $0 != taskID }.count
         await applyCalendarTimeChanges(
             changes,
-            toastMessage: otherCount > 0 ? "Adjusted \(otherCount) following item\(otherCount == 1 ? "" : "s")" : nil
+            toastMessage: otherCount > 0
+                ? "Adjusted \(otherCount) following item\(otherCount == 1 ? "" : "s")"
+                : nil
         )
+    }
+
+    /// The timed task nearest to `now` that `match` accepts, within a day behind and two weeks ahead.
+    /// A task done early can be planned for later today or a later day.
+    private func scheduledTask(near now: Date, where match: (PlanTask) -> Bool) -> PlanTask? {
+        let cal = Calendar.current
+        let base = cal.startOfDay(for: now)
+        let nowMinutes = Int(now.timeIntervalSince(base) / 60)
+        var best: (task: PlanTask, distance: Int)?
+        for task in tasks.tasks where match(task) {
+            guard let day = task.day, let start = task.startMinutes else { continue }
+            let offset = cal.dateComponents([.day], from: base, to: cal.startOfDay(for: day)).day ?? 0
+            let absoluteStart = offset * 24 * 60 + start
+            guard absoluteStart >= nowMinutes - 28 * 60, absoluteStart <= nowMinutes + 14 * 24 * 60 else { continue }
+            let distance = Swift.abs(absoluteStart - nowMinutes)
+            if best == nil || distance < best!.distance { best = (task, distance) }
+        }
+        return best?.task
+    }
+
+    /// Moves tasks that were finished well before their planned slot (in the last three days) to
+    /// the time they were really done, without touching anything else.
+    package func repairEarlyCompletedTasks() async {
+        let cal = Calendar.current
+        let now = Date()
+        let base = cal.startOfDay(for: now)
+        var changes: [String: PlanSchedule.CalendarTimeChange] = [:]
+        for task in tasks.tasks where !task.isBreak {
+            guard let done = task.doneDate(in: state.progress),
+                  now.timeIntervalSince(done) < 3 * 24 * 3600,
+                  let day = task.day,
+                  let start = task.startMinutes
+            else { continue }
+            let offset = cal.dateComponents([.day], from: base, to: cal.startOfDay(for: day)).day ?? 0
+            let plannedStart = offset * 24 * 60 + start
+            let doneBase = cal.startOfDay(for: done)
+            let doneBaseOffset = cal.dateComponents([.day], from: base, to: doneBase).day ?? 0
+            let doneMinutes = doneBaseOffset * 24 * 60 + Int(done.timeIntervalSince(doneBase) / 60)
+            guard plannedStart > doneMinutes + 10 else { continue }
+            let duration = max(5, task.durationMinutes ?? PlanTask.defaultDuration)
+            let newStart = max(0, PlanSchedule.snapToGrid(doneMinutes - duration))
+            changes[task.id] = PlanSchedule.CalendarTimeChange(
+                taskID: task.id,
+                day: doneBase,
+                startMinutes: newStart,
+                durationMinutes: duration
+            )
+        }
+        guard !changes.isEmpty else { return }
+        await applyCalendarTimeChanges(changes)
     }
 
     package func adjustScheduleForOvertime(taskID: String, newDurationMinutes: Int) async {
@@ -1553,17 +1584,24 @@ extension PlanModel {
         toast = "Moved \(slots.count) task\(slots.count == 1 ? "" : "s") to tomorrow's free time"
     }
 
+    /// Adds a break to the calendar starting right now with its full length, shifting everything
+    /// that follows. Returns its id (the break is started, so it runs its full length from now).
+    package func startBreakNow(minutes: Int) async -> String? {
+        let task = PlanTask(title: "Break", day: nil, durationMinutes: max(5, minutes), isBreak: true)
+        mutationGeneration += 1
+        tasks.tasks.append(task)
+        await saveTasks { try await PlanTaskRepository.add([task]) }
+        await startBreak(taskID: task.id)
+        return tasks.tasks.contains { $0.id == task.id } ? task.id : nil
+    }
+
     package func snoozeBreak(taskID: String, minutes: Int = 5) async {
         guard let idx = tasks.tasks.firstIndex(where: { $0.id == taskID && $0.isBreak }) else { return }
         let cal = Calendar.current
         let now = Date()
         let dayStart = cal.startOfDay(for: now)
         let existing = tasks.tasks[idx]
-        let existingEndDate: Date? = if let d = existing.day, let s = existing.startMinutes {
-            cal.date(byAdding: .minute, value: s + max(5, existing.durationMinutes ?? PlanTask.defaultDuration), to: cal.startOfDay(for: d))
-        } else {
-            nil
-        }
+        let existingEndDate: Date? = existing.breakEndDate(calendar: cal)
         let baseEnd = max(now, existingEndDate ?? now)
         let newEndDate = baseEnd.addingTimeInterval(TimeInterval(max(1, minutes) * 60))
         let snappedAdd = PlanSchedule.ceilToGrid(max(1, minutes))
@@ -1916,15 +1954,7 @@ extension PlanModel {
         }
         afterChange()
         if done, adjustSchedule {
-            let cal = Calendar.current
-            if let timedToday = tasks.tasks.first(where: { task in
-                guard task.qbankModuleID == module.id,
-                      let startMin = task.startMinutes,
-                      let taskDay = task.day else { return false }
-                if cal.isDate(taskDay, inSameDayAs: now) { return true }
-                let elapsed = now.timeIntervalSince(cal.startOfDay(for: taskDay))
-                return startMin >= 20 * 60 && elapsed > 0 && elapsed < 28 * 3600
-            }) {
+            if let timedToday = scheduledTask(near: now, where: { $0.qbankModuleID == module.id }) {
                 await adjustScheduleForActualEnd(taskID: timedToday.id, actualEnd: now, fromActiveTimer: false)
             }
         }

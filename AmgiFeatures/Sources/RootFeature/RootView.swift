@@ -113,6 +113,9 @@ public struct RootView: View {
                 store.invalidateAll()
                 refreshID = UUID()
             }
+            .onChange(of: FocusModel.shared.calendarRequest) { _, request in
+                if request != nil { selectedTab = .calendar }
+            }
             .onReceive(NotificationCenter.default.publisher(for: PlanNotifications.didOpenPlanPrompt)) { _ in
                 selectedTab = .plan
             }

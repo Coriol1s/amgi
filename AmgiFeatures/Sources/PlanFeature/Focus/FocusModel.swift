@@ -54,6 +54,9 @@ package struct FocusFinishPrompt: Identifiable, Equatable {
 package struct FocusQBankTarget: Identifiable, Equatable {
     package var id: String { chapterID }
     package var chapterID: String
+    /// The calendar task the timer was running on, so saving the score finishes it.
+    package var taskID: String? = nil
+    package var startedAt: Date? = nil
 }
 
 /// "Mark flashcards completed?" after finishing a flashcard review session,
@@ -74,6 +77,8 @@ package struct FocusBreak: Identifiable, Equatable, Sendable {
     package var runningSince: Date?
     package var afterChapterID: String?
     package var afterTitle: String?
+    /// The calendar break this countdown belongs to, finished along with it.
+    package var taskID: String?
 
     package init(
         id: String = UUID().uuidString,
@@ -82,8 +87,10 @@ package struct FocusBreak: Identifiable, Equatable, Sendable {
         accumulated: TimeInterval = 0,
         runningSince: Date? = Date(),
         afterChapterID: String? = nil,
-        afterTitle: String? = nil
+        afterTitle: String? = nil,
+        taskID: String? = nil
     ) {
+        self.taskID = taskID
         self.id = id
         self.startedAt = startedAt
         self.durationSeconds = max(60, durationSeconds)
@@ -138,6 +145,8 @@ package struct FocusNextUpPrompt: Identifiable, Equatable, Sendable {
     package var remainingKinds: [PlanItemKind]
     package var nextChapterID: String?
     package var nextChapterName: String?
+    /// What was just finished. After a QBank or flashcards the next chapter is offered too.
+    package var completedKind: PlanItemKind? = nil
 }
 
 /// One stretch of studying to draw on the calendar.
@@ -166,6 +175,8 @@ package final class FocusModel {
     package var startPrompt: FocusStartPrompt?
     package var finishPrompt: FocusFinishPrompt?
     package var qbankTarget: FocusQBankTarget?
+    /// Set to ask the app to show the calendar (after flashcards finish by themselves).
+    package var calendarRequest: UUID?
     /// A task waiting to start once the running timer is finished.
     package var switchTarget: PlanTask?
     /// "Did you finish?" after leaving Marrow, asked in the app. The timer
@@ -312,7 +323,7 @@ package final class FocusModel {
         let focus = resolvedFocus(current)
         await logAndClear(focus)
         if let chapterID = focus.chapterID {
-            qbankTarget = FocusQBankTarget(chapterID: chapterID)
+            qbankTarget = FocusQBankTarget(chapterID: chapterID, taskID: focus.taskID, startedAt: focus.startedAt)
         } else {
             await markDone(focus)
         }
@@ -325,6 +336,7 @@ package final class FocusModel {
     package func start(_ task: PlanTask, showStartPrompt: Bool = true) async {
         await ensureLoaded()
         await plan.ensureStateLoaded()
+        warmCardCounts(forChapterID: task.chapterID)
         if let active {
             if active.taskID == task.id {
                 if active.isStopped(at: Date()) { await resume() }
@@ -381,7 +393,9 @@ package final class FocusModel {
     }
 
     private func begin(_ task: PlanTask, showStartPrompt: Bool = true) async {
+        let previousBreak = activeBreak
         activeBreak = nil
+        await settleBreakTask(previousBreak)
         lastOvertimeKey = nil
         let resolved = resolveTarget(for: task)
         var effectiveTask = task
@@ -473,7 +487,7 @@ package final class FocusModel {
     private func askFollowUp(for focus: ActiveFocus, logged: TimeInterval) {
         if isAlreadyDone(focus) { return }
         if focus.kind == .qbank, let chapterID = focus.chapterID {
-            qbankTarget = FocusQBankTarget(chapterID: chapterID)
+            qbankTarget = FocusQBankTarget(chapterID: chapterID, taskID: focus.taskID, startedAt: focus.startedAt)
         } else {
             finishPrompt = FocusFinishPrompt(focus: focus, logged: logged)
         }
@@ -510,14 +524,18 @@ package final class FocusModel {
             } else if storedTask == nil {
                 _ = try? await PlanTaskRepository.setCustomDone(id: resolved.taskID, done: true)
             }
-            await plan.adjustScheduleForActualEnd(
-                taskID: resolved.taskID,
-                actualEnd: Date(),
-                actualStart: resolved.startedAt,
-                fromActiveTimer: true
-            )
+            if kind == .qbank {
+                await finishQBankTask(taskID: resolved.taskID, chapterID: chapterID, result: nil, startedAt: resolved.startedAt)
+            } else {
+                await plan.adjustScheduleForActualEnd(
+                    taskID: resolved.taskID,
+                    actualEnd: Date(),
+                    actualStart: resolved.startedAt,
+                    fromActiveTimer: true
+                )
+            }
             PlanSyncHook.request(after: .seconds(1))
-            await presentNextUpIfApplicable(afterChapterID: chapterID, completedTitle: resolved.title)
+            await presentNextUpIfApplicable(afterChapterID: chapterID, completedTitle: resolved.title, completedKind: kind)
             return
         } else if let task = storedTask {
             if !plan.isDone(task) {
@@ -592,18 +610,29 @@ package final class FocusModel {
         }
     }
 
+    /// Starts a break now. It goes on the calendar at this moment with its full length, everything
+    /// after it moves down, and its countdown is the floating break timer.
     package func startBreak(minutes: Int, afterChapterID: String? = nil, afterTitle: String? = nil) async {
         let hadSheetOpen = nextUpPrompt != nil
         nextUpPrompt = nil
         if hadSheetOpen {
             try? await Task.sleep(for: .milliseconds(350))
         }
+        await plan.ensureStateLoaded()
+        let taskID = await plan.startBreakNow(minutes: max(5, minutes))
         activeBreak = FocusBreak(
             durationSeconds: TimeInterval(max(1, minutes) * 60),
             afterChapterID: afterChapterID,
-            afterTitle: afterTitle
+            afterTitle: afterTitle,
+            taskID: taskID
         )
         showSheet = true
+    }
+
+    /// Finishes the calendar break behind a countdown that ended or was left.
+    private func settleBreakTask(_ brk: FocusBreak?) async {
+        guard let taskID = brk?.taskID else { return }
+        await plan.completeBreak(taskID: taskID)
     }
 
     package func toggleBreakPause() {
@@ -621,6 +650,7 @@ package final class FocusModel {
     package func endBreak(reopenNextUp: Bool = true) async {
         guard let brk = activeBreak else { return }
         activeBreak = nil
+        await settleBreakTask(brk)
         await dismissSheetAndWait()
         if reopenNextUp, let chapterID = brk.afterChapterID {
             await presentNextUpIfApplicable(afterChapterID: chapterID, completedTitle: brk.afterTitle ?? "Break complete")
@@ -631,27 +661,51 @@ package final class FocusModel {
         await endBreak(reopenNextUp: true)
     }
 
-    package func qbankSheetDidSave(chapterID: String) async {
+    package func qbankSheetDidSave(chapterID: String, taskID: String? = nil, startedAt: Date? = nil) async {
         await plan.ensureStateLoaded()
         let name = plan.state.syllabus.location(of: chapterID)?.chapter.name ?? "QBank"
-        await presentNextUpIfApplicable(afterChapterID: chapterID, completedTitle: "\(name) — QBank")
+        await finishQBankTask(taskID: taskID, chapterID: chapterID, result: nil, startedAt: startedAt)
+        PlanSyncHook.request(after: .seconds(1))
+        await presentNextUpIfApplicable(afterChapterID: chapterID, completedTitle: "\(name) — QBank", completedKind: .qbank)
     }
 
-    package func presentNextUpIfApplicable(afterChapterID chapterID: String?, completedTitle: String) async {
+    /// A QBank task on the calendar can be a QBank module, whose done state is separate from the
+    /// chapter's. Saving a score for the chapter has to finish the module's task too, and the
+    /// rest of the day follows the real finishing time.
+    private func finishQBankTask(taskID: String?, chapterID: String?, result: QBankResult?, startedAt: Date?) async {
+        guard let taskID, let task = plan.tasks.tasks.first(where: { $0.id == taskID }) else { return }
+        if let moduleID = task.qbankModuleID,
+           let module = plan.state.syllabus.qbankLocation(of: moduleID)?.module {
+            let score = result ?? chapterID.flatMap { plan.progress($0).qbankResult }
+            await plan.setQBankModule(module, done: true, result: score, adjustSchedule: false)
+        }
+        await plan.adjustScheduleForActualEnd(
+            taskID: taskID,
+            actualEnd: Date(),
+            actualStart: startedAt,
+            fromActiveTimer: true
+        )
+    }
+
+    package func presentNextUpIfApplicable(
+        afterChapterID chapterID: String?,
+        completedTitle: String,
+        completedKind: PlanItemKind? = nil
+    ) async {
         guard let chapterID else { return }
         await plan.ensureStateLoaded()
-        if let loc = plan.state.syllabus.location(of: chapterID),
-           loc.chapter.tag != nil,
-           plan.hasCards(loc.chapter) == nil {
-            await plan.loadCardCounts(chapters: [loc.chapter])
-        }
+        // Card counts come from a search of the collection; waiting on one made this sheet slow.
+        // Use what is cached (the timer asks for it when it starts) and refresh in the background.
+        warmCardCounts(forChapterID: chapterID)
         guard let step = PlanMath.nextStepAfterFinishing(
             chapterID: chapterID,
             in: plan.state,
-            chapterHasCards: { self.plan.hasCards($0) ?? ($0.tag != nil) }
+            chapterHasCards: { self.plan.hasCards($0) ?? ($0.tag != nil) },
+            alwaysFindNextChapter: completedKind == .qbank || completedKind == .flashcards
         ) else { return }
         guard !step.remainingKinds.isEmpty || step.nextChapterID != nil else { return }
-        try? await Task.sleep(for: .milliseconds(400))
+        // Just long enough for the sheet that is closing to finish.
+        try? await Task.sleep(for: .milliseconds(120))
         guard active == nil, activeBreak == nil else { return }
         nextUpPrompt = FocusNextUpPrompt(
             id: UUID().uuidString,
@@ -661,8 +715,20 @@ package final class FocusModel {
             systemName: step.systemName,
             remainingKinds: step.remainingKinds,
             nextChapterID: step.nextChapterID,
-            nextChapterName: step.nextChapterName
+            nextChapterName: step.nextChapterName,
+            completedKind: completedKind
         )
+    }
+
+    /// Looks up whether the chapter's deck has cards in the background, so the follow-up sheet
+    /// doesn't have to wait for it.
+    package func warmCardCounts(forChapterID chapterID: String?) {
+        guard let chapterID,
+              let chapter = plan.state.syllabus.location(of: chapterID)?.chapter,
+              chapter.tag != nil,
+              plan.hasCards(chapter) == nil
+        else { return }
+        Task { await plan.loadCardCounts(chapters: [chapter]) }
     }
 
     /// Starts the next task (QBank, Flashcards, or next chapter Video) chosen
@@ -738,7 +804,9 @@ package final class FocusModel {
             await plan.addTaskWithReflow(created, reflowOthers: PlanModel.isDynamicFlowEnabled)
             targetTask = created
         }
+        let previousBreak = activeBreak
         activeBreak = nil
+        await settleBreakTask(previousBreak)
         await start(targetTask, showStartPrompt: showStartPrompt)
         if openSheet, active?.taskID == targetTask.id {
             showSheet = true
@@ -769,7 +837,7 @@ package final class FocusModel {
         let focus = resolvedFocus(current)
         await logAndClear(focus)
         if focus.kind == .qbank, let chapterID = focus.chapterID {
-            qbankTarget = FocusQBankTarget(chapterID: chapterID)
+            qbankTarget = FocusQBankTarget(chapterID: chapterID, taskID: focus.taskID, startedAt: focus.startedAt)
         } else {
             await markDone(focus)
         }
@@ -793,14 +861,9 @@ package final class FocusModel {
             task.kind = .qbank
             await plan.editTask(task)
         }
-        await plan.adjustScheduleForActualEnd(
-            taskID: resolved.taskID,
-            actualEnd: Date(),
-            actualStart: resolved.startedAt,
-            fromActiveTimer: true
-        )
+        await finishQBankTask(taskID: resolved.taskID, chapterID: chapterID, result: result, startedAt: resolved.startedAt)
         PlanSyncHook.request(after: .seconds(1))
-        await presentNextUpIfApplicable(afterChapterID: chapterID, completedTitle: resolved.title)
+        await presentNextUpIfApplicable(afterChapterID: chapterID, completedTitle: resolved.title, completedKind: .qbank)
     }
 
     /// A button on one of the timer's notifications. Mark Watched and Log
@@ -878,7 +941,7 @@ package final class FocusModel {
         reviewedCount: Int
     ) async {
         guard didFinish || reviewedCount > 0 else { return }
-        // Let the review fullScreenCover finish dismissing before presenting the dialog.
+        // Let the review fullScreenCover finish dismissing before going on.
         try? await Task.sleep(for: .milliseconds(350))
         await ensureLoaded()
         await plan.ensureStateLoaded()
@@ -886,25 +949,34 @@ package final class FocusModel {
         if let active, active.kind == .flashcards {
             let focus = resolvedFocus(active)
             guard !isAlreadyDone(focus) else { return }
-            flashcardsPrompt = FocusFlashcardsPrompt(
+            let prompt = FocusFlashcardsPrompt(
                 id: focus.id,
                 title: focus.title,
                 activeFocus: focus,
                 chapterID: focus.chapterID
             )
+            if didFinish {
+                // Every card is done: finish the task, show the calendar and ask what's next.
+                calendarRequest = UUID()
+                await confirmFlashcardsCompleted(prompt)
+            } else {
+                flashcardsPrompt = prompt
+            }
             return
         }
 
-        // Opened directly without a timer: only prompt when the deck is finished.
+        // Opened directly without a timer: only when the deck is finished.
         guard didFinish else { return }
         if let match = plan.matchingChapter(deckID: deckID, deckName: deckName),
            !plan.progress(match.chapterID).isDone(.flashcards) {
-            flashcardsPrompt = FocusFlashcardsPrompt(
+            let prompt = FocusFlashcardsPrompt(
                 id: match.chapterID,
                 title: "\(match.title) — Flashcards",
                 activeFocus: nil,
                 chapterID: match.chapterID
             )
+            calendarRequest = UUID()
+            await confirmFlashcardsCompleted(prompt)
         }
     }
 
@@ -918,7 +990,7 @@ package final class FocusModel {
             await plan.ensureStateLoaded()
             await plan.set(.flashcards, chapterID: chapterID, done: true, result: nil)
             PlanSyncHook.request(after: .seconds(1))
-            await presentNextUpIfApplicable(afterChapterID: chapterID, completedTitle: prompt.title)
+            await presentNextUpIfApplicable(afterChapterID: chapterID, completedTitle: prompt.title, completedKind: .flashcards)
         }
     }
 

@@ -424,6 +424,21 @@ private struct FocusFullscreenView: View {
         verticalSizeClass == .compact ? AmgiSpacing.xs : AmgiSpacing.md
     }
 
+    /// In landscape the rows float over the clock, so they sit on a soft dark
+    /// fade to stay readable over the digits.
+    @ViewBuilder
+    private func scrim(top: Bool) -> some View {
+        if verticalSizeClass == .compact {
+            LinearGradient(
+                colors: [Color.black.opacity(0.8), Color.black.opacity(0)],
+                startPoint: top ? .top : .bottom,
+                endPoint: top ? .bottom : .top
+            )
+        } else {
+            Color.clear
+        }
+    }
+
     private var isPausedNow: Bool {
         let now = Date()
         if let active = focus.active { return active.isStopped(at: now) }
@@ -487,7 +502,7 @@ private struct FocusFullscreenView: View {
                 ? min(1, max(0, (planned - elapsed) / planned))
                 : min(1, max(0, elapsed / planned))
 
-            VStack(spacing: rowSpacing) {
+            FocusFullscreenLayout(overlaysClock: verticalSizeClass == .compact, spacing: rowSpacing) {
                 HStack(spacing: AmgiSpacing.sm) {
                     FocusClockModePicker(mode: $clockMode, tint: color, darkSurface: true)
                     FocusSoundButton(tint: color, darkSurface: true)
@@ -527,6 +542,7 @@ private struct FocusFullscreenView: View {
                 }
                 .padding(.horizontal, AmgiSpacing.lg)
                 .padding(.top, AmgiSpacing.sm)
+                .background(scrim(top: true))
                 .opacity(chromeVisible ? 1 : 0)
                 .allowsHitTesting(chromeVisible)
 
@@ -535,9 +551,10 @@ private struct FocusFullscreenView: View {
                     progress: progress,
                     isCountdown: clockMode == .countdown,
                     color: color,
-                    isFullscreen: true
+                    isFullscreen: true,
+                    fillsSpace: verticalSizeClass == .compact
                 )
-                .padding(.horizontal, AmgiSpacing.lg)
+                .padding(.horizontal, verticalSizeClass == .compact ? 2 : AmgiSpacing.lg)
 
                 HStack(spacing: AmgiSpacing.sm) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -607,9 +624,11 @@ private struct FocusFullscreenView: View {
                 }
                 .padding(.horizontal, AmgiSpacing.lg)
                 .padding(.bottom, AmgiSpacing.sm)
+                .background(scrim(top: false))
                 .opacity(chromeVisible ? 1 : 0)
                 .allowsHitTesting(chromeVisible)
             }
+            .ignoresSafeArea(.container, edges: verticalSizeClass == .compact ? [.top, .bottom] : [])
             .onChange(of: stopped) { _, isStopped in
                 #if canImport(UIKit)
                 UIApplication.shared.isIdleTimerDisabled = true
@@ -635,7 +654,7 @@ private struct FocusFullscreenView: View {
         let color = FocusStyle.breakTeal
         return TimelineView(.periodic(from: .now, by: 1)) { context in
             let now = context.date
-            VStack(spacing: rowSpacing) {
+            FocusFullscreenLayout(overlaysClock: verticalSizeClass == .compact, spacing: rowSpacing) {
                 HStack(spacing: AmgiSpacing.sm) {
                     Text("BREAK")
                         .amgiFont(.captionBold)
@@ -661,6 +680,7 @@ private struct FocusFullscreenView: View {
                 }
                 .padding(.horizontal, AmgiSpacing.lg)
                 .padding(.top, AmgiSpacing.sm)
+                .background(scrim(top: true))
                 .opacity(chromeVisible ? 1 : 0)
                 .allowsHitTesting(chromeVisible)
 
@@ -669,9 +689,10 @@ private struct FocusFullscreenView: View {
                     progress: brk.fraction(at: now),
                     isCountdown: true,
                     color: color,
-                    isFullscreen: true
+                    isFullscreen: true,
+                    fillsSpace: verticalSizeClass == .compact
                 )
-                .padding(.horizontal, AmgiSpacing.lg)
+                .padding(.horizontal, verticalSizeClass == .compact ? 2 : AmgiSpacing.lg)
 
                 HStack(spacing: AmgiSpacing.sm) {
                     FocusBreakSubtitle(brk: brk, darkSurface: true)
@@ -732,9 +753,11 @@ private struct FocusFullscreenView: View {
                 }
                 .padding(.horizontal, AmgiSpacing.lg)
                 .padding(.bottom, AmgiSpacing.sm)
+                .background(scrim(top: false))
                 .opacity(chromeVisible ? 1 : 0)
                 .allowsHitTesting(chromeVisible)
             }
+            .ignoresSafeArea(.container, edges: verticalSizeClass == .compact ? [.top, .bottom] : [])
             .onChange(of: brk.isPaused) { _, isPaused in
                 #if canImport(UIKit)
                 UIApplication.shared.isIdleTimerDisabled = true
@@ -933,6 +956,9 @@ private struct FlipClockTimerCard: View {
     let isCountdown: Bool
     let color: Color
     let isFullscreen: Bool
+    /// Stretches the tiles to the whole area instead of keeping the clock's
+    /// shape: the landscape phone timer wants every pixel.
+    var fillsSpace: Bool = false
 
     private var segments: [String] {
         let total = max(0, Int(displayedSeconds.rounded(.down)))
@@ -947,18 +973,18 @@ private struct FlipClockTimerCard: View {
 
     var body: some View {
         let count = segments.count
-        let outerRadius: CGFloat = isFullscreen ? 36 : 28
-        let innerRadius: CGFloat = isFullscreen ? 26 : 18
-        let borderWidth: CGFloat = isFullscreen ? 7 : 5
-        let inset: CGFloat = isFullscreen ? 20 : 14
-        let spacing: CGFloat = isFullscreen ? 18 : 12
+        let outerRadius: CGFloat = fillsSpace ? 30 : (isFullscreen ? 36 : 28)
+        let innerRadius: CGFloat = fillsSpace ? 22 : (isFullscreen ? 26 : 18)
+        let borderWidth: CGFloat = fillsSpace ? 6 : (isFullscreen ? 7 : 5)
+        let inset: CGFloat = fillsSpace ? 12 : (isFullscreen ? 20 : 14)
+        let spacing: CGFloat = fillsSpace ? 12 : (isFullscreen ? 18 : 12)
         let aspect: CGFloat = count == 3 ? 2.35 : 1.62
 
         GeometryReader { geo in
             let availW = max(120, geo.size.width)
-            let availH = max(100, geo.size.height)
-            let frameW = min(availW, availH * aspect)
-            let frameH = frameW / aspect
+            let availH = max(fillsSpace ? 60 : 100, geo.size.height)
+            let frameW = fillsSpace ? availW : min(availW, availH * aspect)
+            let frameH = fillsSpace ? availH : frameW / aspect
             let cardW = (frameW - inset * 2 - spacing * CGFloat(count - 1)) / CGFloat(count)
             let cardH = frameH - inset * 2
 
@@ -998,7 +1024,7 @@ private struct FlipClockTimerCard: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .frame(minHeight: isFullscreen ? 200 : 180)
+        .frame(minHeight: fillsSpace ? 0 : (isFullscreen ? 200 : 180))
         .layoutPriority(1)
         .animation(AmgiMotion.standard, value: progress)
         .accessibilityElement(children: .combine)
@@ -1432,7 +1458,7 @@ private struct FocusFlows: ViewModifier {
                     .sheet(item: $focus.qbankTarget) { target in
                         NavigationStack {
                             LogQBankView(model: PlanModel.shared, chapterID: target.chapterID) {
-                                Task { await focus.qbankSheetDidSave(chapterID: target.chapterID) }
+                                Task { await focus.qbankSheetDidSave(chapterID: target.chapterID, taskID: target.taskID, startedAt: target.startedAt) }
                             }
                         }
                     }
@@ -1682,7 +1708,7 @@ private struct FocusNextUpSheet: View {
                 )
             }
 
-            if prompt.remainingKinds.isEmpty,
+            if prompt.remainingKinds.isEmpty || prompt.completedKind == .qbank || prompt.completedKind == .flashcards,
                let nextID = prompt.nextChapterID,
                let nextName = prompt.nextChapterName {
                 let rawHint = PlanModel.shared.rawVideoMinutes(for: nextID).map { " · \($0)m" } ?? ""
@@ -1698,7 +1724,7 @@ private struct FocusNextUpSheet: View {
 
             choiceRow(
                 title: "Take a Break",
-                subtitle: "Rest countdown before continuing",
+                subtitle: "Added to your calendar, the rest of the day moves",
                 symbol: "cup.and.saucer.fill",
                 tint: FocusStyle.breakTeal,
                 target: .breakTimer,
@@ -1874,5 +1900,56 @@ private struct FocusNextUpSheet: View {
     private func closeWithoutStarting() {
         focus.nextUpPrompt = nil
         dismiss()
+    }
+}
+
+
+/// Lays out the fullscreen timer's three parts: the top row, the clock, the bottom row.
+/// Normally they stack. With `overlaysClock` (landscape phone) the clock fills the whole area and
+/// the two rows float over its top and bottom edges, so hiding the controls leaves only the clock.
+private struct FocusFullscreenLayout: Layout {
+    var overlaysClock: Bool
+    var spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 400, height: 300))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 3 else { return }
+        let rowProposal = ProposedViewSize(width: bounds.width, height: nil)
+        let topHeight = subviews[0].sizeThatFits(rowProposal).height
+        let bottomHeight = subviews[2].sizeThatFits(rowProposal).height
+
+        if overlaysClock {
+            subviews[1].place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
+            subviews[0].place(
+                at: CGPoint(x: bounds.minX, y: bounds.minY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: topHeight)
+            )
+            subviews[2].place(
+                at: CGPoint(x: bounds.minX, y: bounds.maxY - bottomHeight),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: bottomHeight)
+            )
+        } else {
+            let clockHeight = max(0, bounds.height - topHeight - bottomHeight - spacing * 2)
+            subviews[0].place(
+                at: CGPoint(x: bounds.minX, y: bounds.minY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: topHeight)
+            )
+            subviews[1].place(
+                at: CGPoint(x: bounds.minX, y: bounds.minY + topHeight + spacing),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: clockHeight)
+            )
+            subviews[2].place(
+                at: CGPoint(x: bounds.minX, y: bounds.maxY - bottomHeight),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: bottomHeight)
+            )
+        }
     }
 }

@@ -393,7 +393,8 @@ public enum PlanMath {
     public static func nextStepAfterFinishing(
         chapterID: String,
         in state: PlanState,
-        chapterHasCards: (PlanChapter) -> Bool = { !$0.allTags.isEmpty }
+        chapterHasCards: (PlanChapter) -> Bool = { !$0.allTags.isEmpty },
+        alwaysFindNextChapter: Bool = false
     ) -> ChapterNextStep? {
         guard let loc = state.syllabus.location(of: chapterID) else { return nil }
         let independentQB = loc.subject.usesIndependentQBank
@@ -403,7 +404,7 @@ public enum PlanMath {
 
         var nextChapterID: String?
         var nextChapterName: String?
-        if remaining.isEmpty {
+        if remaining.isEmpty || alwaysFindNextChapter {
             let chapters = loc.system.chapters
             if let idx = chapters.firstIndex(where: { $0.id == chapterID }) {
                 let tail = chapters[(idx + 1)...]

@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.78",
+          "buildVersion": "78",
+          "date": "2026-12-13T20:50:36Z",
+          "localizedDescription": "Wrap-Up clear-the-slate includes post-midnight tasks and slots them into today with 90-min breaks",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-78/Vitals.ipa",
+          "size": 25073538,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.77",
           "buildVersion": "77",
           "date": "2026-12-13T19:50:02Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Fix CalendarView frame overload and PlanModel package Foundation import",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-73/Vitals.ipa",
           "size": 24913669,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.68",
-          "buildVersion": "68",
-          "date": "2026-12-13T06:43:51Z",
-          "localizedDescription": "Fix Swift 6.2 captured var in PlanModel.commitPlanDay",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-68/Vitals.ipa",
-          "size": 24791972,
           "minOSVersion": "18.0"
         }
       ],

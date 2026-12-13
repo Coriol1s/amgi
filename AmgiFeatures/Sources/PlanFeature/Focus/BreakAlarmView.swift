@@ -6,6 +6,7 @@
 //  driven strictly by today's completed planned tasks and upcoming study queue.
 //
 
+import AnkiKit
 package import AppCore
 import AppShared
 package import Foundation

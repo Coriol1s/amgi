@@ -1294,26 +1294,30 @@ private struct PlanDayAddTaskSheet: View {
         }
     }
 
+    private func estimatedLectureDuration(for chapter: PlanChapter, cardCount: Int?) -> Int {
+        switch lectureKind {
+        case .video:
+            return model.state.videoDurations[chapter.id]
+                .map { model.state.settings.suggestedVideoMinutes(forRawMinutes: $0) } ?? 45
+        case .qbank:
+            return model.state.settings.calculatorQBankMinutesPerChapter
+        case .flashcards:
+            if let cardCount, cardCount > 0 {
+                return PlanMath.estimatedFlashcardsMinutes(cardCount: cardCount)
+            }
+            return 25
+        case .notes:
+            return 20
+        }
+    }
+
     private func lectureRow(_ ch: PlanChapter, subject: PlanSubject, system: PlanSystem) -> some View {
         let key = "\(ch.id)|\(lectureKind.rawValue)"
         let draftID = "upnext-\(ch.id)-\(lectureKind.rawValue)"
         let alreadyAdded = existingChapterKindKeys.contains(key) || justAddedIDs.contains(draftID)
         let isDone = model.state.progress[ch.id].isDone(lectureKind)
         let cardCount: Int? = lectureKind == .flashcards ? model.chapterCards[ch.id]?.total : nil
-        let duration: Int = switch lectureKind {
-        case .video:
-            model.state.videoDurations[ch.id].map { model.state.settings.suggestedVideoMinutes(forRawMinutes: $0) } ?? 45
-        case .qbank:
-            model.state.settings.calculatorQBankMinutesPerChapter
-        case .flashcards:
-            if let cardCount, cardCount > 0 {
-                PlanMath.estimatedFlashcardsMinutes(cardCount: cardCount)
-            } else {
-                25
-            }
-        case .notes:
-            20
-        }
+        let duration = estimatedLectureDuration(for: ch, cardCount: cardCount)
         let countSuffix = (cardCount.flatMap { $0 > 0 ? " · \($0) cards" : nil }) ?? ""
 
         return Button {

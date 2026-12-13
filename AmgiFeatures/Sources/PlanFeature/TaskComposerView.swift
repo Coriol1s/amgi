@@ -431,20 +431,24 @@ struct TaskComposerView: View {
         Section(isBreak ? "Break Label" : "Title") {
             TextField(isBreak ? "Break title" : (autoTitle.isEmpty ? "What's the task?" : autoTitle), text: $title, axis: .vertical)
             if isBreak {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: AmgiSpacing.xs) {
-                        ForEach(Self.breakLabelSuggestions, id: \.self) { label in
-                            Button(label) {
-                                title = label
-                            }
-                            .amgiFont(.captionBold)
-                            .padding(.horizontal, AmgiSpacing.md)
-                            .frame(minHeight: 32)
-                            .background(Capsule().fill(title == label ? FocusStyle.breakTeal : palette.surfaceElevated))
-                            .foregroundStyle(title == label ? Color.white : palette.textPrimary)
-                            .buttonStyle(.plain)
-                        }
+                breakLabelChips
+            }
+        }
+    }
+
+    private var breakLabelChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: AmgiSpacing.xs) {
+                ForEach(Self.breakLabelSuggestions, id: \.self) { label in
+                    Button(label) {
+                        title = label
                     }
+                    .amgiFont(.captionBold)
+                    .padding(.horizontal, AmgiSpacing.md)
+                    .frame(minHeight: 32)
+                    .background(Capsule().fill(title == label ? FocusStyle.breakTeal : palette.surfaceElevated))
+                    .foregroundStyle(title == label ? Color.white : palette.textPrimary)
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -453,97 +457,120 @@ struct TaskComposerView: View {
     // MARK: When
 
     private var whenSection: some View {
-        let durationPresets = isBreak ? Self.breakDurations : Self.durations
-        let maxStepperDuration = isBreak ? 180 : (12 * 60)
-        return Section("When") {
+        Section("When") {
             Toggle("Date", isOn: $hasDay)
             if hasDay {
                 DatePicker("Day", selection: $day, displayedComponents: .date)
                 Toggle("Time", isOn: $hasTime.animation())
                 if !hasTime, isNew, !isBreak, let slot = suggestedNextFreeSlot {
-                    let slotDayText = Calendar.current.isDateInToday(slot.day)
-                        ? timeText(slot.startMinutes)
-                        : "\(slot.day.formatted(.dateTime.weekday(.abbreviated))) \(timeText(slot.startMinutes))"
-                    Button {
-                        day = slot.day
-                        hasDay = true
-                        hasTime = true
-                        start = date(atMinutes: slot.startMinutes)
-                    } label: {
-                        Label("Place at \(slotDayText) (next free)", systemImage: "sparkles")
-                            .amgiFont(.captionBold)
-                            .foregroundStyle(palette.accent)
-                    }
+                    nextFreeSlotButton(slot)
                 }
                 if hasTime {
                     DatePicker("Starts", selection: $start, displayedComponents: .hourAndMinute)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: AmgiSpacing.xs) {
-                            ForEach([-15, -5, 5, 15], id: \.self) { delta in
-                                Button(delta > 0 ? "+\(delta)m" : "\(delta)m") {
-                                    nudgeStart(by: delta)
-                                }
-                                .amgiFont(.captionBold, .monospacedDigits)
-                                .padding(.horizontal, AmgiSpacing.md)
-                                .frame(minHeight: 34)
-                                .background(Capsule().fill(palette.surfaceElevated))
-                                .foregroundStyle(palette.textPrimary)
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                    let durationBinding = Binding(
-                        get: { duration },
-                        set: { newValue in
-                            duration = newValue
-                            userEditedDuration = true
-                        }
-                    )
-                    VStack(alignment: .leading, spacing: AmgiSpacing.sm) {
-                        HStack {
-                            Text("Duration")
-                            Spacer()
-                            Text(durationText(duration))
-                                .monospacedDigit()
-                                .foregroundStyle(palette.textSecondary)
-                            Stepper("Duration", value: durationBinding, in: 5...maxStepperDuration, step: 5)
-                                .labelsHidden()
-                        }
-                        if !isBreak, let raw = chapterRawVideoMinutes, let suggested = chapterSuggestedVideoMinutes {
-                            Text("Lecture: \(durationText(raw)) · Suggested: \(durationText(suggested))")
-                                .amgiFont(.micro)
-                                .foregroundStyle(palette.accent)
-                        }
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: AmgiSpacing.xs) {
-                                ForEach(durationPresets, id: \.self) { minutes in
-                                    Button(durationText(minutes)) {
-                                        duration = minutes
-                                        userEditedDuration = true
-                                    }
-                                    .amgiFont(.captionBold)
-                                    .padding(.horizontal, AmgiSpacing.md)
-                                    .frame(minHeight: 36)
-                                    .background(Capsule().fill(duration == minutes ? palette.accent : palette.surfaceElevated))
-                                    .foregroundStyle(duration == minutes ? Color.white : palette.textPrimary)
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-                    }
-                    .padding(.vertical, AmgiSpacing.xs)
+                    startNudgeChips
+                    durationSection
                     LabeledContent("Ends", value: timeText(minutes(of: start) + duration))
                     if canAutoReflow {
-                        Toggle(isOn: $autoReflowOthers) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Auto-adjust other tasks")
-                                Text("Shifts following tasks & breaks when added or changed")
-                                    .amgiFont(.micro)
-                                    .foregroundStyle(palette.textSecondary)
-                            }
-                        }
+                        autoReflowToggle
                     }
                 }
+            }
+        }
+    }
+
+    private func nextFreeSlotButton(_ slot: PlanSchedule.FreeSlot) -> some View {
+        let slotDayText = Calendar.current.isDateInToday(slot.day)
+            ? timeText(slot.startMinutes)
+            : "\(slot.day.formatted(.dateTime.weekday(.abbreviated))) \(timeText(slot.startMinutes))"
+        return Button {
+            day = slot.day
+            hasDay = true
+            hasTime = true
+            start = date(atMinutes: slot.startMinutes)
+        } label: {
+            Label("Place at \(slotDayText) (next free)", systemImage: "sparkles")
+                .amgiFont(.captionBold)
+                .foregroundStyle(palette.accent)
+        }
+    }
+
+    private var startNudgeChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: AmgiSpacing.xs) {
+                ForEach([-15, -5, 5, 15], id: \.self) { delta in
+                    Button(delta > 0 ? "+\(delta)m" : "\(delta)m") {
+                        nudgeStart(by: delta)
+                    }
+                    .amgiFont(.captionBold, .monospacedDigits)
+                    .padding(.horizontal, AmgiSpacing.md)
+                    .frame(minHeight: 34)
+                    .background(Capsule().fill(palette.surfaceElevated))
+                    .foregroundStyle(palette.textPrimary)
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var durationBinding: Binding<Int> {
+        Binding(
+            get: { duration },
+            set: { newValue in
+                duration = newValue
+                userEditedDuration = true
+            }
+        )
+    }
+
+    private var durationSection: some View {
+        let maxStepperDuration = isBreak ? 180 : (12 * 60)
+        return VStack(alignment: .leading, spacing: AmgiSpacing.sm) {
+            HStack {
+                Text("Duration")
+                Spacer()
+                Text(durationText(duration))
+                    .monospacedDigit()
+                    .foregroundStyle(palette.textSecondary)
+                Stepper("Duration", value: durationBinding, in: 5...maxStepperDuration, step: 5)
+                    .labelsHidden()
+            }
+            if !isBreak, let raw = chapterRawVideoMinutes, let suggested = chapterSuggestedVideoMinutes {
+                Text("Lecture: \(durationText(raw)) · Suggested: \(durationText(suggested))")
+                    .amgiFont(.micro)
+                    .foregroundStyle(palette.accent)
+            }
+            durationPresetChips
+        }
+        .padding(.vertical, AmgiSpacing.xs)
+    }
+
+    private var durationPresetChips: some View {
+        let durationPresets = isBreak ? Self.breakDurations : Self.durations
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: AmgiSpacing.xs) {
+                ForEach(durationPresets, id: \.self) { minutes in
+                    Button(durationText(minutes)) {
+                        duration = minutes
+                        userEditedDuration = true
+                    }
+                    .amgiFont(.captionBold)
+                    .padding(.horizontal, AmgiSpacing.md)
+                    .frame(minHeight: 36)
+                    .background(Capsule().fill(duration == minutes ? palette.accent : palette.surfaceElevated))
+                    .foregroundStyle(duration == minutes ? Color.white : palette.textPrimary)
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var autoReflowToggle: some View {
+        Toggle(isOn: $autoReflowOthers) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Auto-adjust other tasks")
+                Text("Shifts following tasks & breaks when added or changed")
+                    .amgiFont(.micro)
+                    .foregroundStyle(palette.textSecondary)
             }
         }
     }

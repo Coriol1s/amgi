@@ -827,7 +827,7 @@ package struct CalendarView: View {
                 newStartMinutes: snapped,
                 newDurationMinutes: current.originalDuration,
                 day: selected,
-                allTasks: timed,
+                allTasks: model.tasks.tasks,
                 progress: model.state.progress,
                 allowReorder: true
             )
@@ -869,7 +869,7 @@ package struct CalendarView: View {
                 newStartMinutes: current.originalStart,
                 newDurationMinutes: snappedDuration,
                 day: selected,
-                allTasks: timed,
+                allTasks: model.tasks.tasks,
                 progress: model.state.progress,
                 allowReorder: false
             )

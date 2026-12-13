@@ -567,7 +567,7 @@ package final class FocusModel {
                     neededDur = max(neededDur, PlanSchedule.ceilSecondsToGridMinutes(Int(elapsed)))
                 }
                 let dayStart = Calendar.current.startOfDay(for: taskDay)
-                let clockMin = Int(floor(now.timeIntervalSince(dayStart) / 60.0))
+                let clockMin = Int((now.timeIntervalSince(dayStart) / 60.0).rounded(.down))
                 let plannedEnd = startMin + currentDur
                 if clockMin > plannedEnd && clockMin <= plannedEnd + 240 {
                     neededDur = max(neededDur, PlanSchedule.ceilToGrid(clockMin) - startMin)

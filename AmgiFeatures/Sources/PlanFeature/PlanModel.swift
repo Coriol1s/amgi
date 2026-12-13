@@ -737,10 +737,11 @@ package final class PlanModel {
 
     package func addTaskWithReflow(
         _ task: PlanTask,
-        reflowOthers: Bool = PlanModel.isDynamicFlowEnabled
+        reflowOthers: Bool? = nil
     ) async {
         let cal = Calendar.current
-        if reflowOthers,
+        let shouldReflow = reflowOthers ?? Self.isDynamicFlowEnabled
+        if shouldReflow,
            !task.isDone(in: state.progress),
            let day = task.day,
            let start = task.startMinutes {
@@ -963,14 +964,14 @@ package final class PlanModel {
         }
         let oldDur = max(5, target.durationMinutes ?? PlanTask.defaultDuration)
         let oldEnd = oldStart + oldDur
-        let rawActualEndMin = Int(floor(actualEnd.timeIntervalSince(dayStart) / 60.0))
+        let rawActualEndMin = Int((actualEnd.timeIntervalSince(dayStart) / 60.0).rounded(.down))
 
         var resolvedActualStart: Int?
         if fromActiveTimer {
             guard rawActualEndMin > 0, rawActualEndMin < 28 * 60 else { return }
             if rawActualEndMin <= oldStart {
                 guard let actualStart, cal.isDate(actualStart, inSameDayAs: dayStart) else { return }
-                let s = Int(floor(actualStart.timeIntervalSince(dayStart) / 60.0))
+                let s = Int((actualStart.timeIntervalSince(dayStart) / 60.0).rounded(.down))
                 guard s >= 0, s < rawActualEndMin else { return }
                 let hasBetween = tasks.tasks.contains { other in
                     other.id != taskID
@@ -1527,7 +1528,7 @@ extension PlanModel {
         let baseEnd = max(now, existingEndDate ?? now)
         let newEndDate = baseEnd.addingTimeInterval(TimeInterval(max(1, minutes) * 60))
         let snappedAdd = PlanSchedule.ceilToGrid(max(1, minutes))
-        let rawEndMin = Int(floor(newEndDate.timeIntervalSince(dayStart) / 60.0))
+        let rawEndMin = Int((newEndDate.timeIntervalSince(dayStart) / 60.0).rounded(.down))
         let candidateEnd = PlanSchedule.ceilToGrid(max(5, rawEndMin))
 
         let existingStartOnToday: Int? = if let d = existing.day, cal.isDate(d, inSameDayAs: dayStart),

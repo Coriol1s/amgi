@@ -1652,9 +1652,10 @@ public enum PlanMath {
     ) -> Int {
         switch kind {
         case .video:
-            state.videoDurations[chapter.id].map { state.settings.suggestedVideoMinutes(forRawMinutes: $0) } ?? 45
+            return state.videoDurations[chapter.id]
+                .map { state.settings.suggestedVideoMinutes(forRawMinutes: $0) } ?? 45
         case .qbank:
-            state.settings.calculatorQBankMinutesPerChapter
+            return state.settings.calculatorQBankMinutesPerChapter
         case .flashcards:
             if let count = chapterCardCount(chapter), count > 0 {
                 return estimatedFlashcardsMinutes(cardCount: count)

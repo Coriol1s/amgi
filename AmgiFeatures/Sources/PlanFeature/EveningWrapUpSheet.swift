@@ -31,7 +31,8 @@ struct EveningWrapUpSheet: View {
         PlanMath.chaptersWorkedOn(
             day: recapDay,
             in: model.state,
-            chapterHasCards: { ch in model.hasCards(ch) ?? (!ch.allTags.isEmpty) }
+            chapterHasCards: { ch in model.hasCards(ch) ?? (!ch.allTags.isEmpty) },
+            window: model.wrapUpWindow
         )
     }
 
@@ -39,7 +40,8 @@ struct EveningWrapUpSheet: View {
         PlanMath.eveningPacePayoff(
             state: model.state,
             studiedTodaySeconds: isYesterday ? studyTotals.todaySeconds : model.todayStudySeconds,
-            now: recapDay
+            now: recapDay,
+            window: model.wrapUpWindow
         )
     }
 
@@ -68,7 +70,7 @@ struct EveningWrapUpSheet: View {
             }
         }
         .task {
-            studyTotals = await model.todayStudyTotals(on: recapDay)
+            studyTotals = await model.todayStudyTotals(on: recapDay, window: model.wrapUpWindow)
             let touchedIDs = todayChapters.map(\.chapterID)
             let chapters = touchedIDs.compactMap { model.state.syllabus.location(of: $0)?.chapter }
             if !chapters.isEmpty {
@@ -80,7 +82,7 @@ struct EveningWrapUpSheet: View {
     // MARK: - Day in Review
 
     private var dayInReviewCard: some View {
-        let todayCounts = PlanMath.today(model.state.progress, now: recapDay)
+        let todayCounts = PlanMath.today(model.state.progress, now: recapDay, window: model.wrapUpWindow)
         let cardsDone = model.cards.reviewedToday
         let completedChaptersCount = todayChapters.filter(\.isChapterComplete).count
 
@@ -150,7 +152,7 @@ struct EveningWrapUpSheet: View {
 
     private var chaptersDetailCard: some View {
         let items = todayChapters
-        let qbankItems = PlanMath.qbankModulesWorkedOn(day: recapDay, in: model.state)
+        let qbankItems = PlanMath.qbankModulesWorkedOn(day: recapDay, in: model.state, window: model.wrapUpWindow)
         let completedCount = items.filter(\.isChapterComplete).count + qbankItems.count
         let totalTouched = items.count + qbankItems.count
 

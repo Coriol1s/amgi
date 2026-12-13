@@ -1923,15 +1923,23 @@ extension PlanModel {
         toast = "Planned \(total) task\(total == 1 ? "" : "s") for \(label)"
     }
 
-    func todayStudyTotals(on day: Date = Date()) async -> FocusStudyTotals {
-        let sessions = await FocusRepository.sessions(on: day)
+    func todayStudyTotals(on day: Date = Date(), window: Range<Date>? = nil) async -> FocusStudyTotals {
+        var sessions = await FocusRepository.sessions(on: day)
+        if let window {
+            // A study day spills past midnight, so pull in the following calendar day's sessions too.
+            let cal = Calendar.current
+            if let next = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: day)) {
+                sessions += await FocusRepository.sessions(on: next)
+            }
+        }
         return FocusStudyTotals.compute(
             sessions: sessions,
             tasks: tasks,
             progress: state.progress,
             syllabus: state.syllabus,
             tags: subjectTags,
-            now: day
+            now: day,
+            window: window
         )
     }
 
@@ -1947,6 +1955,12 @@ extension PlanModel {
             return cal.date(byAdding: .day, value: -1, to: today) ?? today
         }
         return today
+    }
+
+    /// Study-day span the recap counts: its study start to the next study start, so work done
+    /// between midnight and the study start counts toward the previous day.
+    var wrapUpWindow: Range<Date> {
+        PlanMath.studyDayWindow(of: wrapUpDay, studyStartMinutes: state.settings.studyStartMinutes)
     }
 
     var isWrapUpOfYesterday: Bool {

@@ -485,14 +485,34 @@ public enum PlanMath {
     }
 
     /// Videos and QBanks marked done today (chapter-level and independent QBank modules).
-    public static func today(_ progress: PlanProgress, now: Date = Date(), calendar: Calendar = .current) -> (videos: Int, qbanks: Int) {
+    /// The span a "study day" covers for recaps: from `day`'s study start to the next day's study
+    /// start, so work done after midnight but before the study start still belongs to `day`.
+    public static func studyDayWindow(
+        of day: Date,
+        studyStartMinutes: Int,
+        calendar: Calendar = .current
+    ) -> Range<Date> {
+        let start = calendar.startOfDay(for: day)
+        let cut = max(0, min(23 * 60 + 55, studyStartMinutes))
+        let from = calendar.date(byAdding: .minute, value: cut, to: start) ?? start
+        let next = calendar.date(byAdding: .day, value: 1, to: from) ?? from.addingTimeInterval(86_400)
+        return from..<next
+    }
+
+    public static func today(
+        _ progress: PlanProgress,
+        now: Date = Date(),
+        window: Range<Date>? = nil,
+        calendar: Calendar = .current
+    ) -> (videos: Int, qbanks: Int) {
+        func inDay(_ d: Date) -> Bool { window?.contains(d) ?? calendar.isDate(d, inSameDayAs: now) }
         var videos = 0, qbanks = 0
         for p in progress.chapters.values {
-            if let v = p.video, calendar.isDate(v, inSameDayAs: now) { videos += 1 }
-            if let q = p.qbank, calendar.isDate(q, inSameDayAs: now) { qbanks += 1 }
+            if let v = p.video, inDay(v) { videos += 1 }
+            if let q = p.qbank, inDay(q) { qbanks += 1 }
         }
         for qp in progress.qbankModules.values {
-            if let c = qp.completedAt, calendar.isDate(c, inSameDayAs: now) { qbanks += 1 }
+            if let c = qp.completedAt, inDay(c) { qbanks += 1 }
         }
         return (videos, qbanks)
     }
@@ -813,6 +833,7 @@ public enum PlanMath {
         day: Date,
         in state: PlanState,
         chapterHasCards: (PlanChapter) -> Bool = { !$0.allTags.isEmpty },
+        window: Range<Date>? = nil,
         calendar: Calendar = .current
     ) -> [DailyChapterSummary] {
         var result: [DailyChapterSummary] = []
@@ -823,7 +844,7 @@ public enum PlanMath {
                 for chapter in system.chapters {
                     let p = state.progress[chapter.id]
                     let touchedDates = [p.video, p.qbank, p.flashcards, p.notes, p.lastRevisedAt].compactMap { $0 }
-                    let dayTouches = touchedDates.filter { calendar.isDate($0, inSameDayAs: day) }
+                    let dayTouches = touchedDates.filter { window?.contains($0) ?? calendar.isDate($0, inSameDayAs: day) }
                     guard let latest = dayTouches.max() else { continue }
 
                     result.append(
@@ -856,13 +877,15 @@ public enum PlanMath {
     public static func qbankModulesWorkedOn(
         day: Date,
         in state: PlanState,
+        window: Range<Date>? = nil,
         calendar: Calendar = .current
     ) -> [DailyQBankSummary] {
         var result: [DailyQBankSummary] = []
         for subject in state.syllabus.subjects {
             for mod in subject.qbankModules {
                 let mp = state.progress[qbankModule: mod.id]
-                guard let completedAt = mp.completedAt, calendar.isDate(completedAt, inSameDayAs: day) else { continue }
+                guard let completedAt = mp.completedAt,
+                      window?.contains(completedAt) ?? calendar.isDate(completedAt, inSameDayAs: day) else { continue }
                 let resolvedSysName: String = if let sid = subject.resolvedSystemID(for: mod),
                                                  let sys = subject.systems.first(where: { $0.id == sid }) {
                     sys.name
@@ -889,8 +912,10 @@ public enum PlanMath {
         state: PlanState,
         studiedTodaySeconds: TimeInterval = 0,
         now: Date = Date(),
+        window: Range<Date>? = nil,
         calendar: Calendar = .current
     ) -> EveningPayoff {
+        func inDay(_ d: Date) -> Bool { window?.contains(d) ?? calendar.isDate(d, inSameDayAs: now) }
         let todayStart = calendar.startOfDay(for: now)
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: todayStart) ?? now
         let targetDate = state.settings.effectiveTargetDate ?? calendar.date(byAdding: .month, value: 3, to: tomorrow) ?? tomorrow
@@ -899,17 +924,17 @@ public enum PlanMath {
         var todayCompleted = 0
         for (id, var p) in state.progress.chapters {
             var changed = false
-            if let v = p.video, calendar.isDate(v, inSameDayAs: now) {
+            if let v = p.video, inDay(v) {
                 p.video = nil
                 changed = true
             }
-            if let q = p.qbank, calendar.isDate(q, inSameDayAs: now) {
+            if let q = p.qbank, inDay(q) {
                 p.qbank = nil
                 changed = true
             }
             if state.progress[id].isComplete,
                let c = state.progress[id].completedAt,
-               calendar.isDate(c, inSameDayAs: now) {
+               inDay(c) {
                 todayCompleted += 1
             }
             if changed {
@@ -917,7 +942,7 @@ public enum PlanMath {
             }
         }
         for (id, var qp) in state.progress.qbankModules {
-            if let c = qp.completedAt, calendar.isDate(c, inSameDayAs: now) {
+            if let c = qp.completedAt, inDay(c) {
                 qp.completedAt = nil
                 qp.result = nil
                 beforeProgress.qbankModules[id] = qp.isEmpty ? nil : qp

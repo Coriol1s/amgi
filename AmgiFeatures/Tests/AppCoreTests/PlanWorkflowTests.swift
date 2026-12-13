@@ -153,6 +153,20 @@ struct PlanWorkflowTests {
         #expect(list[1].videoDone && !list[1].qbankDone)
     }
 
+    @Test func studyDayWindow_countsPostMidnightWorkTowardPreviousDay() {
+        // Dec 13 study day with an 8:00 start runs until Dec 14 08:00.
+        let dec13 = date(2026, 12, 13, hour: 12)
+        let window = PlanMath.studyDayWindow(of: dec13, studyStartMinutes: 8 * 60, calendar: calendar)
+        var progress = PlanProgress()
+        progress["c1"].set(.video, done: true, at: date(2026, 12, 13, hour: 22))
+        progress["c2"].set(.video, done: true, at: date(2026, 12, 14, hour: 0, minute: 40))
+        progress["c3"].set(.video, done: true, at: date(2026, 12, 14, hour: 9))
+        let state = PlanState(syllabus: sampleSyllabus(), progress: progress)
+        let list = PlanMath.chaptersWorkedOn(day: dec13, in: state, window: window, calendar: calendar)
+        #expect(Set(list.map(\.chapterID)) == ["c1", "c2"])
+        #expect(PlanMath.today(progress, now: dec13, window: window, calendar: calendar).videos == 2)
+    }
+
     @Test func eveningPacePayoff_showsDailyMinutesSavedAfterTodayProgress() {
         let now = date(2026, 12, 8, hour: 21)
         let target = date(2026, 12, 18, hour: 21)

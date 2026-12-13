@@ -88,6 +88,7 @@ public struct FocusStudyTotals: Equatable, Sendable {
         syllabus: PlanSyllabus = PlanSyllabus(),
         tags: SubjectTagList = SubjectTagList(),
         now: Date = Date(),
+        window: Range<Date>? = nil,
         calendar: Calendar = .current
     ) -> FocusStudyTotals {
         let completedTasks = Dictionary(
@@ -108,7 +109,7 @@ public struct FocusStudyTotals: Equatable, Sendable {
             guard let task = completedTasks[session.taskID] else { continue }
             let secs = max(0, session.activeSeconds)
             total += secs
-            if calendar.isDate(session.startedAt, inSameDayAs: now) {
+            if window?.contains(session.startedAt) ?? calendar.isDate(session.startedAt, inSameDayAs: now) {
                 today += secs
             }
             if weekDays.contains(calendar.startOfDay(for: session.startedAt)) {

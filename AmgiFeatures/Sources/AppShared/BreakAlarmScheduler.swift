@@ -67,12 +67,33 @@ public enum BreakAlarmScheduler {
         #endif
     }
 
+    /// Why the last sync couldn't set an alarm, in words for the person. Nil when it went well.
+    public private(set) static var lastProblem: String?
+    private static var syncChain: Task<Void, Never>?
+
+    /// Sets the alarms for the breaks that are running. Calls queue up one after another, so a
+    /// slower, older call can't cancel an alarm a newer one has just set.
     public static func sync(
         breaks: [ScheduledBreakItem],
         now: Date = Date(),
         tintColor: Color? = nil
     ) async {
+        let previous = syncChain
+        let task = Task { @MainActor in
+            await previous?.value
+            await performSync(breaks: breaks, now: now, tintColor: tintColor)
+        }
+        syncChain = task
+        await task.value
+    }
+
+    private static func performSync(
+        breaks: [ScheduledBreakItem],
+        now: Date,
+        tintColor: Color?
+    ) async {
         guard !isRunningTests else { return }
+        lastProblem = nil
         #if os(iOS) && canImport(AlarmKit)
         guard #available(iOS 26.0, *) else { return }
         let manager = AlarmManager.shared
@@ -104,6 +125,7 @@ public enum BreakAlarmScheduler {
                 _ = try await manager.requestAuthorization()
             } catch {
                 Log.plan.info("AlarmKit authorization unavailable: \(error.localizedDescription)")
+                lastProblem = "The break alarm couldn't ask for permission."
                 saveMap(uuidMap, forKey: uuidMapKey)
                 saveMap(signatureMap, forKey: signatureMapKey)
                 return
@@ -111,6 +133,7 @@ public enum BreakAlarmScheduler {
         }
 
         guard manager.authorizationState == .authorized else {
+            lastProblem = "Alarms are off for Vitals. Turn them on in Settings to hear the break end."
             saveMap(uuidMap, forKey: uuidMapKey)
             saveMap(signatureMap, forKey: signatureMapKey)
             return
@@ -168,6 +191,7 @@ public enum BreakAlarmScheduler {
                 signatureMap[item.taskID] = signature
             } catch {
                 Log.plan.info("Couldn't schedule AlarmKit break alarm: \(error.localizedDescription)")
+                lastProblem = "iOS wouldn't set the break alarm (\(error.localizedDescription))."
             }
         }
 

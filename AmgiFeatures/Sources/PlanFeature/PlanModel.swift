@@ -1767,9 +1767,17 @@ extension PlanModel {
                 }
             }
         }
-        let endText = cal.date(byAdding: .minute, value: start + duration, to: dayStart)?
+        // Set the alarm now and wait for it, instead of leaving it to the background rescheduler,
+        // so a failure can be told to the person instead of passing silently.
+        await PlanNotifications.reschedule(state: state, tasks: tasks, cardsDue: cards.total)
+        let endText = tasks.tasks.first(where: { $0.id == taskID })?
+            .breakEndDate(calendar: cal)?
             .formatted(date: .omitted, time: .shortened) ?? ""
-        toast = "Break started · until \(endText)"
+        if let problem = BreakAlarmScheduler.lastProblem {
+            toast = "Break started · until \(endText). \(problem)"
+        } else {
+            toast = "Break started · until \(endText)"
+        }
     }
 
     package func completeBreak(taskID: String) async {

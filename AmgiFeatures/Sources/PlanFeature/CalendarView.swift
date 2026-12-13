@@ -65,9 +65,9 @@ package struct CalendarView: View {
     static let hourHeight: CGFloat = 120
     /// How long a block is held before it lifts to move or resize. Shorter
     /// touches and swipes fall through to scrolling and the day swipe.
-    static let holdSeconds: Double = 0.9
+    static let holdSeconds: Double = 0.45
     /// A finger that moves further than this before the hold ends is scrolling.
-    static let holdSlop: CGFloat = 12
+    static let holdSlop: CGFloat = 18
     static let gutter: CGFloat = 56
     /// Shortest a planned block, or a block of studying, is drawn.
     static let plannedMinimumHeight: CGFloat = 24

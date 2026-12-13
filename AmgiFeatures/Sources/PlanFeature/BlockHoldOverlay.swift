@@ -43,8 +43,17 @@ struct BlockHoldOverlay: UIViewRepresentable {
     func updateUIView(_ view: HoldView, context: Context) {
         context.coordinator.parent = self
         view.passThroughTrailing = passThroughTrailing
-        context.coordinator.press?.minimumPressDuration = holdSeconds
-        context.coordinator.press?.allowableMovement = slop
+        // Touching a live recognizer's settings on every re-render (each drag step re-renders the
+        // block) can disturb a gesture in flight, so only write what actually changed.
+        if let press = context.coordinator.press {
+            if press.minimumPressDuration != holdSeconds { press.minimumPressDuration = holdSeconds }
+            if press.allowableMovement != slop { press.allowableMovement = slop }
+        }
+    }
+
+    static func dismantleUIView(_ view: HoldView, coordinator: Coordinator) {
+        // A block that disappears mid-hold must not leave the calendar unscrollable.
+        coordinator.resumeScrolling()
     }
 
     final class HoldView: UIView {
@@ -63,12 +72,35 @@ struct BlockHoldOverlay: UIViewRepresentable {
         var parent: BlockHoldOverlay
         weak var press: UILongPressGestureRecognizer?
         private var startY: CGFloat = 0
+        private var active = false
+        private weak var pausedScrollView: UIScrollView?
 
         init(_ parent: BlockHoldOverlay) { self.parent = parent }
+
+        /// The scroll view the block sits in. It is switched off straight away when a hold
+        /// begins, rather than waiting for SwiftUI to re-render, so no stray scroll fights the drag.
+        private func enclosingScrollView(of view: UIView?) -> UIScrollView? {
+            var current = view?.superview
+            while let candidate = current {
+                if let scroll = candidate as? UIScrollView { return scroll }
+                current = candidate.superview
+            }
+            return nil
+        }
+
+        func resumeScrolling() {
+            pausedScrollView?.panGestureRecognizer.isEnabled = true
+            pausedScrollView = nil
+        }
 
         @objc func handle(_ recognizer: UILongPressGestureRecognizer) {
             switch recognizer.state {
             case .began:
+                active = true
+                if let scroll = enclosingScrollView(of: recognizer.view) {
+                    pausedScrollView = scroll
+                    scroll.panGestureRecognizer.isEnabled = false
+                }
                 startY = recognizer.location(in: nil).y
                 let local = recognizer.location(in: recognizer.view).y
                 let height = recognizer.view?.bounds.height ?? 0
@@ -76,9 +108,14 @@ struct BlockHoldOverlay: UIViewRepresentable {
             case .changed:
                 parent.onMoved(recognizer.location(in: nil).y - startY)
             case .ended:
-                parent.onEnded()
+                resumeScrolling()
+                if active { parent.onEnded() }
+                active = false
             case .cancelled, .failed:
-                parent.onCancelled()
+                resumeScrolling()
+                // A press that never became a hold (a tap or a scroll) has nothing to cancel.
+                if active { parent.onCancelled() }
+                active = false
             default:
                 break
             }

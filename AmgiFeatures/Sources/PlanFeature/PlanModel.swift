@@ -686,19 +686,38 @@ package final class PlanModel {
         let cal = Calendar.current
         let day = wrapUpDay
         var list = PlanSchedule.tasks(on: day, in: tasks, progress: state.progress, now: day, calendar: cal)
-        guard isWrapUpOfYesterday, let nextDay = cal.date(byAdding: .day, value: 1, to: day) else { return list }
+        if isWrapUpOfYesterday {
+            let seen = Set(list.map(\.id))
+            list.append(contentsOf: earlyMorningSpill(of: day).filter { !seen.contains($0.id) })
+        }
+        return list
+    }
+
+    /// Tasks on the calendar day after `day` that start before the study start. Those hours
+    /// still belong to `day`'s study day.
+    private func earlyMorningSpill(of day: Date) -> [PlanTask] {
+        let cal = Calendar.current
+        guard let nextDay = cal.date(byAdding: .day, value: 1, to: day) else { return [] }
         let cut = state.settings.studyStartMinutes
-        let seen = Set(list.map(\.id))
-        let spill = tasks.tasks
+        return tasks.tasks
             .filter { task in
-                guard !seen.contains(task.id),
-                      let d = task.day, cal.isDate(d, inSameDayAs: nextDay),
+                guard let d = task.day, cal.isDate(d, inSameDayAs: nextDay),
                       let start = task.startMinutes, start < cut else { return false }
                 return true
             }
             .sorted { ($0.startMinutes ?? 0) < ($1.startMinutes ?? 0) }
-        list.append(contentsOf: spill)
-        return list
+    }
+
+    /// Undone study tasks of the recapped study day, including the ones planned after midnight
+    /// but before the study start. The wrap-up's "Clear the slate" moves these.
+    var wrapUpUnfinishedTasks: [PlanTask] {
+        todayTasks.filter { !$0.isBreak && !$0.isDone(in: state.progress) }
+    }
+
+    /// Breaks planned for the recapped study day that were never started. They go when their
+    /// neighbours move, and the 90-minute rule adds fresh ones.
+    var wrapUpPlaceholderBreaks: [PlanTask] {
+        todayTasks.filter { $0.isBreak && !$0.isBreakStarted && !$0.isDone(in: state.progress) }
     }
 
     func isDone(_ task: PlanTask) -> Bool { task.isDone(in: state.progress) }
@@ -1564,26 +1583,68 @@ extension PlanModel {
         await moveTasksToFreeTime(targets, on: tomorrow, label: "tomorrow's")
     }
 
-    /// Moves unfinished tasks into today's free time, starting at today's study start
-    /// (never earlier, never in the past). Used when the wrap-up recaps yesterday.
-    func moveTasksToTodayFreeTime(_ targets: [PlanTask]) async {
-        await moveTasksToFreeTime(targets, on: Calendar.current.startOfDay(for: Date()), label: "today's")
-    }
-
-    private func moveTasksToFreeTime(_ targets: [PlanTask], on target: Date, label: String) async {
+    /// Slots `targets` into `target` day's free time (none before that day's study start, none in the
+    /// past), adds a rest break after every 90+ minutes of study in a row, and drops any
+    /// `removedIDs` (placeholder breaks left behind where the targets used to be).
+    private func moveTasksToFreeTime(
+        _ targets: [PlanTask],
+        on target: Date,
+        label: String,
+        removing removedIDs: Set<String> = []
+    ) async {
         guard !targets.isEmpty else { return }
-        let slots = PlanSchedule.rescheduleToDay(
+        let cal = Calendar.current
+        let now = Date()
+        let remaining = tasks.tasks.filter { !removedIDs.contains($0.id) }
+        var slots = PlanSchedule.rescheduleToDay(
             targets,
             day: target,
-            allTasks: tasks.tasks,
+            allTasks: remaining,
             studyStartMinutes: state.settings.studyStartMinutes,
-            studyEndMinutes: state.settings.studyEndMinutes
+            studyEndMinutes: state.settings.studyEndMinutes,
+            now: now,
+            calendar: cal
         )
         guard !slots.isEmpty else { return }
+
+        // The 90-minute rule, as in Rebalance and Plan Day: placeholder breaks (not started).
+        let rest = PlanSchedule.restBreaks(
+            for: targets,
+            slots: slots,
+            allTasks: remaining,
+            progress: state.progress,
+            breakMinutes: state.settings.defaultBreakMinutes,
+            calendar: cal
+        )
+        if !rest.isEmpty {
+            let startMin = max(0, min(23 * 60 + 55, state.settings.studyStartMinutes))
+            let boundary = cal.date(byAdding: .minute, value: startMin, to: cal.startOfDay(for: target)) ?? now
+            let from = cal.isDate(target, inSameDayAs: now) ? max(now, boundary) : boundary
+            slots = PlanSchedule.rescheduleToFreeTime(
+                targets + rest,
+                allTasks: remaining,
+                studyStartMinutes: 0,
+                studyEndMinutes: 24 * 60,
+                now: from,
+                calendar: cal
+            )
+        }
+        let frozenSlots = slots
+        let breakIDs = Set(rest.map(\.id))
+        let addedBreaks: [PlanTask] = rest.compactMap { r in
+            guard let slot = frozenSlots[r.id] else { return nil }
+            var placed = r
+            placed.day = slot.day
+            placed.reminderMinutes = slot.startMinutes
+            placed.durationMinutes = slot.durationMinutes
+            placed.updatedAt = now
+            return placed
+        }
+
         mutationGeneration += 1
-        let now = Date()
+        tasks.tasks.removeAll { removedIDs.contains($0.id) }
         for i in tasks.tasks.indices {
-            guard let slot = slots[tasks.tasks[i].id] else { continue }
+            guard let slot = frozenSlots[tasks.tasks[i].id] else { continue }
             tasks.tasks[i].day = slot.day
             tasks.tasks[i].reminderMinutes = slot.startMinutes
             if tasks.tasks[i].durationMinutes == nil {
@@ -1591,10 +1652,12 @@ extension PlanModel {
             }
             tasks.tasks[i].updatedAt = now
         }
+        tasks.tasks.append(contentsOf: addedBreaks)
         await saveTasksChange {
             try await PlanTaskRepository.update { list in
+                list.tasks.removeAll { removedIDs.contains($0.id) }
                 for i in list.tasks.indices {
-                    guard let slot = slots[list.tasks[i].id] else { continue }
+                    guard let slot = frozenSlots[list.tasks[i].id] else { continue }
                     list.tasks[i].day = slot.day
                     list.tasks[i].reminderMinutes = slot.startMinutes
                     if list.tasks[i].durationMinutes == nil {
@@ -1602,9 +1665,25 @@ extension PlanModel {
                     }
                     list.tasks[i].updatedAt = now
                 }
+                list.tasks.append(contentsOf: addedBreaks)
             }
         }
-        toast = "Moved \(slots.count) task\(slots.count == 1 ? "" : "s") to \(label) free time"
+        let moved = frozenSlots.count - breakIDs.count
+        let breakNote = addedBreaks.isEmpty ? "" : " · added \(addedBreaks.count) break\(addedBreaks.count == 1 ? "" : "s")"
+        toast = "Moved \(moved) task\(moved == 1 ? "" : "s") to \(label) free time" + breakNote
+    }
+
+    /// Moves what's left of the recapped study day into today's free time (see
+    /// `wrapUpUnfinishedTasks`), clearing the placeholder breaks that sat between them.
+    func moveWrapUpLeftoversToToday() async {
+        let targets = wrapUpUnfinishedTasks
+        let orphanBreaks = Set(wrapUpPlaceholderBreaks.map(\.id))
+        await moveTasksToFreeTime(
+            targets,
+            on: Calendar.current.startOfDay(for: Date()),
+            label: "today's",
+            removing: orphanBreaks
+        )
     }
 
     /// Adds a break to the calendar starting right now with its full length, shifting everything

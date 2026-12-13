@@ -46,8 +46,7 @@ struct EveningWrapUpSheet: View {
     }
 
     private var unfinishedTodayTasks: [PlanTask] {
-        PlanSchedule.tasks(on: recapDay, in: model.tasks, progress: model.state.progress)
-            .filter { !$0.isDone(in: model.state.progress) }
+        model.wrapUpUnfinishedTasks
     }
 
     var body: some View {
@@ -342,7 +341,7 @@ struct EveningWrapUpSheet: View {
                         let toToday = isYesterday
                         Task {
                             if toToday {
-                                await model.moveTasksToTodayFreeTime(list)
+                                await model.moveWrapUpLeftoversToToday()
                             } else {
                                 await model.moveTasksToTomorrowFreeTime(list)
                             }

@@ -1636,10 +1636,19 @@ public enum PlanMath {
         return items
     }
 
+    /// Estimates flashcard review duration at 30 seconds per card,
+    /// rounded up to 5-minute blocks (minimum 5 minutes).
+    public static func estimatedFlashcardsMinutes(cardCount: Int) -> Int {
+        let safeCount = max(1, cardCount)
+        let rawMinutes = (safeCount + 1) / 2 // ceil(safeCount * 30s / 60s)
+        return max(PlanSchedule.gridStepMinutes, PlanSchedule.ceilToGrid(rawMinutes))
+    }
+
     private static func estimatedStepDuration(
         for chapter: PlanChapter,
         kind: PlanItemKind,
-        in state: PlanState
+        in state: PlanState,
+        chapterCardCount: (PlanChapter) -> Int? = { _ in nil }
     ) -> Int {
         switch kind {
         case .video:
@@ -1647,9 +1656,12 @@ public enum PlanMath {
         case .qbank:
             state.settings.calculatorQBankMinutesPerChapter
         case .flashcards:
-            25
+            if let count = chapterCardCount(chapter), count > 0 {
+                return estimatedFlashcardsMinutes(cardCount: count)
+            }
+            return 25
         case .notes:
-            20
+            return 20
         }
     }
 
@@ -1663,6 +1675,7 @@ public enum PlanMath {
         tags: SubjectTagList,
         cardsDue: Int,
         chapterHasCards: (PlanChapter) -> Bool = { !$0.allTags.isEmpty },
+        chapterCardCount: (PlanChapter) -> Int? = { _ in nil },
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> [PlanDayDraftItem] {
@@ -1789,12 +1802,17 @@ public enum PlanMath {
             }
             let key = "\(ch.id)|\(nk.rawValue)"
             guard emittedStepKeys.insert(key).inserted else { return }
-            let duration = estimatedStepDuration(for: ch, kind: nk, in: state)
+            let duration = estimatedStepDuration(for: ch, kind: nk, in: state, chapterCardCount: chapterCardCount)
+            let countPart: String = if nk == .flashcards, let c = chapterCardCount(ch), c > 0 {
+                " · \(c) cards"
+            } else {
+                ""
+            }
             items.append(
                 PlanDayDraftItem(
                     id: "upnext-\(ch.id)-\(nk.rawValue)",
                     title: PlanTask.chapterTitle(ch.name, kind: nk),
-                    subtitle: "\(subject.name) › \(system.name) · \(duration)m",
+                    subtitle: "\(subject.name) › \(system.name)\(countPart) · \(duration)m",
                     durationMinutes: duration,
                     subjectTagID: tags.tag(forSubjectName: subject.name)?.id,
                     chapterID: ch.id,
@@ -1887,8 +1905,9 @@ public enum PlanMath {
     }
 
     /// Computes live follow-up tasks driven by the lectures currently selected in Plan Day:
-    /// +1 next sequential lecture per selected system (or embedded chapter QBank when not using independent QBanks)
-    /// plus up to 2 newly unlocked related QBank modules.
+    /// selected lecture's Flashcards (30s per card rounded up to 5-min blocks), +1 next
+    /// sequential lecture per selected system (or embedded chapter QBank when not using
+    /// independent QBanks), plus up to 2 newly unlocked related QBank modules.
     public static func planDayAdaptiveFollowUps(
         in state: PlanState,
         alreadyScheduledChapterIDs: Set<String>,
@@ -1897,7 +1916,8 @@ public enum PlanMath {
         existingDraftQBankIDs: Set<String>,
         activeSystemKeys: Set<String>,
         tags: SubjectTagList,
-        chapterHasCards: (PlanChapter) -> Bool = { !$0.allTags.isEmpty }
+        chapterHasCards: (PlanChapter) -> Bool = { !$0.allTags.isEmpty },
+        chapterCardCount: (PlanChapter) -> Int? = { _ in nil }
     ) -> [PlanDayDraftItem] {
         guard !selectedLectureChapterIDs.isEmpty else { return [] }
 
@@ -1918,36 +1938,71 @@ public enum PlanMath {
             }
         }
 
-        // Next sequential lecture (+ embedded chapter QBank when non-independent) per touched system.
+        // Selected lecture follow-ups (Flashcards at 30s/card, embedded QBank when non-independent) + next sequential lecture.
         for sysID in orderedSystemIDs {
             guard let pair = systemLookup[sysID] else { continue }
             let subj = pair.subject
             let sys = pair.system
             let independentQB = subj.usesIndependentQBank
 
-            // For non-independent systems, also surface the selected chapter's own QBank if undone.
-            if !independentQB {
-                for ch in sys.chapters where selectedSet.contains(ch.id) {
-                    if state.progress[ch.id].qbank == nil {
-                        let key = "\(ch.id)|\(PlanItemKind.qbank.rawValue)"
-                        if emittedKeys.insert(key).inserted {
-                            let dur = estimatedStepDuration(for: ch, kind: .qbank, in: state)
+            for ch in sys.chapters where selectedSet.contains(ch.id) {
+                // Selected lecture's chapter Flashcards (30 sec per card rounded up to 5m blocks)
+                if state.progress[ch.id].flashcards == nil {
+                    let knownCount = chapterCardCount(ch)
+                    let hasCardsForChapter = knownCount.map { $0 > 0 } ?? chapterHasCards(ch)
+                    if hasCardsForChapter {
+                        let fcKey = "\(ch.id)|\(PlanItemKind.flashcards.rawValue)"
+                        if emittedKeys.insert(fcKey).inserted {
+                            let dur = estimatedStepDuration(
+                                for: ch,
+                                kind: .flashcards,
+                                in: state,
+                                chapterCardCount: chapterCardCount
+                            )
+                            let countPart: String = if let knownCount, knownCount > 0 {
+                                " · \(knownCount) cards"
+                            } else {
+                                ""
+                            }
                             followUps.append(
                                 PlanDayDraftItem(
-                                    id: "upnext-\(ch.id)-\(PlanItemKind.qbank.rawValue)",
-                                    title: PlanTask.chapterTitle(ch.name, kind: .qbank),
-                                    subtitle: "\(subj.name) › \(sys.name) · \(dur)m",
+                                    id: "upnext-\(ch.id)-\(PlanItemKind.flashcards.rawValue)",
+                                    title: PlanTask.chapterTitle(ch.name, kind: .flashcards),
+                                    subtitle: "\(subj.name) › \(sys.name)\(countPart) · \(dur)m",
                                     durationMinutes: dur,
                                     subjectTagID: tags.tag(forSubjectName: subj.name)?.id,
                                     chapterID: ch.id,
                                     subjectID: subj.id,
                                     systemID: sys.id,
-                                    kind: .qbank,
-                                    category: .upNext(chapterID: ch.id, kind: .qbank),
+                                    kind: .flashcards,
+                                    category: .upNext(chapterID: ch.id, kind: .flashcards),
                                     isSelectedByDefault: false
                                 )
                             )
                         }
+                    }
+                }
+
+                // For non-independent systems, also surface the selected chapter's own QBank if undone.
+                if !independentQB, state.progress[ch.id].qbank == nil {
+                    let key = "\(ch.id)|\(PlanItemKind.qbank.rawValue)"
+                    if emittedKeys.insert(key).inserted {
+                        let dur = estimatedStepDuration(for: ch, kind: .qbank, in: state, chapterCardCount: chapterCardCount)
+                        followUps.append(
+                            PlanDayDraftItem(
+                                id: "upnext-\(ch.id)-\(PlanItemKind.qbank.rawValue)",
+                                title: PlanTask.chapterTitle(ch.name, kind: .qbank),
+                                subtitle: "\(subj.name) › \(sys.name) · \(dur)m",
+                                durationMinutes: dur,
+                                subjectTagID: tags.tag(forSubjectName: subj.name)?.id,
+                                chapterID: ch.id,
+                                subjectID: subj.id,
+                                systemID: sys.id,
+                                kind: .qbank,
+                                category: .upNext(chapterID: ch.id, kind: .qbank),
+                                isSelectedByDefault: false
+                            )
+                        )
                     }
                 }
             }
@@ -1971,12 +2026,17 @@ public enum PlanMath {
                 guard let nk = req.first(where: { !p.isDone($0) }) else { continue }
                 let key = "\(ch.id)|\(nk.rawValue)"
                 guard emittedKeys.insert(key).inserted else { continue }
-                let dur = estimatedStepDuration(for: ch, kind: nk, in: state)
+                let dur = estimatedStepDuration(for: ch, kind: nk, in: state, chapterCardCount: chapterCardCount)
+                let countPart: String = if nk == .flashcards, let c = chapterCardCount(ch), c > 0 {
+                    " · \(c) cards"
+                } else {
+                    ""
+                }
                 followUps.append(
                     PlanDayDraftItem(
                         id: "upnext-\(ch.id)-\(nk.rawValue)",
                         title: PlanTask.chapterTitle(ch.name, kind: nk),
-                        subtitle: "\(subj.name) › \(sys.name) · \(dur)m",
+                        subtitle: "\(subj.name) › \(sys.name)\(countPart) · \(dur)m",
                         durationMinutes: dur,
                         subjectTagID: tags.tag(forSubjectName: subj.name)?.id,
                         chapterID: ch.id,
@@ -2098,51 +2158,26 @@ public enum PlanMath {
         return (result, nextSelected)
     }
 
-    /// Detects the best gap index for inserting a custom break in `items`:
-    /// prefers the first contiguous break-less study stretch reaching >= 90m (or longest break-less stretch).
+    /// Returns the insertion index for a custom break: right after the latest
+    /// checked study task in list order (or after the latest checked non-auto-break item),
+    /// never at the start of the day.
     public static func recommendedBreakInsertIndex(
         in items: [PlanDayDraftItem],
         selectedIDs: Set<String>
     ) -> Int {
-        var runs: [[Int]] = []
-        var current: [Int] = []
-        for idx in items.indices where selectedIDs.contains(items[idx].id) {
-            if items[idx].isBreak {
-                if !current.isEmpty {
-                    runs.append(current)
-                    current = []
-                }
-            } else {
-                current.append(idx)
-            }
+        if let lastCheckedTaskIdx = items.indices.last(where: {
+            selectedIDs.contains(items[$0].id) && !items[$0].isBreak
+        }) {
+            return lastCheckedTaskIdx + 1
         }
-        if !current.isEmpty { runs.append(current) }
-
-        guard !runs.isEmpty else { return items.count }
-
-        // First break-less run crossing 90+ cumulative minutes
-        for run in runs {
-            var acc = 0
-            for idx in run {
-                acc += max(0, items[idx].durationMinutes)
-                if acc >= 90 {
-                    return idx + 1
-                }
-            }
+        if let lastCheckedNonAutoIdx = items.indices.last(where: {
+            guard selectedIDs.contains(items[$0].id) else { return false }
+            if case .breakBlock(true) = items[$0].category { return false }
+            return true
+        }) {
+            return lastCheckedNonAutoIdx + 1
         }
-
-        // Otherwise pick the longest break-less run by total study minutes, splitting cleanly
-        let longest = runs.max { a, b in
-            let ma = a.reduce(0) { $0 + items[$1].durationMinutes }
-            let mb = b.reduce(0) { $0 + items[$1].durationMinutes }
-            if ma != mb { return ma < mb }
-            return a.count < b.count
-        } ?? runs[0]
-
-        if longest.count >= 2 {
-            return longest[(longest.count - 1) / 2] + 1
-        }
-        return longest[0] + 1
+        return items.count
     }
 
     /// Computes a break-end alarm briefing whose motivational copy depends strictly on

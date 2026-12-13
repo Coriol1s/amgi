@@ -166,6 +166,36 @@ struct PlanDaySheet: View {
         return (scheduled, selectedChapters, optionChapters, scopes, usedQBanks, usedChapters)
     }
 
+    private func chapterCardCount(_ ch: PlanChapter) -> Int? {
+        guard !ch.allTags.isEmpty else { return 0 }
+        return model.chapterCards[ch.id]?.total
+    }
+
+    private var missingCardCountChapters: [PlanChapter] {
+        var seen = Set<String>()
+        var out: [PlanChapter] = []
+        func consider(_ ch: PlanChapter) {
+            guard !ch.allTags.isEmpty,
+                  model.chapterCards[ch.id] == nil,
+                  seen.insert(ch.id).inserted else { return }
+            out.append(ch)
+        }
+        for item in draftItems {
+            guard let cid = item.chapterID,
+                  let loc = model.state.syllabus.location(of: cid) else { continue }
+            consider(loc.chapter)
+            if let idx = loc.system.chapters.firstIndex(where: { $0.id == cid }),
+               idx + 1 < loc.system.chapters.count {
+                consider(loc.system.chapters[idx + 1])
+            }
+        }
+        return out
+    }
+
+    private var missingCardCountKey: String {
+        missingCardCountChapters.map(\.id).sorted().joined(separator: ",")
+    }
+
     /// Previews exact free slots each checked draft item will receive on commit.
     private var previewSlotsByDraftID: [String: PlanSchedule.FreeSlot] {
         let checked = draftItems.filter { selectedIDs.contains($0.id) }
@@ -290,6 +320,18 @@ struct PlanDaySheet: View {
         }
         .onChange(of: target) { _, _ in
             rebuildDraft()
+        }
+        .task(id: missingCardCountKey) {
+            let missing = missingCardCountChapters
+            guard !missing.isEmpty else { return }
+            await model.loadCardCounts(chapters: missing)
+            if didInitialize {
+                reconcileDraft()
+            }
+        }
+        .onChange(of: model.chapterCards) { _, _ in
+            guard didInitialize else { return }
+            reconcileDraft()
         }
     }
 
@@ -689,9 +731,9 @@ struct PlanDaySheet: View {
         let idx = PlanMath.recommendedBreakInsertIndex(in: draftItems, selectedIDs: selectedIDs)
         let previous = draftItems.prefix(idx).last(where: { selectedIDs.contains($0.id) && !$0.isBreak })
         if let previous {
-            return "Inserts after \"\(previous.title)\" at the longest unbroken stretch."
+            return "Slots right after \"\(previous.title)\" (latest checked task)."
         }
-        return "Appends a calm break block ready to drag anywhere."
+        return "Appends a calm break block after your checked tasks."
     }
 
     private var suggestedBreakPinMinutes: Int {
@@ -711,7 +753,8 @@ struct PlanDaySheet: View {
             tasks: model.tasks,
             tags: model.subjectTags,
             cardsDue: model.cards.total,
-            chapterHasCards: { ch in model.hasCards(ch) ?? (!ch.allTags.isEmpty) }
+            chapterHasCards: { ch in model.hasCards(ch) ?? (!ch.allTags.isEmpty) },
+            chapterCardCount: chapterCardCount
         )
         draftItems = base
         selectedIDs = Set(base.filter(\.isSelectedByDefault).map(\.id))
@@ -742,7 +785,8 @@ struct PlanDaySheet: View {
     }
 
     private func reconcileDraft() {
-        // 1. Strip transient auto-breaks and unselected, unedited dynamic items
+        // 1. Strip transient auto-breaks and unselected, unedited dynamic items, and refresh
+        // flashcard durations (30s/card) once Anki card counts finish loading.
         var kept: [PlanDayDraftItem] = []
         for var item in draftItems {
             if case .breakBlock(let isAuto) = item.category, isAuto {
@@ -753,6 +797,24 @@ struct PlanDaySheet: View {
                 && !editedItemIDs.contains(item.id)
                 && !manuallyAddedIDs.contains(item.id) {
                 continue
+            }
+            if item.kind == .flashcards,
+               let cid = item.chapterID,
+               durationOverrides[item.id] == nil,
+               !editedItemIDs.contains(item.id),
+               let loc = model.state.syllabus.location(of: cid),
+               let count = chapterCardCount(loc.chapter) {
+                if count == 0
+                    && dynamicItemIDs.contains(item.id)
+                    && !selectedIDs.contains(item.id)
+                    && !manuallyAddedIDs.contains(item.id) {
+                    continue
+                }
+                if count > 0 {
+                    let computedDur = PlanMath.estimatedFlashcardsMinutes(cardCount: count)
+                    item.durationMinutes = computedDur
+                    item.subtitle = "\(loc.subject.name) › \(loc.system.name) · \(count) cards · \(computedDur)m"
+                }
             }
             if let overrideDur = durationOverrides[item.id] {
                 item.durationMinutes = overrideDur
@@ -793,7 +855,8 @@ struct PlanDaySheet: View {
             existingDraftQBankIDs: existingQBankIDs,
             activeSystemKeys: activeScopes,
             tags: model.subjectTags,
-            chapterHasCards: { ch in model.hasCards(ch) ?? (!ch.allTags.isEmpty) }
+            chapterHasCards: { ch in model.hasCards(ch) ?? (!ch.allTags.isEmpty) },
+            chapterCardCount: chapterCardCount
         )
 
         var newDynamicIDs = dynamicItemIDs.intersection(Set(kept.map(\.id)))
@@ -813,14 +876,19 @@ struct PlanDaySheet: View {
             defaultBreakMinutes: model.state.settings.defaultBreakMinutes,
             suppressedAutoBreakAfterIDs: suppressedAutoBreakAfterIDs
         )
-        draftItems = reconciled.items.map { item in
+        let resolvedItems = reconciled.items.map { item in
             var copy = item
             if let overrideDur = durationOverrides[item.id] {
                 copy.durationMinutes = overrideDur
             }
             return copy
         }
-        selectedIDs = reconciled.selectedIDs
+        if draftItems != resolvedItems {
+            draftItems = resolvedItems
+        }
+        if selectedIDs != reconciled.selectedIDs {
+            selectedIDs = reconciled.selectedIDs
+        }
     }
 
     private func appendManualDraft(_ item: PlanDayDraftItem) {
@@ -1176,6 +1244,12 @@ private struct PlanDayAddTaskSheet: View {
                 selectedQBankSubjectID = qbankSubjects.first?.id ?? ""
             }
         }
+        .task(id: "\(selectedSubjectID)|\(lectureKind.rawValue)") {
+            guard lectureKind == .flashcards, let subject = activeSubject else { return }
+            let missing = subject.systems.flatMap(\.chapters).filter { !$0.allTags.isEmpty && model.chapterCards[$0.id] == nil }
+            guard !missing.isEmpty else { return }
+            await model.loadCardCounts(chapters: missing)
+        }
     }
 
     @ViewBuilder
@@ -1225,23 +1299,29 @@ private struct PlanDayAddTaskSheet: View {
         let draftID = "upnext-\(ch.id)-\(lectureKind.rawValue)"
         let alreadyAdded = existingChapterKindKeys.contains(key) || justAddedIDs.contains(draftID)
         let isDone = model.state.progress[ch.id].isDone(lectureKind)
+        let cardCount: Int? = lectureKind == .flashcards ? model.chapterCards[ch.id]?.total : nil
         let duration: Int = switch lectureKind {
         case .video:
             model.state.videoDurations[ch.id].map { model.state.settings.suggestedVideoMinutes(forRawMinutes: $0) } ?? 45
         case .qbank:
             model.state.settings.calculatorQBankMinutesPerChapter
         case .flashcards:
-            25
+            if let cardCount, cardCount > 0 {
+                PlanMath.estimatedFlashcardsMinutes(cardCount: cardCount)
+            } else {
+                25
+            }
         case .notes:
             20
         }
+        let countSuffix = (cardCount.flatMap { $0 > 0 ? " · \($0) cards" : nil }) ?? ""
 
         return Button {
             guard !alreadyAdded else { return }
             let item = PlanDayDraftItem(
                 id: draftID,
                 title: PlanTask.chapterTitle(ch.name, kind: lectureKind),
-                subtitle: "\(subject.name) › \(system.name) · \(duration)m",
+                subtitle: "\(subject.name) › \(system.name)\(countSuffix) · \(duration)m",
                 durationMinutes: duration,
                 subjectTagID: model.subjectTags.tag(forSubjectName: subject.name)?.id,
                 chapterID: ch.id,
@@ -1260,7 +1340,7 @@ private struct PlanDayAddTaskSheet: View {
                         .amgiFont(.body)
                         .foregroundStyle(palette.textPrimary)
                     HStack(spacing: AmgiSpacing.xs) {
-                        Text("\(duration)m")
+                        Text("\(duration)m\(countSuffix)")
                             .foregroundStyle(palette.textSecondary)
                         if isDone {
                             Text("Completed")

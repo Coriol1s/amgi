@@ -534,13 +534,27 @@ package final class PlanModel {
 
     // MARK: Editing
 
+    package static var isDynamicFlowEnabled: Bool {
+        if UserDefaults.standard.object(forKey: "vitals.calendar.dynamicFlow") == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: "vitals.calendar.dynamicFlow")
+    }
+
     func toggle(_ kind: PlanItemKind, chapterID: String) async {
         let done = !state.progress[chapterID].isDone(kind)
         await set(kind, chapterID: chapterID, done: done, result: nil)
     }
 
-    package func set(_ kind: PlanItemKind, chapterID: String, done: Bool, result: QBankResult?) async {
+    package func set(
+        _ kind: PlanItemKind,
+        chapterID: String,
+        done: Bool,
+        result: QBankResult?,
+        adjustSchedule: Bool = true
+    ) async {
         mutationGeneration += 1
+        let now = Date()
         let wasComplete = state.progress[chapterID].isComplete
         // Update the screen first, then persist.
         var p = state.progress[chapterID]
@@ -554,6 +568,20 @@ package final class PlanModel {
             errorMessage = "Couldn't save that change."
         }
         afterChange()
+        if done, adjustSchedule {
+            let cal = Calendar.current
+            if let timedToday = tasks.tasks.first(where: { task in
+                guard task.chapterID == chapterID,
+                      (task.kind ?? .video) == kind,
+                      let startMin = task.startMinutes,
+                      let taskDay = task.day else { return false }
+                if cal.isDate(taskDay, inSameDayAs: now) { return true }
+                let elapsed = now.timeIntervalSince(cal.startOfDay(for: taskDay))
+                return startMin >= 20 * 60 && elapsed > 0 && elapsed < 28 * 3600
+            }) {
+                await adjustScheduleForActualEnd(taskID: timedToday.id, actualEnd: now, fromActiveTimer: false)
+            }
+        }
         if done, kind == .video, state.settings.unsuspendOnWatched,
            let query = state.syllabus.location(of: chapterID)?.chapter.cardQuery {
             await unsuspendCards(query: query)
@@ -679,28 +707,101 @@ package final class PlanModel {
         return groups.keys.sorted().map { PlanDayGroup(day: $0, tasks: groups[$0] ?? []) }
     }
 
-    package func toggleTask(_ task: PlanTask) async {
+    package func toggleTask(_ task: PlanTask, adjustSchedule: Bool = true) async {
         if let qbankModuleID = task.qbankModuleID,
            let loc = state.syllabus.qbankLocation(of: qbankModuleID) {
-            await setQBankModule(loc.module, done: !isDone(task), result: nil)
+            await setQBankModule(loc.module, done: !isDone(task), result: nil, adjustSchedule: adjustSchedule)
             return
         }
         if let chapterID = task.chapterID, let kind = task.kind {
-            await set(kind, chapterID: chapterID, done: !isDone(task), result: nil)
+            await set(kind, chapterID: chapterID, done: !isDone(task), result: nil, adjustSchedule: adjustSchedule)
             return
         }
         mutationGeneration += 1
+        let now = Date()
         let done = !isDone(task)
         if let i = tasks.tasks.firstIndex(where: { $0.id == task.id }) {
-            tasks.tasks[i].completedAt = done ? Date() : nil
+            tasks.tasks[i].completedAt = done ? now : nil
         }
         await saveTasks { try await PlanTaskRepository.setCustomDone(id: task.id, done: done) }
+        if done, adjustSchedule, task.startMinutes != nil {
+            await adjustScheduleForActualEnd(taskID: task.id, actualEnd: now, fromActiveTimer: false)
+        }
     }
 
     package func addTasks(_ new: [PlanTask]) async {
         mutationGeneration += 1
         tasks.tasks.append(contentsOf: new)
         await saveTasks { try await PlanTaskRepository.add(new) }
+    }
+
+    package func addTaskWithReflow(
+        _ task: PlanTask,
+        reflowOthers: Bool = PlanModel.isDynamicFlowEnabled
+    ) async {
+        let cal = Calendar.current
+        if reflowOthers,
+           !task.isDone(in: state.progress),
+           let day = task.day,
+           let start = task.startMinutes {
+            let dur = max(5, task.durationMinutes ?? PlanTask.defaultDuration)
+            let existingWithoutNew = tasks.tasks.filter { $0.id != task.id }
+            let changes = PlanSchedule.reflowAfterInsert(
+                insertedTaskID: task.id,
+                startMinutes: start,
+                durationMinutes: dur,
+                day: day,
+                allTasks: existingWithoutNew,
+                progress: state.progress,
+                calendar: cal
+            )
+            let now = Date()
+            var finalTask = task
+            if let selfChange = changes[task.id] {
+                if let newDay = selfChange.day { finalTask.day = newDay }
+                finalTask.reminderMinutes = selfChange.startMinutes
+                finalTask.durationMinutes = selfChange.durationMinutes
+            }
+            finalTask.updatedAt = now
+            let frozenTask = finalTask
+            let frozenChanges = changes
+
+            mutationGeneration += 1
+            for i in tasks.tasks.indices {
+                guard let change = frozenChanges[tasks.tasks[i].id] else { continue }
+                if let newDay = change.day { tasks.tasks[i].day = newDay }
+                tasks.tasks[i].reminderMinutes = change.startMinutes
+                tasks.tasks[i].durationMinutes = change.durationMinutes
+                tasks.tasks[i].updatedAt = now
+            }
+            if let existingIdx = tasks.tasks.firstIndex(where: { $0.id == frozenTask.id }) {
+                tasks.tasks[existingIdx] = frozenTask
+            } else {
+                tasks.tasks.append(frozenTask)
+            }
+            await saveTasksChange {
+                try await PlanTaskRepository.update { list in
+                    for i in list.tasks.indices {
+                        guard let change = frozenChanges[list.tasks[i].id] else { continue }
+                        if let newDay = change.day { list.tasks[i].day = newDay }
+                        list.tasks[i].reminderMinutes = change.startMinutes
+                        list.tasks[i].durationMinutes = change.durationMinutes
+                        list.tasks[i].updatedAt = now
+                    }
+                    if let existingIdx = list.tasks.firstIndex(where: { $0.id == frozenTask.id }) {
+                        list.tasks[existingIdx] = frozenTask
+                    } else {
+                        list.tasks.append(frozenTask)
+                    }
+                }
+            }
+            let otherCount = frozenChanges.keys.filter { $0 != frozenTask.id }.count
+            if otherCount > 0 {
+                toast = "Added · adjusted \(otherCount) other\(otherCount == 1 ? "" : "s")"
+            }
+            return
+        }
+        await addTasks([task])
     }
 
     package func editTask(_ task: PlanTask) async {
@@ -719,6 +820,7 @@ package final class PlanModel {
         mutationGeneration += 1
         for i in tasks.tasks.indices {
             guard let change = frozenChanges[tasks.tasks[i].id] else { continue }
+            if let newDay = change.day { tasks.tasks[i].day = newDay }
             tasks.tasks[i].reminderMinutes = change.startMinutes
             tasks.tasks[i].durationMinutes = change.durationMinutes
             tasks.tasks[i].updatedAt = now
@@ -727,6 +829,7 @@ package final class PlanModel {
             try await PlanTaskRepository.update { list in
                 for i in list.tasks.indices {
                     guard let change = frozenChanges[list.tasks[i].id] else { continue }
+                    if let newDay = change.day { list.tasks[i].day = newDay }
                     list.tasks[i].reminderMinutes = change.startMinutes
                     list.tasks[i].durationMinutes = change.durationMinutes
                     list.tasks[i].updatedAt = now
@@ -746,15 +849,25 @@ package final class PlanModel {
         let cal = Calendar.current
         if reflowOthers,
            !previous.isDone(in: state.progress),
-           let prevDay = previous.day,
            let newDay = edited.day,
-           cal.isDate(prevDay, inSameDayAs: newDay),
-           let oldStart = previous.startMinutes,
            let newStart = edited.startMinutes {
-            let oldDur = max(5, previous.durationMinutes ?? PlanTask.defaultDuration)
             let newDur = max(5, edited.durationMinutes ?? PlanTask.defaultDuration)
-            if oldStart != newStart || oldDur != newDur {
-                let changes = PlanSchedule.reflowAfterEdit(
+            let sameDayTimedEdit: Bool = if let prevDay = previous.day,
+                                             cal.isDate(prevDay, inSameDayAs: newDay),
+                                             let oldStart = previous.startMinutes {
+                oldStart != newStart || max(5, previous.durationMinutes ?? PlanTask.defaultDuration) != newDur
+            } else {
+                false
+            }
+            let newlyTimedOrMovedDay: Bool = {
+                guard let prevDay = previous.day else { return true }
+                return !cal.isDate(prevDay, inSameDayAs: newDay) || previous.startMinutes == nil
+            }()
+
+            let changes: [String: PlanSchedule.CalendarTimeChange]?
+            if sameDayTimedEdit, let oldStart = previous.startMinutes {
+                let oldDur = max(5, previous.durationMinutes ?? PlanTask.defaultDuration)
+                changes = PlanSchedule.reflowAfterEdit(
                     editedTaskID: edited.id,
                     oldStartMinutes: oldStart,
                     oldDurationMinutes: oldDur,
@@ -766,9 +879,25 @@ package final class PlanModel {
                     allowReorder: false,
                     calendar: cal
                 )
+            } else if newlyTimedOrMovedDay {
+                changes = PlanSchedule.reflowAfterInsert(
+                    insertedTaskID: edited.id,
+                    startMinutes: newStart,
+                    durationMinutes: newDur,
+                    day: newDay,
+                    allTasks: tasks.tasks.filter { $0.id != edited.id },
+                    progress: state.progress,
+                    calendar: cal
+                )
+            } else {
+                changes = nil
+            }
+
+            if let changes {
                 let now = Date()
                 var finalEdited = edited
                 if let selfChange = changes[edited.id] {
+                    if let movedDay = selfChange.day { finalEdited.day = movedDay }
                     finalEdited.reminderMinutes = selfChange.startMinutes
                     finalEdited.durationMinutes = selfChange.durationMinutes
                 }
@@ -782,6 +911,7 @@ package final class PlanModel {
                     if id == frozenEdited.id {
                         tasks.tasks[i] = frozenEdited
                     } else if let change = frozenChanges[id] {
+                        if let movedDay = change.day { tasks.tasks[i].day = movedDay }
                         tasks.tasks[i].reminderMinutes = change.startMinutes
                         tasks.tasks[i].durationMinutes = change.durationMinutes
                         tasks.tasks[i].updatedAt = now
@@ -794,6 +924,7 @@ package final class PlanModel {
                             if id == frozenEdited.id {
                                 list.tasks[i] = frozenEdited
                             } else if let change = frozenChanges[id] {
+                                if let movedDay = change.day { list.tasks[i].day = movedDay }
                                 list.tasks[i].reminderMinutes = change.startMinutes
                                 list.tasks[i].durationMinutes = change.durationMinutes
                                 list.tasks[i].updatedAt = now
@@ -803,12 +934,106 @@ package final class PlanModel {
                 }
                 let otherCount = frozenChanges.keys.filter { $0 != frozenEdited.id }.count
                 if otherCount > 0 {
-                    toast = "Adjusted \(otherCount) other task\(otherCount == 1 ? "" : "s")"
+                    toast = "Adjusted \(otherCount) other\(otherCount == 1 ? "" : "s")"
                 }
                 return
             }
         }
         await editTask(edited)
+    }
+
+    package func adjustScheduleForActualEnd(
+        taskID: String,
+        actualEnd: Date = Date(),
+        actualStart: Date? = nil,
+        fromActiveTimer: Bool = false
+    ) async {
+        guard Self.isDynamicFlowEnabled else { return }
+        guard let target = tasks.tasks.first(where: { $0.id == taskID }),
+              let taskDay = target.day,
+              let oldStart = target.startMinutes else {
+            return
+        }
+        let cal = Calendar.current
+        let dayStart = cal.startOfDay(for: taskDay)
+        let elapsedFromDayStart = actualEnd.timeIntervalSince(dayStart)
+        guard elapsedFromDayStart > 0, elapsedFromDayStart < 28 * 3600 else { return }
+        if !cal.isDate(taskDay, inSameDayAs: actualEnd) {
+            guard oldStart >= 20 * 60 else { return }
+        }
+        let oldDur = max(5, target.durationMinutes ?? PlanTask.defaultDuration)
+        let oldEnd = oldStart + oldDur
+        let rawActualEndMin = Int(floor(actualEnd.timeIntervalSince(dayStart) / 60.0))
+
+        var resolvedActualStart: Int?
+        if fromActiveTimer {
+            guard rawActualEndMin > 0, rawActualEndMin < 28 * 60 else { return }
+            if rawActualEndMin <= oldStart {
+                guard let actualStart, cal.isDate(actualStart, inSameDayAs: dayStart) else { return }
+                let s = Int(floor(actualStart.timeIntervalSince(dayStart) / 60.0))
+                guard s >= 0, s < rawActualEndMin else { return }
+                let hasBetween = tasks.tasks.contains { other in
+                    other.id != taskID
+                        && (other.day.map { cal.isDate($0, inSameDayAs: dayStart) } ?? false)
+                        && (other.startMinutes.map {
+                            let end = $0 + max(5, other.durationMinutes ?? PlanTask.defaultDuration)
+                            return $0 < oldStart && end > s
+                        } ?? false)
+                }
+                guard !hasBetween else { return }
+                resolvedActualStart = s
+            }
+        } else {
+            guard rawActualEndMin > oldStart, rawActualEndMin <= oldEnd + 180 else { return }
+            if rawActualEndMin > oldEnd {
+                let hasInterveningAnchor = tasks.tasks.contains { other in
+                    other.id != taskID
+                        && other.isDone(in: state.progress)
+                        && (other.day.map { cal.isDate($0, inSameDayAs: dayStart) } ?? false)
+                        && (other.startMinutes.map { $0 >= oldEnd && $0 < rawActualEndMin } ?? false)
+                }
+                guard !hasInterveningAnchor else { return }
+            }
+        }
+
+        let changes = PlanSchedule.reflowAfterActualEnd(
+            taskID: taskID,
+            actualEndMinutes: rawActualEndMin,
+            actualStartMinutes: resolvedActualStart,
+            day: dayStart,
+            allTasks: tasks.tasks,
+            progress: state.progress,
+            calendar: cal
+        )
+        guard !changes.isEmpty else { return }
+        let otherCount = changes.keys.filter { $0 != taskID }.count
+        await applyCalendarTimeChanges(
+            changes,
+            toastMessage: otherCount > 0 ? "Adjusted \(otherCount) following item\(otherCount == 1 ? "" : "s")" : nil
+        )
+    }
+
+    package func adjustScheduleForOvertime(taskID: String, newDurationMinutes: Int) async {
+        guard Self.isDynamicFlowEnabled else { return }
+        guard let target = tasks.tasks.first(where: { $0.id == taskID }),
+              let taskDay = target.day,
+              target.startMinutes != nil else {
+            return
+        }
+        let changes = PlanSchedule.reflowForOvertime(
+            taskID: taskID,
+            newDurationMinutes: newDurationMinutes,
+            day: taskDay,
+            allTasks: tasks.tasks,
+            progress: state.progress,
+            calendar: Calendar.current
+        )
+        guard !changes.isEmpty else { return }
+        let otherCount = changes.keys.filter { $0 != taskID }.count
+        await applyCalendarTimeChanges(
+            changes,
+            toastMessage: otherCount > 0 ? "Extended · shifted \(otherCount) following item\(otherCount == 1 ? "" : "s")" : nil
+        )
     }
 
     func deleteTask(_ task: PlanTask) async {
@@ -1208,6 +1433,7 @@ extension PlanModel {
             progress: state.progress,
             studyStartMinutes: state.settings.studyStartMinutes,
             studyEndMinutes: state.settings.studyEndMinutes,
+            ignoreStudyHours: true,
             now: now,
             calendar: cal
         )
@@ -1243,7 +1469,7 @@ extension PlanModel {
         if rolledTomorrow > 0 {
             toast = "Rebalanced \(movedToday) today · \(rolledTomorrow) rolled to tomorrow"
         } else {
-            toast = "Rebalanced \(movedToday) task\(movedToday == 1 ? "" : "s") from now"
+            toast = "Rebalanced \(movedToday) item\(movedToday == 1 ? "" : "s") from now"
         }
         return (movedToday, rolledTomorrow)
     }
@@ -1292,18 +1518,57 @@ extension PlanModel {
         let cal = Calendar.current
         let now = Date()
         let dayStart = cal.startOfDay(for: now)
-        let newEndDate = now.addingTimeInterval(TimeInterval(max(1, minutes) * 60))
-        let newEndMinute = min(28 * 60 - 5, max(5, Int(ceil(newEndDate.timeIntervalSince(dayStart) / 60.0))))
-
         let existing = tasks.tasks[idx]
+        let existingEndDate: Date? = if let d = existing.day, let s = existing.startMinutes {
+            cal.date(byAdding: .minute, value: s + max(5, existing.durationMinutes ?? PlanTask.defaultDuration), to: cal.startOfDay(for: d))
+        } else {
+            nil
+        }
+        let baseEnd = max(now, existingEndDate ?? now)
+        let newEndDate = baseEnd.addingTimeInterval(TimeInterval(max(1, minutes) * 60))
+        let snappedAdd = PlanSchedule.ceilToGrid(max(1, minutes))
+        let rawEndMin = Int(floor(newEndDate.timeIntervalSince(dayStart) / 60.0))
+        let candidateEnd = PlanSchedule.ceilToGrid(max(5, rawEndMin))
+
         let existingStartOnToday: Int? = if let d = existing.day, cal.isDate(d, inSameDayAs: dayStart),
-                                            let s = existing.startMinutes, s < newEndMinute, (newEndMinute - s) <= 180 {
+                                            let s = existing.startMinutes, s < candidateEnd, (candidateEnd - s) <= 180 {
             s
         } else {
             nil
         }
-        let updatedStart = existingStartOnToday ?? max(0, newEndMinute - max(5, minutes))
+        let updatedStart = existingStartOnToday ?? max(0, min(24 * 60 - 5, candidateEnd - snappedAdd))
+        let newEndMinute = min(28 * 60 - 5, max(updatedStart + snappedAdd, candidateEnd))
         let updatedDuration = max(5, newEndMinute - updatedStart)
+
+        var reflowChanges: [String: PlanSchedule.CalendarTimeChange] = [:]
+        if Self.isDynamicFlowEnabled {
+            if let d = existing.day, cal.isDate(d, inSameDayAs: dayStart), let prevStart = existing.startMinutes {
+                let prevDur = max(5, existing.durationMinutes ?? PlanTask.defaultDuration)
+                reflowChanges = PlanSchedule.reflowAfterEdit(
+                    editedTaskID: taskID,
+                    oldStartMinutes: prevStart,
+                    oldDurationMinutes: prevDur,
+                    newStartMinutes: updatedStart,
+                    newDurationMinutes: updatedDuration,
+                    day: dayStart,
+                    allTasks: tasks.tasks,
+                    progress: state.progress,
+                    allowReorder: false,
+                    calendar: cal
+                )
+            } else {
+                reflowChanges = PlanSchedule.reflowAfterInsert(
+                    insertedTaskID: taskID,
+                    startMinutes: updatedStart,
+                    durationMinutes: updatedDuration,
+                    day: dayStart,
+                    allTasks: tasks.tasks.filter { $0.id != taskID },
+                    progress: state.progress,
+                    calendar: cal
+                )
+            }
+        }
+        let frozenChanges = reflowChanges
 
         mutationGeneration += 1
         tasks.tasks[idx].day = dayStart
@@ -1311,19 +1576,37 @@ extension PlanModel {
         tasks.tasks[idx].durationMinutes = updatedDuration
         tasks.tasks[idx].completedAt = nil
         tasks.tasks[idx].updatedAt = now
+        for j in tasks.tasks.indices where j != idx {
+            guard let change = frozenChanges[tasks.tasks[j].id] else { continue }
+            if let movedDay = change.day { tasks.tasks[j].day = movedDay }
+            tasks.tasks[j].reminderMinutes = change.startMinutes
+            tasks.tasks[j].durationMinutes = change.durationMinutes
+            tasks.tasks[j].updatedAt = now
+        }
 
         _ = await PlanNotifications.requestAuthorization()
         await saveTasksChange {
             try await PlanTaskRepository.update { list in
-                guard let i = list.tasks.firstIndex(where: { $0.id == taskID }) else { return }
-                list.tasks[i].day = dayStart
-                list.tasks[i].reminderMinutes = updatedStart
-                list.tasks[i].durationMinutes = updatedDuration
-                list.tasks[i].completedAt = nil
-                list.tasks[i].updatedAt = now
+                for j in list.tasks.indices {
+                    if list.tasks[j].id == taskID {
+                        list.tasks[j].day = dayStart
+                        list.tasks[j].reminderMinutes = updatedStart
+                        list.tasks[j].durationMinutes = updatedDuration
+                        list.tasks[j].completedAt = nil
+                        list.tasks[j].updatedAt = now
+                    } else if let change = frozenChanges[list.tasks[j].id] {
+                        if let movedDay = change.day { list.tasks[j].day = movedDay }
+                        list.tasks[j].reminderMinutes = change.startMinutes
+                        list.tasks[j].durationMinutes = change.durationMinutes
+                        list.tasks[j].updatedAt = now
+                    }
+                }
             }
         }
-        toast = "Snoozed break by \(minutes)m"
+        let otherCount = frozenChanges.keys.filter { $0 != taskID }.count
+        toast = otherCount > 0
+            ? "Extended break by \(minutes)m · adjusted \(otherCount) other\(otherCount == 1 ? "" : "s")"
+            : "Snoozed break by \(minutes)m"
     }
 
     package func completeBreak(taskID: String) async {
@@ -1340,6 +1623,7 @@ extension PlanModel {
                 list.tasks[i].updatedAt = now
             }
         }
+        await adjustScheduleForActualEnd(taskID: taskID, actualEnd: now, fromActiveTimer: false)
     }
 
     /// Commits everything the user chose in Plan Day (carry-overs, lectures,
@@ -1481,7 +1765,12 @@ extension PlanModel {
             && module.linkedChapterIDs.allSatisfy { state.progress[$0].qbank != nil }
     }
 
-    func setQBankModule(_ module: PlanQBankModule, done: Bool, result: QBankResult?) async {
+    func setQBankModule(
+        _ module: PlanQBankModule,
+        done: Bool,
+        result: QBankResult?,
+        adjustSchedule: Bool = true
+    ) async {
         mutationGeneration += 1
         let now = Date()
         state.progress[qbankModule: module.id] = QBankModuleProgress(
@@ -1501,6 +1790,19 @@ extension PlanModel {
             errorMessage = "Couldn't save QBank module update."
         }
         afterChange()
+        if done, adjustSchedule {
+            let cal = Calendar.current
+            if let timedToday = tasks.tasks.first(where: { task in
+                guard task.qbankModuleID == module.id,
+                      let startMin = task.startMinutes,
+                      let taskDay = task.day else { return false }
+                if cal.isDate(taskDay, inSameDayAs: now) { return true }
+                let elapsed = now.timeIntervalSince(cal.startOfDay(for: taskDay))
+                return startMin >= 20 * 60 && elapsed > 0 && elapsed < 28 * 3600
+            }) {
+                await adjustScheduleForActualEnd(taskID: timedToday.id, actualEnd: now, fromActiveTimer: false)
+            }
+        }
     }
 
     func updateSubject(_ updated: PlanSubject) async {

@@ -182,6 +182,7 @@ package final class FocusModel {
     private var loaded = false
     private var sheetDismissWaiters: [CheckedContinuation<Void, Never>] = []
     private var chimedIDs: Set<String> = []
+    @ObservationIgnored private var lastOvertimeKey: String?
     private var log: Logger { Log.plan }
 
     private init() {}
@@ -264,6 +265,7 @@ package final class FocusModel {
         let now = Date()
         let record = ActiveFocusRecord(active: new, updatedAt: now)
         if new?.id != FocusLocalStore.pendingAsk { FocusLocalStore.pendingAsk = nil }
+        if new == nil { lastOvertimeKey = nil }
         active = new
         activeUpdatedAt = now
         FocusLocalStore.saveRecord(record)
@@ -380,6 +382,7 @@ package final class FocusModel {
 
     private func begin(_ task: PlanTask, showStartPrompt: Bool = true) async {
         activeBreak = nil
+        lastOvertimeKey = nil
         let resolved = resolveTarget(for: task)
         var effectiveTask = task
         if effectiveTask.chapterID == nil, let chapterID = resolved.chapterID {
@@ -445,11 +448,14 @@ package final class FocusModel {
 
     package func extendActive(minutes: Int) async {
         guard var current = active else { return }
-        let added = TimeInterval(max(1, minutes) * 60)
+        let addedMinutes = max(1, minutes)
+        let added = TimeInterval(addedMinutes * 60)
         current.plannedSeconds += added
         chimedIDs.remove(current.id)
         await save(current, sync: true)
-        toast = "Extended by \(max(1, minutes))m"
+        let projectedMinutes = PlanSchedule.ceilSecondsToGridMinutes(Int(current.plannedSeconds))
+        await plan.adjustScheduleForOvertime(taskID: current.taskID, newDurationMinutes: projectedMinutes)
+        toast = "Extended by \(addedMinutes)m"
     }
 
     /// Finish & Log: logs the session, then asks the follow-up question for
@@ -494,9 +500,9 @@ package final class FocusModel {
         if let chapterID = resolved.chapterID {
             let kind = resolved.kind ?? .video
             if kind == .qbank, plan.progress(chapterID).video == nil {
-                await plan.set(.video, chapterID: chapterID, done: true, result: nil)
+                await plan.set(.video, chapterID: chapterID, done: true, result: nil, adjustSchedule: false)
             }
-            await plan.set(kind, chapterID: chapterID, done: true, result: nil)
+            await plan.set(kind, chapterID: chapterID, done: true, result: nil, adjustSchedule: false)
             if var task = storedTask, task.chapterID == nil {
                 task.chapterID = chapterID
                 task.kind = kind
@@ -504,11 +510,25 @@ package final class FocusModel {
             } else if storedTask == nil {
                 _ = try? await PlanTaskRepository.setCustomDone(id: resolved.taskID, done: true)
             }
+            await plan.adjustScheduleForActualEnd(
+                taskID: resolved.taskID,
+                actualEnd: Date(),
+                actualStart: resolved.startedAt,
+                fromActiveTimer: true
+            )
             PlanSyncHook.request(after: .seconds(1))
             await presentNextUpIfApplicable(afterChapterID: chapterID, completedTitle: resolved.title)
             return
         } else if let task = storedTask {
-            if !plan.isDone(task) { await plan.toggleTask(task) }
+            if !plan.isDone(task) {
+                await plan.toggleTask(task, adjustSchedule: false)
+            }
+            await plan.adjustScheduleForActualEnd(
+                taskID: resolved.taskID,
+                actualEnd: Date(),
+                actualStart: resolved.startedAt,
+                fromActiveTimer: true
+            )
         } else if let updatedTasks = try? await PlanTaskRepository.setCustomDone(id: resolved.taskID, done: true) {
             plan.tasks = updatedTasks
             plan.afterChange()
@@ -531,10 +551,39 @@ package final class FocusModel {
     // MARK: - Breaks, Chimes & Chaining
 
     package func checkCountdownChime(now: Date) {
-        if let active, !active.isStopped(at: now),
-           active.elapsed(at: now) >= active.plannedSeconds,
-           chimedIDs.insert(active.id).inserted {
-            FocusAudioPlayer.shared.playChime()
+        if let active, !active.isStopped(at: now) {
+            if active.elapsed(at: now) >= active.plannedSeconds,
+               chimedIDs.insert(active.id).inserted {
+                FocusAudioPlayer.shared.playChime()
+            }
+            if PlanModel.isDynamicFlowEnabled,
+               let task = plan.tasks.tasks.first(where: { $0.id == active.taskID }),
+               let taskDay = task.day,
+               let startMin = task.startMinutes {
+                let currentDur = max(PlanSchedule.gridStepMinutes, task.durationMinutes ?? PlanTask.defaultDuration)
+                let elapsed = active.elapsed(at: now)
+                var neededDur = currentDur
+                if elapsed > TimeInterval(currentDur * 60) {
+                    neededDur = max(neededDur, PlanSchedule.ceilSecondsToGridMinutes(Int(elapsed)))
+                }
+                let dayStart = Calendar.current.startOfDay(for: taskDay)
+                let clockMin = Int(floor(now.timeIntervalSince(dayStart) / 60.0))
+                let plannedEnd = startMin + currentDur
+                if clockMin > plannedEnd && clockMin <= plannedEnd + 240 {
+                    neededDur = max(neededDur, PlanSchedule.ceilToGrid(clockMin) - startMin)
+                }
+                if neededDur > currentDur {
+                    let key = "\(active.id)|\(neededDur)"
+                    if lastOvertimeKey != key {
+                        lastOvertimeKey = key
+                        let targetID = active.taskID
+                        let targetDur = neededDur
+                        Task { @MainActor [weak self] in
+                            await self?.plan.adjustScheduleForOvertime(taskID: targetID, newDurationMinutes: targetDur)
+                        }
+                    }
+                }
+            }
         }
         if let brk = activeBreak, !brk.isPaused, brk.isFinished(at: now),
            chimedIDs.insert(brk.id).inserted {
@@ -659,6 +708,7 @@ package final class FocusModel {
         let today = cal.startOfDay(for: now)
         let comps = cal.dateComponents([.hour, .minute], from: now)
         let nowMinutes = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
+        let snappedNow = max(0, min(24 * 60 - PlanSchedule.gridStepMinutes, PlanSchedule.snapToGrid(nowMinutes)))
         let clampedDuration = max(5, durationMinutes)
 
         let targetTask: PlanTask
@@ -668,23 +718,24 @@ package final class FocusModel {
             !plan.isDone($0) &&
             ($0.day.map { cal.isDate($0, inSameDayAs: today) } ?? false)
         }) {
+            let previous = existing
             existing.durationMinutes = clampedDuration
-            if existing.startMinutes == nil { existing.startMinutes = nowMinutes }
+            if existing.startMinutes == nil { existing.startMinutes = snappedNow }
             existing.updatedAt = now
-            await plan.editTask(existing)
+            await plan.editTaskWithReflow(existing, previous: previous, reflowOthers: PlanModel.isDynamicFlowEnabled)
             targetTask = existing
         } else {
             let tagID = plan.subjectTags.tag(forSubjectName: loc.subject.name)?.id
             let created = PlanTask(
                 title: PlanTask.chapterTitle(loc.chapter.name, kind: kind),
                 day: today,
-                reminderMinutes: nowMinutes,
+                reminderMinutes: snappedNow,
                 durationMinutes: clampedDuration,
                 subjectTagID: tagID,
                 chapterID: chapterID,
                 kind: kind
             )
-            await plan.addTasks([created])
+            await plan.addTaskWithReflow(created, reflowOthers: PlanModel.isDynamicFlowEnabled)
             targetTask = created
         }
         activeBreak = nil
@@ -734,14 +785,20 @@ package final class FocusModel {
             return
         }
         if plan.progress(chapterID).video == nil {
-            await plan.set(.video, chapterID: chapterID, done: true, result: nil)
+            await plan.set(.video, chapterID: chapterID, done: true, result: nil, adjustSchedule: false)
         }
-        await plan.set(.qbank, chapterID: chapterID, done: true, result: result)
+        await plan.set(.qbank, chapterID: chapterID, done: true, result: result, adjustSchedule: false)
         if var task = plan.tasks.tasks.first(where: { $0.id == resolved.taskID }), task.chapterID == nil {
             task.chapterID = chapterID
             task.kind = .qbank
             await plan.editTask(task)
         }
+        await plan.adjustScheduleForActualEnd(
+            taskID: resolved.taskID,
+            actualEnd: Date(),
+            actualStart: resolved.startedAt,
+            fromActiveTimer: true
+        )
         PlanSyncHook.request(after: .seconds(1))
         await presentNextUpIfApplicable(afterChapterID: chapterID, completedTitle: resolved.title)
     }

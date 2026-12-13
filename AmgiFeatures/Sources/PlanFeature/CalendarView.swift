@@ -64,7 +64,7 @@ package struct CalendarView: View {
     static let hourHeight: CGFloat = 120
     static let gutter: CGFloat = 56
     /// Shortest a planned block, or a block of studying, is drawn.
-    static let plannedMinimumHeight: CGFloat = 18
+    static let plannedMinimumHeight: CGFloat = 24
     static let studiedMinimumHeight: CGFloat = 52
     /// The week pager reaches this far either side of the current week.
     static let weekRange = -26...78
@@ -125,6 +125,15 @@ package struct CalendarView: View {
         isToday && timed.contains { !model.isDone($0) }
     }
 
+    private var defaultNewBreakStartMinutes: Int {
+        if isToday {
+            let c = Calendar.current.dateComponents([.hour, .minute], from: Date())
+            let mins = (c.hour ?? 0) * 60 + (c.minute ?? 0)
+            return min(23 * 60 + 55, max(0, PlanSchedule.ceilToGrid(mins)))
+        }
+        return 12 * 60
+    }
+
     // MARK: Toolbar
 
     @ToolbarContentBuilder
@@ -138,6 +147,9 @@ package struct CalendarView: View {
                 }
                 Toggle("Dynamic Flow (5-min auto-adjust)", systemImage: "arrow.up.and.down.text.horizontal", isOn: $dynamicFlow)
                 Divider()
+                Button("Add Break…", systemImage: "cup.and.saucer") {
+                    editing = .new(defaultDay: selected, startMinutes: defaultNewBreakStartMinutes, isBreak: true)
+                }
                 Button("Plan Day…", systemImage: "calendar.badge.checkmark") { showPlanDay = true }
                 Button("Rebalance Rest of Day", systemImage: "arrow.triangle.2.circlepath") {
                     Task { _ = await model.rebalanceRestOfDay() }
@@ -360,7 +372,7 @@ package struct CalendarView: View {
         )
         .contentShape(Rectangle())
         .onTapGesture {
-            if task.isBreak {
+            if task.isBreak && !model.isDone(task) && isToday {
                 BreakAlarmCoordinator.shared.openBreakStand(for: task)
             } else {
                 editing = .edit(task)
@@ -548,8 +560,12 @@ package struct CalendarView: View {
     }
 
     private var displayedTimedTasks: [PlanTask] {
-        timed.map { task in
+        let cal = Calendar.current
+        return timed.compactMap { task in
             guard let change = dragState?.previewChanges[task.id] else { return task }
+            if let movedDay = change.day, !cal.isDate(movedDay, inSameDayAs: selected) {
+                return nil
+            }
             var copy = task
             copy.reminderMinutes = change.startMinutes
             copy.durationMinutes = change.durationMinutes
@@ -731,9 +747,10 @@ package struct CalendarView: View {
             if isInteractive {
                 Color.clear
                     .frame(
-                        width: min(max(32, blockWidth * 0.45), 76),
-                        height: height >= 32 ? 16 : 10
+                        width: min(max(48, blockWidth * 0.45), 96),
+                        height: height >= 34 ? 18 : 14
                     )
+                    .offset(y: 4)
                     .contentShape(Rectangle())
                     .highPriorityGesture(
                         DragGesture(minimumDistance: 3, coordinateSpace: NamedCoordinateSpace.named("calendarTimeline"))
@@ -756,7 +773,7 @@ package struct CalendarView: View {
         .offset(x: x, y: top)
         .onTapGesture {
             guard dragState == nil else { return }
-            if task.isBreak {
+            if task.isBreak && !done && isToday {
                 BreakAlarmCoordinator.shared.openBreakStand(for: task)
             } else {
                 editing = .edit(task)
@@ -798,7 +815,7 @@ package struct CalendarView: View {
         }
         guard var current = dragState, current.taskID == task.id else { return }
         let deltaMinutes = Int((translationY / Self.hourHeight * 60).rounded())
-        let snapped = max(0, min(24 * 60 - current.originalDuration, PlanSchedule.snapToGrid(current.originalStart + deltaMinutes)))
+        let snapped = max(0, min(24 * 60 - PlanSchedule.gridStepMinutes, PlanSchedule.snapToGrid(current.originalStart + deltaMinutes)))
         guard snapped != current.rawSnappedValue || current.previewChanges.isEmpty else { return }
 
         let changes: [String: PlanSchedule.CalendarTimeChange]
@@ -1198,14 +1215,14 @@ struct TimelineBlock<MenuContent: View>: View {
             .padding(.top, height >= 40 ? 6 : 2)
             .padding(.bottom, height < 34 ? 5 : (height >= 40 ? 6 : 2))
             Spacer(minLength: 0)
-            if !isDone && !isDragging && height >= 28 && width >= 120 {
+            if !isDone && !isDragging && height >= 20 && width >= 96 {
                 Menu {
                     menuContent()
                 } label: {
                     Image(systemName: "ellipsis")
                         .amgiFont(.captionBold)
                         .foregroundStyle(subtitleColor)
-                        .frame(width: 28, height: 28)
+                        .frame(width: 28, height: min(height, 26))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

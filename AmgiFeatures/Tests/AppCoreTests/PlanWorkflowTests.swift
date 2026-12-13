@@ -666,9 +666,11 @@ struct PlanWorkflowTests {
         )
         #expect(!suppressed.items.contains(where: { $0.isBreak }))
 
-        // Manual placement recommender finds gap right after t2 (index 2 in [t1, t2, t3])
-        let insertIdx = PlanMath.recommendedBreakInsertIndex(in: [t1, t2, t3], selectedIDs: ["t1", "t2", "t3"])
-        #expect(insertIdx == 2)
+        // Manual placement inserts after the latest checked task
+        let insertIdxAll = PlanMath.recommendedBreakInsertIndex(in: [t1, t2, t3], selectedIDs: ["t1", "t2", "t3"])
+        #expect(insertIdxAll == 3)
+        let insertIdxTwo = PlanMath.recommendedBreakInsertIndex(in: [t1, t2, t3], selectedIDs: ["t1", "t2"])
+        #expect(insertIdxTwo == 2)
     }
 
     @Test func slotPlanDayItems_pinsExplicitTimesFirstAndFlowsAutoInOrder() {
@@ -1026,5 +1028,247 @@ struct PlanWorkflowTests {
         )
         #expect(shrunk["done2"] == nil)
         #expect(shrunk["s2"] == nil) // Stays past 9:45-10:15 anchor rather than overlapping it
+    }
+
+    @Test func planDayAdaptiveFollowUps_includesSelectedLectureFlashcardsAt30SecondsPerCard() {
+        #expect(PlanMath.estimatedFlashcardsMinutes(cardCount: 10) == 5)
+        #expect(PlanMath.estimatedFlashcardsMinutes(cardCount: 25) == 15)
+        #expect(PlanMath.estimatedFlashcardsMinutes(cardCount: 40) == 20)
+        #expect(PlanMath.estimatedFlashcardsMinutes(cardCount: 65) == 35)
+
+        let c1 = PlanChapter(id: "c1", name: "01 Pituitary", tag: "Med::Endo::01")
+        let c2 = PlanChapter(id: "c2", name: "02 Thyroid", tag: "Med::Endo::02")
+        let c3 = PlanChapter(id: "c3", name: "03 Adrenal", tag: nil)
+        let sys = PlanSystem(id: "s1", name: "Endocrine System", chapters: [c1, c2, c3])
+        let med = PlanSubject(id: "med", name: "Medicine", source: .tags, systems: [sys])
+        let state = PlanState(settings: PlanSettings(), syllabus: PlanSyllabus(subjects: [med]), progress: PlanProgress())
+
+        let counts: [String: Int] = ["c1": 25, "c2": 65, "c3": 0]
+        let followUps = PlanMath.planDayAdaptiveFollowUps(
+            in: state,
+            alreadyScheduledChapterIDs: [],
+            selectedLectureChapterIDs: ["c1", "c2", "c3"],
+            existingDraftChapterKindKeys: ["c1|video", "c2|video", "c3|video"],
+            existingDraftQBankIDs: [],
+            activeSystemKeys: ["med|s1"],
+            tags: SubjectTagList(),
+            chapterHasCards: { (counts[$0.id] ?? 0) > 0 },
+            chapterCardCount: { counts[$0.id] }
+        )
+
+        let fc1 = followUps.first { $0.chapterID == "c1" && $0.kind == .flashcards }
+        let fc2 = followUps.first { $0.chapterID == "c2" && $0.kind == .flashcards }
+        let fc3 = followUps.first { $0.chapterID == "c3" && $0.kind == .flashcards }
+        #expect(fc1?.durationMinutes == 15)
+        #expect(fc1?.subtitle.contains("25 cards") == true)
+        #expect(fc2?.durationMinutes == 35)
+        #expect(fc2?.subtitle.contains("65 cards") == true)
+        #expect(fc3 == nil)
+    }
+
+    @Test func recommendedBreakInsertIndex_slotsAfterLatestCheckedTaskAndAfterPinnedTask() {
+        let day = date(2026, 12, 8, hour: 0, minute: 0)
+        let items = [
+            PlanDayDraftItem(id: "i0", title: "Carry", subtitle: "", durationMinutes: 30, subjectTagID: nil, chapterID: nil, kind: nil, category: .custom, isSelectedByDefault: false),
+            PlanDayDraftItem(id: "i1", title: "Lecture 1", subtitle: "", durationMinutes: 45, subjectTagID: nil, chapterID: "c1", kind: .video, category: .upNext(chapterID: "c1", kind: .video), isSelectedByDefault: true),
+            PlanDayDraftItem(id: "i2", title: "Lecture 2", subtitle: "", durationMinutes: 45, subjectTagID: nil, chapterID: nil, kind: .video, category: .custom, isSelectedByDefault: false),
+        ]
+
+        // Only i1 checked -> custom break inserts at index 2 (after i1, never at 0)
+        #expect(PlanMath.recommendedBreakInsertIndex(in: items, selectedIDs: ["i1"]) == 2)
+        // Nothing checked -> appends at end
+        #expect(PlanMath.recommendedBreakInsertIndex(in: items, selectedIDs: []) == items.count)
+
+        // When previous checked task is pinned at 14:00-14:45, an Auto break inserted right after it slots at 14:45 (not 8:00 AM start of day)
+        let slotted = PlanSchedule.slotPlanDayItems(
+            [
+                .init(id: "i1", durationMinutes: 45, pinnedStartMinutes: 14 * 60),
+                .init(id: "brk", durationMinutes: 15, pinnedStartMinutes: nil),
+            ],
+            day: day,
+            existingTasks: [],
+            studyStartMinutes: 8 * 60,
+            studyEndMinutes: 22 * 60,
+            now: day,
+            calendar: calendar
+        )
+        #expect(slotted["i1"]?.startMinutes == 14 * 60)
+        #expect(slotted["brk"]?.startMinutes == 14 * 60 + 45)
+    }
+
+    @Test func reflowAfterInsert_pushesCollidingTasksAndBreaksIgnoringStudyHours() {
+        let day = date(2026, 12, 8, hour: 0, minute: 0)
+        let nextDay = calendar.date(byAdding: .day, value: 1, to: day)!
+
+        // Early morning insert before 8 AM study window pushes both task & break down seamlessly
+        let t1 = PlanTask(id: "t1", title: "Morning Task", day: day, reminderMinutes: 6 * 60 + 30, durationMinutes: 30)
+        let b1 = PlanTask(id: "b1", title: "Tea Break", day: day, reminderMinutes: 7 * 60, durationMinutes: 15, isBreak: true)
+        let t2 = PlanTask(id: "t2", title: "Unrelated Later", day: day, reminderMinutes: 10 * 60, durationMinutes: 45)
+
+        let earlyInsert = PlanSchedule.reflowAfterInsert(
+            insertedTaskID: "new1",
+            startMinutes: 6 * 60 + 15,
+            durationMinutes: 45, // 6:15 - 7:00 -> pushes t1 to 7:00 and b1 to 7:30; t2 untouched
+            day: day,
+            allTasks: [t1, b1, t2],
+            progress: PlanProgress(),
+            calendar: calendar
+        )
+        #expect(earlyInsert["new1"]?.startMinutes == 6 * 60 + 15)
+        #expect(earlyInsert["t1"]?.startMinutes == 7 * 60)
+        #expect(earlyInsert["b1"]?.startMinutes == 7 * 60 + 30)
+        #expect(earlyInsert["t2"] == nil)
+
+        // Late-night insert past 12 AM pushes colliding task onto next day at 00:15
+        let lateExisting = PlanTask(id: "late", title: "Late Task", day: day, reminderMinutes: 23 * 60 + 45, durationMinutes: 30)
+        let midnightInsert = PlanSchedule.reflowAfterInsert(
+            insertedTaskID: "newLate",
+            startMinutes: 23 * 60 + 30,
+            durationMinutes: 45, // 23:30 - 00:15 next day
+            day: day,
+            allTasks: [lateExisting],
+            progress: PlanProgress(),
+            calendar: calendar
+        )
+        #expect(midnightInsert["late"]?.day == nextDay)
+        #expect(midnightInsert["late"]?.startMinutes == 15)
+    }
+
+    @Test func reflowAfterActualEnd_handlesShorterAndLongerCompletionForTasksAndBreaksIgnoringStudyHours() {
+        let day = date(2026, 12, 8, hour: 0, minute: 0)
+        let nextDay = calendar.date(byAdding: .day, value: 1, to: day)!
+
+        let t1 = PlanTask(id: "t1", title: "First Block", day: day, reminderMinutes: 6 * 60, durationMinutes: 60) // 6:00-7:00 (before 8 AM!)
+        let b1 = PlanTask(id: "b1", title: "Break", day: day, reminderMinutes: 7 * 60, durationMinutes: 15, isBreak: true)
+        let t2 = PlanTask(id: "t2", title: "Second Block", day: day, reminderMinutes: 7 * 60 + 15, durationMinutes: 45)
+
+        // Finished 20m early at 6:40 -> t1 shrinks to 40m, break pulls up to 6:40, t2 pulls up to 6:55
+        let earlyFinish = PlanSchedule.reflowAfterActualEnd(
+            taskID: "t1",
+            actualEndMinutes: 6 * 60 + 40,
+            day: day,
+            allTasks: [t1, b1, t2],
+            progress: PlanProgress(),
+            calendar: calendar
+        )
+        #expect(earlyFinish["t1"]?.durationMinutes == 40)
+        #expect(earlyFinish["b1"]?.startMinutes == 6 * 60 + 40)
+        #expect(earlyFinish["t2"]?.startMinutes == 6 * 60 + 55)
+
+        // Running long past midnight: tLate (23:10-23:40) + break (23:40-23:55) + tFollow (23:55-00:15) -> actualEnd at 23:50 shifts break to 23:50 and tFollow to 00:05 next day
+        let tLate = PlanTask(id: "tl", title: "Late Block", day: day, reminderMinutes: 23 * 60 + 10, durationMinutes: 30)
+        let bLate = PlanTask(id: "bl", title: "Late Break", day: day, reminderMinutes: 23 * 60 + 40, durationMinutes: 15, isBreak: true)
+        let tFollow = PlanTask(id: "tf", title: "Night Cards", day: day, reminderMinutes: 23 * 60 + 55, durationMinutes: 20)
+        let lateFinish = PlanSchedule.reflowAfterActualEnd(
+            taskID: "tl",
+            actualEndMinutes: 23 * 60 + 50,
+            day: day,
+            allTasks: [tLate, bLate, tFollow],
+            progress: PlanProgress(),
+            calendar: calendar
+        )
+        #expect(lateFinish["tl"]?.durationMinutes == 40)
+        #expect(lateFinish["bl"]?.startMinutes == 23 * 60 + 50)
+        #expect(lateFinish["tf"]?.day == nextDay)
+        #expect(lateFinish["tf"]?.startMinutes == 5)
+    }
+
+    @Test func reflowAfterEdit_moveAndResizeBreakAdjustsSurroundingTasks() {
+        let day = date(2026, 12, 8, hour: 0, minute: 0)
+        let t1 = PlanTask(id: "t1", title: "Morning Lecture", day: day, reminderMinutes: 7 * 60, durationMinutes: 45)
+        let brk = PlanTask(id: "brk", title: "Break", day: day, reminderMinutes: 7 * 60 + 45, durationMinutes: 15, isBreak: true)
+        let t2 = PlanTask(id: "t2", title: "QBank", day: day, reminderMinutes: 8 * 60, durationMinutes: 30)
+
+        // Resize break longer 15m -> 25m shifts t2 from 8:00 to 8:10
+        let resizedBreak = PlanSchedule.reflowAfterEdit(
+            editedTaskID: "brk",
+            oldStartMinutes: 7 * 60 + 45,
+            oldDurationMinutes: 15,
+            newStartMinutes: 7 * 60 + 45,
+            newDurationMinutes: 25,
+            day: day,
+            allTasks: [t1, brk, t2],
+            progress: PlanProgress(),
+            allowReorder: false,
+            calendar: calendar
+        )
+        #expect(resizedBreak["brk"]?.durationMinutes == 25)
+        #expect(resizedBreak["t2"]?.startMinutes == 8 * 60 + 10)
+        #expect(resizedBreak["t1"] == nil)
+
+        // Drag break up earlier before t1 (ignoring 8 AM study window) swaps order and packs tightly
+        let movedBreak = PlanSchedule.reflowAfterEdit(
+            editedTaskID: "brk",
+            oldStartMinutes: 7 * 60 + 45,
+            oldDurationMinutes: 15,
+            newStartMinutes: 7 * 60 + 5,
+            newDurationMinutes: 15,
+            day: day,
+            allTasks: [t1, brk, t2],
+            progress: PlanProgress(),
+            allowReorder: true,
+            calendar: calendar
+        )
+        #expect(movedBreak["brk"]?.startMinutes == 7 * 60)
+        #expect(movedBreak["t1"]?.startMinutes == 7 * 60 + 15)
+        #expect(movedBreak["t2"] == nil)
+    }
+
+    @Test func reflowForOvertime_expandsTaskAndShiftsFollowingTasksAndBreaks() {
+        let day = date(2026, 12, 8, hour: 0, minute: 0)
+        let t1 = PlanTask(id: "t1", title: "Lecture", day: day, reminderMinutes: 6 * 60, durationMinutes: 45)
+        let b1 = PlanTask(id: "b1", title: "Break", day: day, reminderMinutes: 6 * 60 + 45, durationMinutes: 15, isBreak: true)
+        let t2 = PlanTask(id: "t2", title: "QBank", day: day, reminderMinutes: 7 * 60, durationMinutes: 30)
+
+        let overtime = PlanSchedule.reflowForOvertime(
+            taskID: "t1",
+            newDurationMinutes: 57, // rounds up to 60m -> +15m
+            day: day,
+            allTasks: [t1, b1, t2],
+            progress: PlanProgress(),
+            calendar: calendar
+        )
+        #expect(overtime["t1"]?.durationMinutes == 60)
+        #expect(overtime["b1"]?.startMinutes == 7 * 60)
+        #expect(overtime["t2"]?.startMinutes == 7 * 60 + 15)
+    }
+
+    @Test func rebalanceToday_ignoreStudyHoursPacksFromEarlyMorningAndPastMidnight() {
+        let earlyNow = date(2026, 12, 8, hour: 6, minute: 12) // before 8 AM window
+        let dayStart = calendar.startOfDay(for: earlyNow)
+        let u1 = PlanTask(id: "u1", title: "Early Block", day: dayStart, reminderMinutes: 7 * 60, durationMinutes: 30)
+        let b1 = PlanTask(id: "b1", title: "Break", day: dayStart, reminderMinutes: 7 * 60 + 30, durationMinutes: 15, isBreak: true)
+
+        let slots = PlanSchedule.rebalanceToday(
+            in: PlanTaskList(tasks: [u1, b1]),
+            progress: PlanProgress(),
+            studyStartMinutes: 8 * 60,
+            studyEndMinutes: 24 * 60,
+            ignoreStudyHours: true,
+            now: earlyNow,
+            calendar: calendar
+        )
+        #expect(slots["u1"]?.day == dayStart)
+        #expect(slots["u1"]?.startMinutes == 6 * 60 + 15) // ignores 8:00 AM floor!
+        #expect(slots["b1"]?.startMinutes == 6 * 60 + 45)
+
+        // Late-night rebalance at 23:48 packs starting at 23:50 and rolls overflow to tomorrow 00:00 (not 8 AM!)
+        let lateNow = date(2026, 12, 8, hour: 23, minute: 48)
+        let n1 = PlanTask(id: "n1", title: "Last Block", day: dayStart, reminderMinutes: 22 * 60, durationMinutes: 10)
+        let n2 = PlanTask(id: "n2", title: "Post-Midnight Block", day: dayStart, reminderMinutes: 22 * 60 + 30, durationMinutes: 30)
+        let lateSlots = PlanSchedule.rebalanceToday(
+            in: PlanTaskList(tasks: [n1, n2]),
+            progress: PlanProgress(),
+            studyStartMinutes: 8 * 60,
+            studyEndMinutes: 24 * 60,
+            ignoreStudyHours: true,
+            now: lateNow,
+            calendar: calendar
+        )
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: dayStart)!
+        #expect(lateSlots["n1"]?.day == dayStart)
+        #expect(lateSlots["n1"]?.startMinutes == 23 * 60 + 50)
+        #expect(lateSlots["n2"]?.day == tomorrow)
+        #expect(lateSlots["n2"]?.startMinutes == 0)
     }
 }

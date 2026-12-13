@@ -15,7 +15,7 @@ import Theme
 import UI
 
 enum TaskEditTarget: Identifiable {
-    case new(defaultDay: Date?, startMinutes: Int? = nil)
+    case new(defaultDay: Date?, startMinutes: Int? = nil, isBreak: Bool = false)
     case edit(PlanTask)
 
     var id: String {
@@ -41,6 +41,7 @@ struct TaskComposerView: View {
     @FocusState private var textFocused: Bool
 
     // Fields
+    @State private var isBreak = false
     @State private var tagID: String?
     @State private var subjectID: String?
     @State private var systemID: String?
@@ -63,11 +64,15 @@ struct TaskComposerView: View {
     @State private var autoReflowOthers = true
 
     private var isNew: Bool { if case .new = target { true } else { false } }
-    private var canAutoReflowEditedTask: Bool {
-        if case .edit(let task) = target {
-            return !model.isDone(task) && task.startMinutes != nil
+    private var canAutoReflow: Bool {
+        switch target {
+        case .new: true
+        case .edit(let task): !model.isDone(task)
         }
-        return false
+    }
+    private var navigationTitleText: String {
+        if isBreak { return isNew ? "New Break" : "Edit Break" }
+        return isNew ? "New Task" : "Edit Task"
     }
     private var syllabus: PlanSyllabus { model.state.syllabus }
     private var subject: PlanSubject? { syllabus.subjects.first { $0.id == subjectID } }
@@ -83,18 +88,25 @@ struct TaskComposerView: View {
     }
 
     private static let durations = [5, 10, 15, 20, 30, 45, 60, 90, 120, 180]
+    private static let breakDurations = [5, 10, 15, 20, 30, 45, 60]
+    private static let breakLabelSuggestions = ["Break", "Coffee Break", "Lunch", "Walk"]
 
     var body: some View {
         Form {
-            if isNew { quickAddSection }
-            subjectSection
-            kindSection
+            if isNew {
+                typeSwitcherSection
+                if !isBreak { quickAddSection }
+            }
+            if !isBreak {
+                subjectSection
+                kindSection
+            }
             titleSection
             whenSection
-            if chapter == nil { extrasSection }
+            if !isBreak && chapter == nil { extrasSection }
             if case .edit(let task) = target { editActions(task) }
         }
-        .navigationTitle(isNew ? "New Task" : "Edit Task")
+        .navigationTitle(navigationTitleText)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
@@ -109,7 +121,34 @@ struct TaskComposerView: View {
         .onAppear(perform: populate)
         .task(id: systemID) {
             // Only the chosen system's chapters: a whole subject is hundreds of queries.
-            if let system { await model.loadCardCounts(chapters: system.chapters) }
+            if !isBreak, let system { await model.loadCardCounts(chapters: system.chapters) }
+        }
+    }
+
+    private var typeSwitcherSection: some View {
+        Section {
+            Picker("Item Type", selection: $isBreak) {
+                Text("Study Task").tag(false)
+                Text("Break").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets())
+            .onChange(of: isBreak) { _, nowBreak in
+                if nowBreak {
+                    hasDay = true
+                    hasTime = true
+                    if !userEditedDuration {
+                        duration = max(5, model.state.settings.defaultBreakMinutes)
+                    }
+                    if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        title = "Break"
+                    }
+                    textFocused = false
+                } else if title == "Break" {
+                    title = ""
+                }
+            }
         }
     }
 
@@ -382,26 +421,46 @@ struct TaskComposerView: View {
     }
 
     private var autoTitle: String {
+        if isBreak { return "Break" }
         if let chapter { return PlanTask.chapterTitle(chapter.name, kind: kind ?? .video) }
         if let tag = tag, let kind = kind { return "\(tag.name) — \(kind.title)" }
         return ""
     }
 
     private var titleSection: some View {
-        Section("Title") {
-            TextField(autoTitle.isEmpty ? "What's the task?" : autoTitle, text: $title, axis: .vertical)
+        Section(isBreak ? "Break Label" : "Title") {
+            TextField(isBreak ? "Break title" : (autoTitle.isEmpty ? "What's the task?" : autoTitle), text: $title, axis: .vertical)
+            if isBreak {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: AmgiSpacing.xs) {
+                        ForEach(Self.breakLabelSuggestions, id: \.self) { label in
+                            Button(label) {
+                                title = label
+                            }
+                            .amgiFont(.captionBold)
+                            .padding(.horizontal, AmgiSpacing.md)
+                            .frame(minHeight: 32)
+                            .background(Capsule().fill(title == label ? FocusStyle.breakTeal : palette.surfaceElevated))
+                            .foregroundStyle(title == label ? Color.white : palette.textPrimary)
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
         }
     }
 
     // MARK: When
 
     private var whenSection: some View {
-        Section("When") {
+        let durationPresets = isBreak ? Self.breakDurations : Self.durations
+        let maxStepperDuration = isBreak ? 180 : (12 * 60)
+        return Section("When") {
             Toggle("Date", isOn: $hasDay)
             if hasDay {
                 DatePicker("Day", selection: $day, displayedComponents: .date)
                 Toggle("Time", isOn: $hasTime.animation())
-                if !hasTime, isNew, let slot = suggestedNextFreeSlot {
+                if !hasTime, isNew, !isBreak, let slot = suggestedNextFreeSlot {
                     let slotDayText = Calendar.current.isDateInToday(slot.day)
                         ? timeText(slot.startMinutes)
                         : "\(slot.day.formatted(.dateTime.weekday(.abbreviated))) \(timeText(slot.startMinutes))"
@@ -447,17 +506,17 @@ struct TaskComposerView: View {
                             Text(durationText(duration))
                                 .monospacedDigit()
                                 .foregroundStyle(palette.textSecondary)
-                            Stepper("Duration", value: durationBinding, in: 5...(12 * 60), step: 5)
+                            Stepper("Duration", value: durationBinding, in: 5...maxStepperDuration, step: 5)
                                 .labelsHidden()
                         }
-                        if let raw = chapterRawVideoMinutes, let suggested = chapterSuggestedVideoMinutes {
+                        if !isBreak, let raw = chapterRawVideoMinutes, let suggested = chapterSuggestedVideoMinutes {
                             Text("Lecture: \(durationText(raw)) · Suggested: \(durationText(suggested))")
                                 .amgiFont(.micro)
                                 .foregroundStyle(palette.accent)
                         }
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: AmgiSpacing.xs) {
-                                ForEach(Self.durations, id: \.self) { minutes in
+                                ForEach(durationPresets, id: \.self) { minutes in
                                     Button(durationText(minutes)) {
                                         duration = minutes
                                         userEditedDuration = true
@@ -474,11 +533,11 @@ struct TaskComposerView: View {
                     }
                     .padding(.vertical, AmgiSpacing.xs)
                     LabeledContent("Ends", value: timeText(minutes(of: start) + duration))
-                    if canAutoReflowEditedTask {
+                    if canAutoReflow {
                         Toggle(isOn: $autoReflowOthers) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Auto-adjust other tasks")
-                                Text("Shifts following tasks when time or length changes")
+                                Text("Shifts following tasks & breaks when added or changed")
                                     .amgiFont(.micro)
                                     .foregroundStyle(palette.textSecondary)
                             }
@@ -509,7 +568,16 @@ struct TaskComposerView: View {
     @ViewBuilder
     private func editActions(_ task: PlanTask) -> some View {
         Section {
-            if task.kind == .flashcards, let id = task.chapterID, onStudyDeck != nil {
+            if task.isBreak && !model.isDone(task) {
+                Button {
+                    dismiss()
+                    BreakAlarmCoordinator.shared.openBreakStand(for: task)
+                } label: {
+                    Label("Open Break Stand", systemImage: "cup.and.saucer.fill")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+            }
+            if !task.isBreak, task.kind == .flashcards, let id = task.chapterID, onStudyDeck != nil {
                 Button {
                     Task {
                         if let deck = await model.chapterDeck(chapterID: id) {
@@ -530,7 +598,7 @@ struct TaskComposerView: View {
                       systemImage: model.isDone(task) ? "arrow.uturn.backward" : "checkmark.circle")
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
-            Button("Delete Task", role: .destructive) {
+            Button(task.isBreak ? "Delete Break" : "Delete Task", role: .destructive) {
                 Task { await model.deleteTask(task) }
                 dismiss()
             }
@@ -655,15 +723,25 @@ struct TaskComposerView: View {
         populated = true
         autoReflowOthers = defaultDynamicFlow
         switch target {
-        case .new(let defaultDay, let startMinutes):
-            hasDay = defaultDay != nil || startMinutes != nil
+        case .new(let defaultDay, let startMinutes, let targetIsBreak):
+            isBreak = targetIsBreak
+            hasDay = defaultDay != nil || startMinutes != nil || targetIsBreak
             day = defaultDay ?? Date()
             if let startMinutes {
                 hasTime = true
                 start = date(atMinutes: startMinutes)
+            } else if targetIsBreak {
+                hasTime = true
             }
-            textFocused = true
+            if targetIsBreak {
+                duration = max(5, model.state.settings.defaultBreakMinutes)
+                title = "Break"
+                textFocused = false
+            } else {
+                textFocused = true
+            }
         case .edit(let task):
+            isBreak = task.isBreak
             title = task.chapterID != nil && task.title == PlanTask.chapterTitle(chapterName(task) ?? "", kind: task.kind ?? .video) ? "" : task.title
             hasDay = task.day != nil
             day = task.day ?? Date()
@@ -679,15 +757,17 @@ struct TaskComposerView: View {
             kind = task.kind ?? (task.chapterID != nil ? .video : nil)
             manualKind = kind
             tagID = model.tag(for: task)?.id
-            if let id = task.chapterID, let location = syllabus.location(of: id) {
-                subjectID = location.subject.id
-                systemID = location.system.id
-                chapterID = id
-                manualSubjectID = subjectID
-                manualSystemID = systemID
-            } else if let tagID = tagID {
-                subjectID = syllabus.subjects.first { model.subjectTags.tag(forSubjectName: $0.name)?.id == tagID }?.id
-                manualSubjectID = subjectID
+            if !task.isBreak {
+                if let id = task.chapterID, let location = syllabus.location(of: id) {
+                    subjectID = location.subject.id
+                    systemID = location.system.id
+                    chapterID = id
+                    manualSubjectID = subjectID
+                    manualSystemID = systemID
+                } else if let tagID = tagID {
+                    subjectID = syllabus.subjects.first { model.subjectTags.tag(forSubjectName: $0.name)?.id == tagID }?.id
+                    manualSubjectID = subjectID
+                }
             }
         }
     }
@@ -702,7 +782,7 @@ struct TaskComposerView: View {
     }
 
     private var needsChapterChoice: Bool {
-        isNew && parse.chapterIDs.count > 1 && chapterID == nil
+        !isBreak && isNew && parse.chapterIDs.count > 1 && chapterID == nil
     }
 
     private var canSave: Bool { !finalTitle.isEmpty && !needsChapterChoice }
@@ -712,6 +792,47 @@ struct TaskComposerView: View {
         let cal = Calendar.current
         let plannedDay = hasDay ? cal.startOfDay(for: day) : nil
         let startMinutes = hasDay && hasTime ? minutes(of: start) : nil
+        let shouldReflow = autoReflowOthers
+
+        if isBreak {
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedBreakTitle = trimmed.isEmpty ? "Break" : trimmed
+            let breakDur = max(5, duration)
+            switch target {
+            case .new:
+                let task = PlanTask(
+                    title: resolvedBreakTitle,
+                    day: plannedDay,
+                    reminderMinutes: startMinutes,
+                    durationMinutes: breakDur,
+                    isBreak: true
+                )
+                Task {
+                    if startMinutes != nil { _ = await PlanNotifications.requestAuthorization() }
+                    await model.addTaskWithReflow(task, reflowOthers: shouldReflow)
+                }
+            case .edit(var task):
+                let previous = task
+                task.title = resolvedBreakTitle
+                task.day = plannedDay
+                task.startMinutes = startMinutes
+                task.durationMinutes = breakDur
+                task.subjectTagID = nil
+                task.priority = 4
+                task.repeats = .never
+                task.chapterID = nil
+                task.kind = nil
+                task.isBreak = true
+                let edited = task
+                Task {
+                    if startMinutes != nil { _ = await PlanNotifications.requestAuthorization() }
+                    await model.editTaskWithReflow(edited, previous: previous, reflowOthers: shouldReflow)
+                }
+            }
+            dismiss()
+            return
+        }
+
         var resolvedChapterID = chapterID
         var chapterKind: PlanItemKind? = resolvedChapterID != nil ? (kind ?? .video) : kind
         if resolvedChapterID == nil,
@@ -767,7 +888,7 @@ struct TaskComposerView: View {
             )
             Task {
                 if startMinutes != nil { _ = await PlanNotifications.requestAuthorization() }
-                await model.addTasks([task])
+                await model.addTaskWithReflow(task, reflowOthers: shouldReflow)
             }
         case .edit(var task):
             let previous = task
@@ -780,8 +901,8 @@ struct TaskComposerView: View {
             task.repeats = resolvedChapterID == nil && hasDay ? repeats : .never
             task.chapterID = resolvedChapterID
             task.kind = chapterKind
+            task.isBreak = false
             let edited = task
-            let shouldReflow = autoReflowOthers
             Task {
                 if startMinutes != nil { _ = await PlanNotifications.requestAuthorization() }
                 await model.editTaskWithReflow(edited, previous: previous, reflowOthers: shouldReflow)

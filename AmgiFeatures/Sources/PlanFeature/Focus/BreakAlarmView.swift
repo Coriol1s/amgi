@@ -662,6 +662,7 @@ private struct BreakStandView: View {
     @Environment(\.palette) private var palette
     @State private var coordinator = BreakAlarmCoordinator.shared
     @State private var model = PlanModel.shared
+    @State private var showEditSheet = false
 
     private var liveTask: PlanTask {
         model.tasks.tasks.first(where: { $0.id == task.id }) ?? task
@@ -692,7 +693,7 @@ private struct BreakStandView: View {
                 )
 
                 VStack(spacing: AmgiSpacing.xl) {
-                    HStack {
+                    HStack(spacing: AmgiSpacing.sm) {
                         Label("BREAK STAND", systemImage: "cup.and.saucer.fill")
                             .amgiFont(.micro, .monospaced)
                             .foregroundStyle(FocusStyle.breakTeal)
@@ -711,6 +712,21 @@ private struct BreakStandView: View {
                                 .amgiFont(.captionBold)
                                 .foregroundStyle(palette.textSecondary)
                         }
+
+                        Button {
+                            showEditSheet = true
+                        } label: {
+                            Image(systemName: "slider.horizontal.3")
+                                .amgiFont(.captionBold)
+                                .foregroundStyle(palette.textSecondary)
+                                .frame(width: 36, height: 36)
+                                .background(
+                                    Circle()
+                                        .fill(palette.surfaceElevated)
+                                        .overlay(Circle().strokeBorder(palette.border, lineWidth: 1))
+                                )
+                        }
+                        .accessibilityLabel("Edit Break Time")
 
                         Button {
                             coordinator.closeStand()
@@ -836,6 +852,12 @@ private struct BreakStandView: View {
                     }
                 }
             }
+        }
+        .sheet(isPresented: $showEditSheet) {
+            NavigationStack {
+                TaskComposerView(model: model, target: .edit(liveTask))
+            }
+            .presentationDetents([.large])
         }
         .onAppear {
             #if canImport(UIKit) && !os(watchOS)

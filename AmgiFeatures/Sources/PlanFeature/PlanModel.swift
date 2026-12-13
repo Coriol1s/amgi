@@ -8,7 +8,7 @@ package import AppCore
 import AppShared
 import AnkiKit
 import Dependencies
-import Foundation
+package import Foundation
 import Observation
 import OSLog
 import SwiftUI

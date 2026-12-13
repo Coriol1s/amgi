@@ -633,7 +633,7 @@ package struct CalendarView: View {
                     )
                 }
             }
-            .frame(maxWidth: .infinity, height: h)
+            .frame(maxWidth: .infinity, minHeight: h, maxHeight: h)
             .background(offHourColor)
             .allowsHitTesting(false)
         }

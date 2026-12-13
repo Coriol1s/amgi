@@ -1529,7 +1529,7 @@ private struct PlanDayBreakComposerSheet: View {
     @State private var usePinnedTime = false
     @State private var pinDate: Date
 
-    private static let presets = [10, 15, 20, 30, 45, 60]
+    private static let presets = [5, 10, 15, 20, 30, 45, 60]
     private static let labelSuggestions = ["Break", "Coffee Break", "Lunch", "Walk"]
 
     init(
@@ -1658,7 +1658,7 @@ private struct PlanDayEditItemSheet: View {
     @State private var usePinnedTime: Bool
     @State private var pinDate: Date
 
-    private static let durationPresets = [15, 20, 30, 45, 60, 90, 120]
+    private static let durationPresets = [5, 10, 15, 20, 30, 45, 60, 90, 120]
 
     init(
         item: PlanDayDraftItem,

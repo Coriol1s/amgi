@@ -182,7 +182,7 @@ struct PlanWorkflowTests {
     }
 
     @Test func rebalanceToday_cascadesUndoneTimedTasksFromNowAndRollsOverflow() {
-        let now = date(2026, 12, 8, hour: 22, minute: 5) // 10:05 PM -> next free starts 10:15 PM
+        let now = date(2026, 12, 8, hour: 22, minute: 5) // 10:05 PM -> next free starts 10:05 PM on 5-min grid
         let dayStart = calendar.startOfDay(for: now)
 
         let completedAnchor = PlanTask(
@@ -751,5 +751,280 @@ struct PlanWorkflowTests {
         #expect(scope?.systemName == "Gastrointestinal System")
         #expect(scope?.lastActivityAt == newer)
         #expect(scope?.tagQuery?.contains("Marrow::Med::GI::") == true)
+    }
+
+    @Test func fiveMinuteGrid_rescheduleAndSlotPlanDayItemsRoundTo5Min() {
+        let dayStart = date(2026, 12, 8, hour: 0, minute: 0)
+        let nowOdd = date(2026, 12, 8, hour: 10, minute: 2)
+        let nextSlot = PlanSchedule.nextFreeSlot(
+            durationMinutes: 25,
+            existing: [],
+            studyStartMinutes: 8 * 60,
+            studyEndMinutes: 24 * 60,
+            after: nowOdd,
+            calendar: calendar
+        )
+        #expect(nextSlot.day == dayStart)
+        #expect(nextSlot.startMinutes == 10 * 60 + 5)
+
+        let planNow = date(2026, 12, 8, hour: 9, minute: 1)
+        let slotted = PlanSchedule.slotPlanDayItems(
+            [.init(id: "t1", durationMinutes: 20)],
+            day: dayStart,
+            existingTasks: [],
+            studyStartMinutes: 8 * 60,
+            studyEndMinutes: 24 * 60,
+            now: planNow,
+            calendar: calendar
+        )
+        #expect(slotted["t1"]?.startMinutes == 9 * 60 + 5)
+    }
+
+    @Test func reflowAfterEdit_moveFirstTaskShiftsFollowingUpAndDown() {
+        let day = date(2026, 12, 8, hour: 0, minute: 0)
+        let t1 = PlanTask(id: "t1", title: "Task 1", day: day, reminderMinutes: 9 * 60, durationMinutes: 60)
+        let t2 = PlanTask(id: "t2", title: "Task 2", day: day, reminderMinutes: 10 * 60, durationMinutes: 60)
+        let t3 = PlanTask(id: "t3", title: "Task 3", day: day, reminderMinutes: 11 * 60, durationMinutes: 60)
+
+        let movedDown = PlanSchedule.reflowAfterEdit(
+            editedTaskID: "t1",
+            oldStartMinutes: 9 * 60,
+            oldDurationMinutes: 60,
+            newStartMinutes: 9 * 60 + 15,
+            newDurationMinutes: 60,
+            day: day,
+            allTasks: [t1, t2, t3],
+            progress: PlanProgress(),
+            allowReorder: false,
+            calendar: calendar
+        )
+        #expect(movedDown["t1"]?.startMinutes == 9 * 60 + 15)
+        #expect(movedDown["t2"]?.startMinutes == 10 * 60 + 15)
+        #expect(movedDown["t3"]?.startMinutes == 11 * 60 + 15)
+
+        let s1 = PlanTask(id: "t1", title: "Task 1", day: day, reminderMinutes: 9 * 60 + 15, durationMinutes: 60)
+        let s2 = PlanTask(id: "t2", title: "Task 2", day: day, reminderMinutes: 10 * 60 + 15, durationMinutes: 60)
+        let s3 = PlanTask(id: "t3", title: "Task 3", day: day, reminderMinutes: 11 * 60 + 15, durationMinutes: 60)
+        let movedUp = PlanSchedule.reflowAfterEdit(
+            editedTaskID: "t1",
+            oldStartMinutes: 9 * 60 + 15,
+            oldDurationMinutes: 60,
+            newStartMinutes: 9 * 60,
+            newDurationMinutes: 60,
+            day: day,
+            allTasks: [s1, s2, s3],
+            progress: PlanProgress(),
+            allowReorder: false,
+            calendar: calendar
+        )
+        #expect(movedUp["t1"]?.startMinutes == 9 * 60)
+        #expect(movedUp["t2"]?.startMinutes == 10 * 60)
+        #expect(movedUp["t3"]?.startMinutes == 11 * 60)
+    }
+
+    @Test func reflowAfterEdit_moveMiddleTaskCascadesFollowingAndPushesEarlierOnlyOnOverlap() {
+        let day = date(2026, 12, 8, hour: 0, minute: 0)
+        let t1 = PlanTask(id: "t1", title: "Task 1", day: day, reminderMinutes: 9 * 60, durationMinutes: 60)
+        let t2 = PlanTask(id: "t2", title: "Task 2", day: day, reminderMinutes: 10 * 60, durationMinutes: 60)
+        let t3 = PlanTask(id: "t3", title: "Task 3", day: day, reminderMinutes: 11 * 60, durationMinutes: 60)
+
+        let downChanges = PlanSchedule.reflowAfterEdit(
+            editedTaskID: "t2",
+            oldStartMinutes: 10 * 60,
+            oldDurationMinutes: 60,
+            newStartMinutes: 10 * 60 + 15,
+            newDurationMinutes: 60,
+            day: day,
+            allTasks: [t1, t2, t3],
+            progress: PlanProgress(),
+            allowReorder: false,
+            calendar: calendar
+        )
+        #expect(downChanges["t1"] == nil)
+        #expect(downChanges["t2"]?.startMinutes == 10 * 60 + 15)
+        #expect(downChanges["t3"]?.startMinutes == 11 * 60 + 15)
+
+        let upOverlap = PlanSchedule.reflowAfterEdit(
+            editedTaskID: "t2",
+            oldStartMinutes: 10 * 60,
+            oldDurationMinutes: 60,
+            newStartMinutes: 9 * 60 + 45,
+            newDurationMinutes: 60,
+            day: day,
+            allTasks: [t1, t2, t3],
+            progress: PlanProgress(),
+            allowReorder: false,
+            calendar: calendar
+        )
+        #expect(upOverlap["t1"]?.startMinutes == 8 * 60 + 45)
+        #expect(upOverlap["t2"]?.startMinutes == 9 * 60 + 45)
+        #expect(upOverlap["t3"]?.startMinutes == 10 * 60 + 45)
+
+        let t1Gap = PlanTask(id: "t1", title: "Task 1", day: day, reminderMinutes: 8 * 60 + 30, durationMinutes: 30)
+        let upNoOverlap = PlanSchedule.reflowAfterEdit(
+            editedTaskID: "t2",
+            oldStartMinutes: 10 * 60,
+            oldDurationMinutes: 60,
+            newStartMinutes: 9 * 60 + 45,
+            newDurationMinutes: 60,
+            day: day,
+            allTasks: [t1Gap, t2, t3],
+            progress: PlanProgress(),
+            allowReorder: false,
+            calendar: calendar
+        )
+        #expect(upNoOverlap["t1"] == nil)
+        #expect(upNoOverlap["t2"]?.startMinutes == 9 * 60 + 45)
+        #expect(upNoOverlap["t3"]?.startMinutes == 10 * 60 + 45)
+    }
+
+    @Test func reflowAfterEdit_resizeDurationClosesGapAndShiftsFollowing() {
+        let day = date(2026, 12, 8, hour: 0, minute: 0)
+        let t1 = PlanTask(id: "t1", title: "Task 1", day: day, reminderMinutes: 9 * 60, durationMinutes: 60)
+        let t2 = PlanTask(id: "t2", title: "Task 2", day: day, reminderMinutes: 10 * 60, durationMinutes: 60)
+        let t3 = PlanTask(id: "t3", title: "Task 3", day: day, reminderMinutes: 11 * 60, durationMinutes: 60)
+
+        let shorter = PlanSchedule.reflowAfterEdit(
+            editedTaskID: "t1",
+            oldStartMinutes: 9 * 60,
+            oldDurationMinutes: 60,
+            newStartMinutes: 9 * 60,
+            newDurationMinutes: 50,
+            day: day,
+            allTasks: [t1, t2, t3],
+            progress: PlanProgress(),
+            allowReorder: false,
+            calendar: calendar
+        )
+        #expect(shorter["t1"]?.durationMinutes == 50)
+        #expect(shorter["t2"]?.startMinutes == 9 * 60 + 50)
+        #expect(shorter["t3"]?.startMinutes == 10 * 60 + 50)
+
+        let longer = PlanSchedule.reflowAfterEdit(
+            editedTaskID: "t1",
+            oldStartMinutes: 9 * 60,
+            oldDurationMinutes: 60,
+            newStartMinutes: 9 * 60,
+            newDurationMinutes: 65,
+            day: day,
+            allTasks: [t1, t2, t3],
+            progress: PlanProgress(),
+            allowReorder: false,
+            calendar: calendar
+        )
+        #expect(longer["t1"]?.durationMinutes == 65)
+        #expect(longer["t2"]?.startMinutes == 10 * 60 + 5)
+        #expect(longer["t3"]?.startMinutes == 11 * 60 + 5)
+    }
+
+    @Test func reflowAfterEdit_allowReorderSwapsAndPacksWithoutGaps() {
+        let day = date(2026, 12, 8, hour: 0, minute: 0)
+        let t1 = PlanTask(id: "t1", title: "Task 1", day: day, reminderMinutes: 9 * 60, durationMinutes: 60)
+        let t2 = PlanTask(id: "t2", title: "Task 2", day: day, reminderMinutes: 10 * 60, durationMinutes: 60)
+        let t3 = PlanTask(id: "t3", title: "Task 3", day: day, reminderMinutes: 11 * 60, durationMinutes: 60)
+
+        let swapDown = PlanSchedule.reflowAfterEdit(
+            editedTaskID: "t1",
+            oldStartMinutes: 9 * 60,
+            oldDurationMinutes: 60,
+            newStartMinutes: 10 * 60 + 35,
+            newDurationMinutes: 60,
+            day: day,
+            allTasks: [t1, t2, t3],
+            progress: PlanProgress(),
+            allowReorder: true,
+            calendar: calendar
+        )
+        #expect(swapDown["t2"]?.startMinutes == 9 * 60)
+        #expect(swapDown["t1"]?.startMinutes == 10 * 60)
+        #expect(swapDown["t3"] == nil)
+
+        let swapUp = PlanSchedule.reflowAfterEdit(
+            editedTaskID: "t3",
+            oldStartMinutes: 11 * 60,
+            oldDurationMinutes: 60,
+            newStartMinutes: 9 * 60 + 25,
+            newDurationMinutes: 60,
+            day: day,
+            allTasks: [t1, t2, t3],
+            progress: PlanProgress(),
+            allowReorder: true,
+            calendar: calendar
+        )
+        #expect(swapUp["t3"]?.startMinutes == 9 * 60)
+        #expect(swapUp["t1"]?.startMinutes == 10 * 60)
+        #expect(swapUp["t2"]?.startMinutes == 11 * 60)
+
+        let movePastAll = PlanSchedule.reflowAfterEdit(
+            editedTaskID: "t1",
+            oldStartMinutes: 9 * 60,
+            oldDurationMinutes: 60,
+            newStartMinutes: 13 * 60,
+            newDurationMinutes: 60,
+            day: day,
+            allTasks: [t1, t2, t3],
+            progress: PlanProgress(),
+            allowReorder: true,
+            calendar: calendar
+        )
+        #expect(movePastAll["t2"]?.startMinutes == 9 * 60)
+        #expect(movePastAll["t3"]?.startMinutes == 10 * 60)
+        #expect(movePastAll["t1"]?.startMinutes == 13 * 60)
+
+        let moveIntoOpenMorning = PlanSchedule.reflowAfterEdit(
+            editedTaskID: "t2",
+            oldStartMinutes: 10 * 60,
+            oldDurationMinutes: 60,
+            newStartMinutes: 7 * 60,
+            newDurationMinutes: 60,
+            day: day,
+            allTasks: [t1, t2, t3],
+            progress: PlanProgress(),
+            allowReorder: true,
+            calendar: calendar
+        )
+        #expect(moveIntoOpenMorning["t2"]?.startMinutes == 7 * 60)
+        #expect(moveIntoOpenMorning["t1"] == nil)
+        #expect(moveIntoOpenMorning["t3"]?.startMinutes == 10 * 60)
+    }
+
+    @Test func reflowAfterEdit_keepsCompletedTasksAnchored() {
+        let day = date(2026, 12, 8, hour: 0, minute: 0)
+        let t1 = PlanTask(id: "t1", title: "Task 1", day: day, reminderMinutes: 9 * 60, durationMinutes: 30)
+        let doneAnchor = PlanTask(id: "done", title: "Completed", day: day, reminderMinutes: 9 * 60 + 30, durationMinutes: 30, completedAt: day)
+        let t2 = PlanTask(id: "t2", title: "Task 2", day: day, reminderMinutes: 10 * 60, durationMinutes: 60)
+
+        let expanded = PlanSchedule.reflowAfterEdit(
+            editedTaskID: "t1",
+            oldStartMinutes: 9 * 60,
+            oldDurationMinutes: 30,
+            newStartMinutes: 9 * 60,
+            newDurationMinutes: 45,
+            day: day,
+            allTasks: [t1, doneAnchor, t2],
+            progress: PlanProgress(),
+            allowReorder: false,
+            calendar: calendar
+        )
+        #expect(expanded["done"] == nil)
+        #expect(expanded["t2"]?.startMinutes == 10 * 60 + 15)
+
+        let shrinkAnchor = PlanTask(id: "done2", title: "Anchor", day: day, reminderMinutes: 9 * 60 + 45, durationMinutes: 30, completedAt: day)
+        let shrinkT1 = PlanTask(id: "s1", title: "First", day: day, reminderMinutes: 8 * 60 + 30, durationMinutes: 60)
+        let shrinkT2 = PlanTask(id: "s2", title: "Later", day: day, reminderMinutes: 10 * 60 + 15, durationMinutes: 30)
+        let shrunk = PlanSchedule.reflowAfterEdit(
+            editedTaskID: "s1",
+            oldStartMinutes: 8 * 60 + 30,
+            oldDurationMinutes: 60,
+            newStartMinutes: 8 * 60 + 30,
+            newDurationMinutes: 30,
+            day: day,
+            allTasks: [shrinkT1, shrinkAnchor, shrinkT2],
+            progress: PlanProgress(),
+            allowReorder: false,
+            calendar: calendar
+        )
+        #expect(shrunk["done2"] == nil)
+        #expect(shrunk["s2"] == nil) // Stays past 9:45-10:15 anchor rather than overlapping it
     }
 }

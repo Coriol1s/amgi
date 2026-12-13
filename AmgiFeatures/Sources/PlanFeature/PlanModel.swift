@@ -709,6 +709,108 @@ package final class PlanModel {
         await saveTasks { try await PlanTaskRepository.edit(task) }
     }
 
+    func applyCalendarTimeChanges(
+        _ changes: [String: PlanSchedule.CalendarTimeChange],
+        toastMessage: String? = nil
+    ) async {
+        guard !changes.isEmpty else { return }
+        let frozenChanges = changes
+        let now = Date()
+        mutationGeneration += 1
+        for i in tasks.tasks.indices {
+            guard let change = frozenChanges[tasks.tasks[i].id] else { continue }
+            tasks.tasks[i].reminderMinutes = change.startMinutes
+            tasks.tasks[i].durationMinutes = change.durationMinutes
+            tasks.tasks[i].updatedAt = now
+        }
+        await saveTasksChange {
+            try await PlanTaskRepository.update { list in
+                for i in list.tasks.indices {
+                    guard let change = frozenChanges[list.tasks[i].id] else { continue }
+                    list.tasks[i].reminderMinutes = change.startMinutes
+                    list.tasks[i].durationMinutes = change.durationMinutes
+                    list.tasks[i].updatedAt = now
+                }
+            }
+        }
+        if let toastMessage {
+            toast = toastMessage
+        }
+    }
+
+    func editTaskWithReflow(
+        _ edited: PlanTask,
+        previous: PlanTask,
+        reflowOthers: Bool
+    ) async {
+        let cal = Calendar.current
+        if reflowOthers,
+           !previous.isDone(in: state.progress),
+           let prevDay = previous.day,
+           let newDay = edited.day,
+           cal.isDate(prevDay, inSameDayAs: newDay),
+           let oldStart = previous.startMinutes,
+           let newStart = edited.startMinutes {
+            let oldDur = max(5, previous.durationMinutes ?? PlanTask.defaultDuration)
+            let newDur = max(5, edited.durationMinutes ?? PlanTask.defaultDuration)
+            if oldStart != newStart || oldDur != newDur {
+                let changes = PlanSchedule.reflowAfterEdit(
+                    editedTaskID: edited.id,
+                    oldStartMinutes: oldStart,
+                    oldDurationMinutes: oldDur,
+                    newStartMinutes: newStart,
+                    newDurationMinutes: newDur,
+                    day: newDay,
+                    allTasks: tasks.tasks,
+                    progress: state.progress,
+                    allowReorder: false,
+                    calendar: cal
+                )
+                let now = Date()
+                var finalEdited = edited
+                if let selfChange = changes[edited.id] {
+                    finalEdited.reminderMinutes = selfChange.startMinutes
+                    finalEdited.durationMinutes = selfChange.durationMinutes
+                }
+                finalEdited.updatedAt = now
+                let frozenEdited = finalEdited
+                let frozenChanges = changes
+
+                mutationGeneration += 1
+                for i in tasks.tasks.indices {
+                    let id = tasks.tasks[i].id
+                    if id == frozenEdited.id {
+                        tasks.tasks[i] = frozenEdited
+                    } else if let change = frozenChanges[id] {
+                        tasks.tasks[i].reminderMinutes = change.startMinutes
+                        tasks.tasks[i].durationMinutes = change.durationMinutes
+                        tasks.tasks[i].updatedAt = now
+                    }
+                }
+                await saveTasksChange {
+                    try await PlanTaskRepository.update { list in
+                        for i in list.tasks.indices {
+                            let id = list.tasks[i].id
+                            if id == frozenEdited.id {
+                                list.tasks[i] = frozenEdited
+                            } else if let change = frozenChanges[id] {
+                                list.tasks[i].reminderMinutes = change.startMinutes
+                                list.tasks[i].durationMinutes = change.durationMinutes
+                                list.tasks[i].updatedAt = now
+                            }
+                        }
+                    }
+                }
+                let otherCount = frozenChanges.keys.filter { $0 != frozenEdited.id }.count
+                if otherCount > 0 {
+                    toast = "Adjusted \(otherCount) other task\(otherCount == 1 ? "" : "s")"
+                }
+                return
+            }
+        }
+        await editTask(edited)
+    }
+
     func deleteTask(_ task: PlanTask) async {
         mutationGeneration += 1
         tasks.tasks.removeAll { $0.id == task.id }

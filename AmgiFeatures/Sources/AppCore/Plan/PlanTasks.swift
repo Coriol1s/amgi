@@ -421,8 +421,43 @@ public enum PlanSchedule {
             .sorted { ($0.startMinutes ?? 0, $0.createdAt) < ($1.startMinutes ?? 0, $1.createdAt) }
     }
 
+    /// Scheduling grid granularity (5 minutes).
+    public static let gridStepMinutes = 5
+
+    /// Rounds a minute value to the nearest `step`-minute mark (5 minutes by default).
+    public static func snapToGrid(_ minutes: Int, step: Int = gridStepMinutes) -> Int {
+        guard step > 1 else { return minutes }
+        return Int((Double(minutes) / Double(step)).rounded()) * step
+    }
+
+    /// Rounds a minute value up to the next `step`-minute mark (5 minutes by default).
+    public static func ceilToGrid(_ minutes: Int, step: Int = gridStepMinutes) -> Int {
+        guard step > 1, minutes > 0 else { return max(0, minutes) }
+        return ((minutes + step - 1) / step) * step
+    }
+
+    /// Rounds seconds into a day up to the next `step`-minute mark in minutes.
+    public static func ceilSecondsToGridMinutes(_ seconds: Int, step: Int = gridStepMinutes) -> Int {
+        guard seconds > 0 else { return 0 }
+        let safeStep = max(1, step)
+        let unit = safeStep * 60
+        return ((seconds + unit - 1) / unit) * safeStep
+    }
+
+    public struct CalendarTimeChange: Equatable, Sendable {
+        public var taskID: String
+        public var startMinutes: Int
+        public var durationMinutes: Int
+
+        public init(taskID: String, startMinutes: Int, durationMinutes: Int) {
+            self.taskID = taskID
+            self.startMinutes = startMinutes
+            self.durationMinutes = durationMinutes
+        }
+    }
+
     /// Finds the earliest non-overlapping slot within `[studyStartMinutes, studyEndMinutes]`
-    /// starting at `now` (rounded up to 15-minute increments).
+    /// starting at `now` (rounded up to 5-minute increments).
     public static func nextFreeSlot(
         durationMinutes: Int,
         existing: [PlanTask],
@@ -454,14 +489,14 @@ public enum PlanSchedule {
         calendar: Calendar = .current
     ) -> [String: FreeSlot] {
         guard !targets.isEmpty else { return [:] }
-        let startMin = max(0, min(23 * 60 + 45, studyStartMinutes))
+        let startMin = max(0, min(23 * 60 + 55, studyStartMinutes))
         let endMin = max(startMin + 30, min(28 * 60, studyEndMinutes))
 
-        // Round `now` up to the next 15-minute boundary.
+        // Round `now` up to the next 5-minute boundary.
         let todayStart = calendar.startOfDay(for: now)
         let secondsIntoDay = max(0, Int(now.timeIntervalSince(todayStart)))
-        let roundedQuarterMin = ((secondsIntoDay + 15 * 60 - 1) / (15 * 60)) * 15
-        let earliestStart = todayStart.addingTimeInterval(TimeInterval(roundedQuarterMin * 60))
+        let roundedGridMin = ceilSecondsToGridMinutes(secondsIntoDay)
+        let earliestStart = todayStart.addingTimeInterval(TimeInterval(roundedGridMin * 60))
 
         let targetIDs = Set(targets.map(\.id))
         var occupied: [(start: Date, end: Date)] = allTasks.compactMap { task in
@@ -502,7 +537,7 @@ public enum PlanSchedule {
                         // Advance past blocker rounded up to the next 5-minute mark.
                         let nextDay = calendar.startOfDay(for: blocker.end)
                         let secs = max(0, Int(blocker.end.timeIntervalSince(nextDay).rounded(.up)))
-                        let min5 = ((secs + 5 * 60 - 1) / (5 * 60)) * 5
+                        let min5 = ceilSecondsToGridMinutes(secs)
                         let nextCursor = nextDay.addingTimeInterval(TimeInterval(min5 * 60))
                         cursor = max(nextCursor, cursor.addingTimeInterval(5 * 60))
                     } else {
@@ -542,7 +577,7 @@ public enum PlanSchedule {
         calendar: Calendar = .current
     ) -> [String: FreeSlot] {
         let startOfTarget = calendar.startOfDay(for: day)
-        let startMin = max(0, min(23 * 60 + 45, studyStartMinutes))
+        let startMin = max(0, min(23 * 60 + 55, studyStartMinutes))
         let dayStartBoundary = startOfTarget.addingTimeInterval(TimeInterval(startMin * 60))
         let effectiveNow = calendar.isDate(startOfTarget, inSameDayAs: now)
             ? max(now, dayStartBoundary)
@@ -555,6 +590,269 @@ public enum PlanSchedule {
             now: effectiveNow,
             calendar: calendar
         )
+    }
+
+    /// Dynamically reflows timed undone tasks on `day` after moving or resizing `editedTaskID`.
+    /// - Following undone tasks cascade by the edited task's end-time delta so they close gaps
+    ///   when moved/resized earlier and shift down without overlap when moved/resized later.
+    /// - Earlier undone tasks stay put unless pushed earlier to prevent overlap, except when
+    ///   `allowReorder` is enabled and the dragged task crosses a neighbor's midpoint (reordering
+    ///   and packing with zero gap).
+    /// - Completed tasks remain anchored at their existing times.
+    public static func reflowAfterEdit(
+        editedTaskID: String,
+        oldStartMinutes: Int,
+        oldDurationMinutes: Int,
+        newStartMinutes: Int,
+        newDurationMinutes: Int,
+        day: Date,
+        allTasks: [PlanTask],
+        progress: PlanProgress,
+        allowReorder: Bool = false,
+        calendar: Calendar = .current
+    ) -> [String: CalendarTimeChange] {
+        let oldDur = max(5, oldDurationMinutes)
+        let oldEnd = oldStartMinutes + oldDur
+        let newDur = max(5, snapToGrid(newDurationMinutes))
+        let clampedNewStart = max(0, min(24 * 60 - newDur, snapToGrid(newStartMinutes)))
+        let newEnd = clampedNewStart + newDur
+
+        let targetDay = calendar.startOfDay(for: day)
+        let editedOriginal = allTasks.first(where: { $0.id == editedTaskID })
+        let editedPriority = editedOriginal?.priority ?? 4
+        let editedCreated = editedOriginal?.createdAt ?? .distantPast
+
+        let dayTimedOthers = allTasks.filter { task in
+            guard task.id != editedTaskID,
+                  let taskDay = task.day,
+                  calendar.isDate(taskDay, inSameDayAs: targetDay),
+                  task.startMinutes != nil
+            else { return false }
+            return true
+        }
+
+        let anchors: [(start: Int, end: Int)] = dayTimedOthers
+            .filter { $0.isDone(in: progress) }
+            .compactMap { task in
+                guard let start = task.startMinutes else { return nil }
+                let dur = max(5, task.durationMinutes ?? PlanTask.defaultDuration)
+                return (start, start + dur)
+            }
+            .sorted { $0.start < $1.start }
+
+        let others = dayTimedOthers
+            .filter { !$0.isDone(in: progress) }
+            .sorted { a, b in
+                let asStart = a.startMinutes ?? 0
+                let bsStart = b.startMinutes ?? 0
+                if asStart != bsStart { return asStart < bsStart }
+                if a.priority != b.priority { return a.priority < b.priority }
+                if a.createdAt != b.createdAt { return a.createdAt < b.createdAt }
+                return a.id < b.id
+            }
+
+        var before: [PlanTask] = []
+        var after: [PlanTask] = []
+        for task in others {
+            let s = task.startMinutes ?? 0
+            let isBefore: Bool
+            if s != oldStartMinutes {
+                isBefore = s < oldStartMinutes
+            } else if task.priority != editedPriority {
+                isBefore = task.priority < editedPriority
+            } else if task.createdAt != editedCreated {
+                isBefore = task.createdAt < editedCreated
+            } else {
+                isBefore = task.id < editedTaskID
+            }
+            if isBefore {
+                before.append(task)
+            } else {
+                after.append(task)
+            }
+        }
+
+        func advancePastAnchors(_ candidate: Int, duration: Int) -> Int {
+            var cur = max(0, candidate)
+            let maxStart = max(0, 24 * 60 - duration)
+            var didAdvance = true
+            while didAdvance {
+                didAdvance = false
+                for anchor in anchors where cur < anchor.end && (cur + duration) > anchor.start {
+                    cur = ceilToGrid(anchor.end)
+                    didAdvance = true
+                    break
+                }
+            }
+            return min(maxStart, cur)
+        }
+
+        func retreatBeforeAnchors(_ candidate: Int, duration: Int) -> Int {
+            var cur = max(0, min(24 * 60 - duration, candidate))
+            var didRetreat = true
+            while didRetreat {
+                didRetreat = false
+                for anchor in anchors.reversed() where cur < anchor.end && (cur + duration) > anchor.start {
+                    let raw = anchor.start - duration
+                    if raw >= 0 {
+                        cur = (raw / gridStepMinutes) * gridStepMinutes
+                        didRetreat = true
+                        break
+                    } else {
+                        return advancePastAnchors(ceilToGrid(anchor.end), duration: duration)
+                    }
+                }
+            }
+            return max(0, cur)
+        }
+
+        var changes: [String: CalendarTimeChange] = [:]
+
+        // Reorder branch: direct drag past a neighbor's midpoint swaps order and packs tightly.
+        if allowReorder && clampedNewStart != oldStartMinutes {
+            if clampedNewStart > oldStartMinutes {
+                var passedCount = 0
+                for task in after {
+                    let s = task.startMinutes ?? 0
+                    let d = max(5, task.durationMinutes ?? PlanTask.defaultDuration)
+                    if clampedNewStart >= s + d / 2 {
+                        passedCount += 1
+                    } else {
+                        break
+                    }
+                }
+                if passedCount > 0 {
+                    let passedAfter = Array(after.prefix(passedCount))
+                    let remainingAfter = Array(after.dropFirst(passedCount))
+                    let lastPassed = passedAfter[passedAfter.count - 1]
+                    let lastPassedEnd = (lastPassed.startMinutes ?? 0) + max(5, lastPassed.durationMinutes ?? PlanTask.defaultDuration)
+
+                    var cursor = max(0, oldStartMinutes)
+                    for task in passedAfter {
+                        let d = max(5, task.durationMinutes ?? PlanTask.defaultDuration)
+                        let s = advancePastAnchors(cursor, duration: d)
+                        if s != task.startMinutes {
+                            changes[task.id] = CalendarTimeChange(taskID: task.id, startMinutes: s, durationMinutes: d)
+                        }
+                        cursor = s + d
+                    }
+
+                    let editedStart: Int
+                    if remainingAfter.isEmpty && clampedNewStart > lastPassedEnd {
+                        editedStart = advancePastAnchors(max(cursor, clampedNewStart), duration: newDur)
+                    } else {
+                        editedStart = advancePastAnchors(cursor, duration: newDur)
+                    }
+                    changes[editedTaskID] = CalendarTimeChange(taskID: editedTaskID, startMinutes: editedStart, durationMinutes: newDur)
+                    cursor = editedStart + newDur
+
+                    let spanDelta = cursor - lastPassedEnd
+                    for task in remainingAfter {
+                        let tStart = task.startMinutes ?? 0
+                        let tDur = max(5, task.durationMinutes ?? PlanTask.defaultDuration)
+                        let shifted = snapToGrid(tStart + spanDelta)
+                        let placed = advancePastAnchors(max(shifted, cursor), duration: tDur)
+                        if placed != tStart {
+                            changes[task.id] = CalendarTimeChange(taskID: task.id, startMinutes: placed, durationMinutes: tDur)
+                        }
+                        cursor = placed + tDur
+                    }
+                    return changes
+                }
+            } else {
+                if let idx = before.firstIndex(where: { task in
+                    let s = task.startMinutes ?? 0
+                    let d = max(5, task.durationMinutes ?? PlanTask.defaultDuration)
+                    return clampedNewStart < s + d / 2
+                }) {
+                    let crossedBefore = Array(before[idx...])
+                    let firstCrossedStart = crossedBefore[0].startMinutes ?? 0
+
+                    if idx == 0 && clampedNewStart + newDur <= firstCrossedStart {
+                        let editedStart = retreatBeforeAnchors(clampedNewStart, duration: newDur)
+                        changes[editedTaskID] = CalendarTimeChange(taskID: editedTaskID, startMinutes: editedStart, durationMinutes: newDur)
+                        let beforeEnd = before.last.map { ($0.startMinutes ?? 0) + max(5, $0.durationMinutes ?? PlanTask.defaultDuration) } ?? 0
+                        var cursor = max(beforeEnd, editedStart + newDur)
+                        for task in after {
+                            let tStart = task.startMinutes ?? 0
+                            let tDur = max(5, task.durationMinutes ?? PlanTask.defaultDuration)
+                            let shifted = snapToGrid(tStart - oldDur)
+                            let placed = advancePastAnchors(max(shifted, cursor), duration: tDur)
+                            if placed != tStart {
+                                changes[task.id] = CalendarTimeChange(taskID: task.id, startMinutes: placed, durationMinutes: tDur)
+                            }
+                            cursor = placed + tDur
+                        }
+                        return changes
+                    } else {
+                        let editedStart = advancePastAnchors(firstCrossedStart, duration: newDur)
+                        changes[editedTaskID] = CalendarTimeChange(taskID: editedTaskID, startMinutes: editedStart, durationMinutes: newDur)
+                        var cursor = editedStart + newDur
+                        for task in crossedBefore {
+                            let tStart = task.startMinutes ?? 0
+                            let tDur = max(5, task.durationMinutes ?? PlanTask.defaultDuration)
+                            let placed = advancePastAnchors(cursor, duration: tDur)
+                            if placed != tStart {
+                                changes[task.id] = CalendarTimeChange(taskID: task.id, startMinutes: placed, durationMinutes: tDur)
+                            }
+                            cursor = placed + tDur
+                        }
+                        let spanDelta = cursor - oldEnd
+                        for task in after {
+                            let tStart = task.startMinutes ?? 0
+                            let tDur = max(5, task.durationMinutes ?? PlanTask.defaultDuration)
+                            let shifted = snapToGrid(tStart + spanDelta)
+                            let placed = advancePastAnchors(max(shifted, cursor), duration: tDur)
+                            if placed != tStart {
+                                changes[task.id] = CalendarTimeChange(taskID: task.id, startMinutes: placed, durationMinutes: tDur)
+                            }
+                            cursor = placed + tDur
+                        }
+                        return changes
+                    }
+                }
+            }
+        }
+
+        // Shift / Cascade branch: edited task moves/resizes cleanly; following tasks shift by end delta
+        // and earlier tasks push up only if overlapped.
+        changes[editedTaskID] = CalendarTimeChange(
+            taskID: editedTaskID,
+            startMinutes: clampedNewStart,
+            durationMinutes: newDur
+        )
+
+        let deltaStart = clampedNewStart - oldStartMinutes
+        let deltaEnd = newEnd - oldEnd
+
+        var prevEnd = newEnd
+        for task in after {
+            let tStart = task.startMinutes ?? 0
+            let tDur = max(5, task.durationMinutes ?? PlanTask.defaultDuration)
+            let shifted = snapToGrid(tStart + deltaEnd)
+            let placed = advancePastAnchors(max(shifted, prevEnd), duration: tDur)
+            if placed != tStart {
+                changes[task.id] = CalendarTimeChange(taskID: task.id, startMinutes: placed, durationMinutes: tDur)
+            }
+            prevEnd = placed + tDur
+        }
+
+        if deltaStart < 0 {
+            var nextStart = clampedNewStart
+            for task in before.reversed() {
+                let tStart = task.startMinutes ?? 0
+                let tDur = max(5, task.durationMinutes ?? PlanTask.defaultDuration)
+                let tEnd = tStart + tDur
+                guard tEnd > nextStart else { break }
+                let placed = retreatBeforeAnchors(max(0, nextStart - tDur), duration: tDur)
+                if placed != tStart {
+                    changes[task.id] = CalendarTimeChange(taskID: task.id, startMinutes: placed, durationMinutes: tDur)
+                }
+                nextStart = placed
+            }
+        }
+
+        return changes
     }
 
     /// Cascades all undone timed tasks scheduled for today into non-overlapping free slots
@@ -619,7 +917,7 @@ public enum PlanSchedule {
     ) -> [String: FreeSlot] {
         guard !items.isEmpty else { return [:] }
         let targetStart = calendar.startOfDay(for: day)
-        let startMin = max(0, min(23 * 60 + 45, studyStartMinutes))
+        let startMin = max(0, min(23 * 60 + 55, studyStartMinutes))
         let endMin = max(startMin + 30, min(28 * 60, studyEndMinutes))
 
         let dayStartBoundary = targetStart.addingTimeInterval(TimeInterval(startMin * 60))
@@ -627,8 +925,8 @@ public enum PlanSchedule {
             ? max(now, dayStartBoundary)
             : dayStartBoundary
         let secsIntoDay = max(0, Int(effectiveNow.timeIntervalSince(targetStart)))
-        let roundedQuarterMin = ((secsIntoDay + 15 * 60 - 1) / (15 * 60)) * 15
-        let earliestAutoStart = targetStart.addingTimeInterval(TimeInterval(roundedQuarterMin * 60))
+        let roundedGridMin = ceilSecondsToGridMinutes(secsIntoDay)
+        let earliestAutoStart = targetStart.addingTimeInterval(TimeInterval(roundedGridMin * 60))
 
         var occupied: [(start: Date, end: Date)] = existingTasks.compactMap { task in
             guard !excludingTaskIDs.contains(task.id),

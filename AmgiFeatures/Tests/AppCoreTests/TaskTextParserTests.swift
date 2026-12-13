@@ -258,7 +258,7 @@ import Testing
         #expect(nextDaySlot.day == tomorrow)
         #expect(nextDaySlot.startMinutes == 9 * 60)
 
-        // Late-night study hours past midnight (8:00 AM - 2:00 AM = 1560): at 12:20 AM Dec 4, slot opens at 12:30 AM Dec 4.
+        // Late-night study hours past midnight (8:00 AM - 2:00 AM = 1560): at 12:20 AM Dec 4, slot opens at 12:20 AM (5-min grid); 12:22 AM rounds up to 12:25 AM.
         let lateNight = calendar.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 0, minute: 20))!
         let dec4 = calendar.startOfDay(for: lateNight)
         let lateSlot = PlanSchedule.nextFreeSlot(
@@ -270,7 +270,19 @@ import Testing
             calendar: calendar
         )
         #expect(lateSlot.day == dec4)
-        #expect(lateSlot.startMinutes == 30)
+        #expect(lateSlot.startMinutes == 20)
+
+        let oddLateNight = calendar.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 0, minute: 22))!
+        let oddLateSlot = PlanSchedule.nextFreeSlot(
+            durationMinutes: 60,
+            existing: [],
+            studyStartMinutes: 8 * 60,
+            studyEndMinutes: 26 * 60,
+            after: oddLateNight,
+            calendar: calendar
+        )
+        #expect(oddLateSlot.day == dec4)
+        #expect(oddLateSlot.startMinutes == 25)
     }
 
     @Test func missedToday_returnsOnlyUndonePastTodayTasks() {

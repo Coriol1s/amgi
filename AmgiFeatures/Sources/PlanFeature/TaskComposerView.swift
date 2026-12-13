@@ -59,8 +59,16 @@ struct TaskComposerView: View {
     @State private var repeats: PlanTaskRepeat = .never
     @State private var populated = false
     @State private var userEditedDuration = false
+    @AppStorage("vitals.calendar.dynamicFlow") private var defaultDynamicFlow = true
+    @State private var autoReflowOthers = true
 
     private var isNew: Bool { if case .new = target { true } else { false } }
+    private var canAutoReflowEditedTask: Bool {
+        if case .edit(let task) = target {
+            return !model.isDone(task) && task.startMinutes != nil
+        }
+        return false
+    }
     private var syllabus: PlanSyllabus { model.state.syllabus }
     private var subject: PlanSubject? { syllabus.subjects.first { $0.id == subjectID } }
     private var system: PlanSystem? { subject?.systems.first { $0.id == systemID } }
@@ -74,7 +82,7 @@ struct TaskComposerView: View {
         chapterRawVideoMinutes.map { model.state.settings.suggestedVideoMinutes(forRawMinutes: $0) }
     }
 
-    private static let durations = [15, 30, 45, 60, 90, 120, 180]
+    private static let durations = [5, 10, 15, 20, 30, 45, 60, 90, 120, 180]
 
     var body: some View {
         Form {
@@ -198,8 +206,18 @@ struct TaskComposerView: View {
                     if raw != suggested {
                         durationSuggestionChip("Exact \(durationText(raw))", target: raw)
                     }
-                    Button("+15m") {
-                        duration = min(12 * 60, duration + 15)
+                    Button("-5m") {
+                        duration = max(5, duration - 5)
+                        userEditedDuration = true
+                    }
+                    .amgiFont(.captionBold)
+                    .padding(.horizontal, AmgiSpacing.sm)
+                    .frame(minHeight: 30)
+                    .background(Capsule().fill(palette.surfaceElevated))
+                    .foregroundStyle(palette.textPrimary)
+                    .buttonStyle(.plain)
+                    Button("+5m") {
+                        duration = min(12 * 60, duration + 5)
                         userEditedDuration = true
                     }
                     .amgiFont(.captionBold)
@@ -400,6 +418,21 @@ struct TaskComposerView: View {
                 }
                 if hasTime {
                     DatePicker("Starts", selection: $start, displayedComponents: .hourAndMinute)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: AmgiSpacing.xs) {
+                            ForEach([-15, -5, 5, 15], id: \.self) { delta in
+                                Button(delta > 0 ? "+\(delta)m" : "\(delta)m") {
+                                    nudgeStart(by: delta)
+                                }
+                                .amgiFont(.captionBold, .monospacedDigits)
+                                .padding(.horizontal, AmgiSpacing.md)
+                                .frame(minHeight: 34)
+                                .background(Capsule().fill(palette.surfaceElevated))
+                                .foregroundStyle(palette.textPrimary)
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
                     let durationBinding = Binding(
                         get: { duration },
                         set: { newValue in
@@ -441,6 +474,16 @@ struct TaskComposerView: View {
                     }
                     .padding(.vertical, AmgiSpacing.xs)
                     LabeledContent("Ends", value: timeText(minutes(of: start) + duration))
+                    if canAutoReflowEditedTask {
+                        Toggle(isOn: $autoReflowOthers) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Auto-adjust other tasks")
+                                Text("Shifts following tasks when time or length changes")
+                                    .amgiFont(.micro)
+                                    .foregroundStyle(palette.textSecondary)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -610,6 +653,7 @@ struct TaskComposerView: View {
     private func populate() {
         guard !populated else { return }
         populated = true
+        autoReflowOthers = defaultDynamicFlow
         switch target {
         case .new(let defaultDay, let startMinutes):
             hasDay = defaultDay != nil || startMinutes != nil
@@ -726,6 +770,7 @@ struct TaskComposerView: View {
                 await model.addTasks([task])
             }
         case .edit(var task):
+            let previous = task
             task.title = savedTitle
             task.day = plannedDay
             task.startMinutes = startMinutes
@@ -736,15 +781,22 @@ struct TaskComposerView: View {
             task.chapterID = resolvedChapterID
             task.kind = chapterKind
             let edited = task
+            let shouldReflow = autoReflowOthers
             Task {
                 if startMinutes != nil { _ = await PlanNotifications.requestAuthorization() }
-                await model.editTask(edited)
+                await model.editTaskWithReflow(edited, previous: previous, reflowOthers: shouldReflow)
             }
         }
         dismiss()
     }
 
     // MARK: Formatting
+
+    private func nudgeStart(by delta: Int) {
+        let cur = minutes(of: start)
+        let clamped = max(0, min(24 * 60 - 5, PlanSchedule.snapToGrid(cur + delta)))
+        start = date(atMinutes: clamped)
+    }
 
     private func minutes(of date: Date) -> Int {
         let c = Calendar.current.dateComponents([.hour, .minute], from: date)

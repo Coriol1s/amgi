@@ -1317,9 +1317,11 @@ extension PlanModel {
             return copy
         }
 
+        let frozenCarryOverUpdates = carryOverUpdates
+
         mutationGeneration += 1
         for i in tasks.tasks.indices {
-            guard let info = carryOverUpdates[tasks.tasks[i].id],
+            guard let info = frozenCarryOverUpdates[tasks.tasks[i].id],
                   let slot = slots[info.slotKey] else { continue }
             tasks.tasks[i].day = slot.day
             tasks.tasks[i].reminderMinutes = slot.startMinutes
@@ -1332,7 +1334,7 @@ extension PlanModel {
         await saveTasksChange {
             try await PlanTaskRepository.update { list in
                 for i in list.tasks.indices {
-                    guard let info = carryOverUpdates[list.tasks[i].id],
+                    guard let info = frozenCarryOverUpdates[list.tasks[i].id],
                           let slot = slots[info.slotKey] else { continue }
                     list.tasks[i].day = slot.day
                     list.tasks[i].reminderMinutes = slot.startMinutes

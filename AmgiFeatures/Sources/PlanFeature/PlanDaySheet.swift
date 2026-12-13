@@ -38,6 +38,9 @@ struct PlanDaySheet: View {
     @State private var showBreakComposer = false
     @State private var dragTargetID: String?
     @State private var didInitialize = false
+    /// Open on what's already planned when the day has tasks; "Add more
+    /// tasks" switches to the draft.
+    @State private var showingExisting = false
 
     private var targetDay: Date {
         let today = Calendar.current.startOfDay(for: Date())
@@ -49,6 +52,18 @@ struct PlanDaySheet: View {
 
     private var isTodayTarget: Bool {
         target == .today
+    }
+
+    private func day(for target: PlanReminderTargetDay) -> Date {
+        let today = Calendar.current.startOfDay(for: Date())
+        switch target {
+        case .today: return today
+        case .tomorrow: return Calendar.current.date(byAdding: .day, value: 1, to: today) ?? today
+        }
+    }
+
+    private func hasPlannedTasks(on target: PlanReminderTargetDay) -> Bool {
+        !model.plannedTasks(on: day(for: target)).isEmpty
     }
 
     private var existingOnTarget: [PlanTask] {
@@ -230,9 +245,25 @@ struct PlanDaySheet: View {
         ScrollView {
             VStack(spacing: AmgiSpacing.lg) {
                 dayToggleHeader
-                capacityCard
-                checklistCard
-                commitButton
+                if showingExisting && !existingOnTarget.isEmpty {
+                    existingPlanCard
+                    existingActions
+                } else {
+                    if !existingOnTarget.isEmpty {
+                        Button {
+                            withAnimation(AmgiMotion.quick) { showingExisting = true }
+                        } label: {
+                            Label("View what's already planned", systemImage: "list.bullet.rectangle")
+                                .amgiFont(.captionBold)
+                                .foregroundStyle(palette.accent)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    capacityCard
+                    checklistCard
+                    commitButton
+                }
             }
             .padding(AmgiSpacing.lg)
         }
@@ -245,6 +276,7 @@ struct PlanDaySheet: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
+                    showingExisting = false
                     showAddTaskSheet = true
                 } label: {
                     Label("Add Task", systemImage: "plus")
@@ -316,9 +348,11 @@ struct PlanDaySheet: View {
             guard !didInitialize else { return }
             didInitialize = true
             target = initialTarget
+            showingExisting = hasPlannedTasks(on: initialTarget)
             rebuildDraft()
         }
-        .onChange(of: target) { _, _ in
+        .onChange(of: target) { _, newTarget in
+            showingExisting = hasPlannedTasks(on: newTarget)
             rebuildDraft()
         }
         .task(id: missingCardCountKey) {
@@ -347,6 +381,105 @@ struct PlanDaySheet: View {
                 .amgiFont(.caption)
                 .foregroundStyle(palette.textSecondary)
                 .padding(.horizontal, AmgiSpacing.xs)
+        }
+    }
+
+    // MARK: - What's already planned
+
+    private var existingPlanCard: some View {
+        let tasks = existingOnTarget
+        let study = tasks.filter { !$0.isBreak }
+        let doneCount = study.filter { model.isDone($0) }.count
+        let studyMinutes = study.reduce(0) { $0 + ($1.durationMinutes ?? PlanTask.defaultDuration) }
+        let breakCount = tasks.filter(\.isBreak).count
+        var summary = "\(study.count) task\(study.count == 1 ? "" : "s") · \(durationLabel(studyMinutes))"
+        if doneCount > 0 { summary += " · \(doneCount) done" }
+        if breakCount > 0 { summary += " · \(breakCount) break\(breakCount == 1 ? "" : "s")" }
+
+        return AmgiCard {
+            VStack(alignment: .leading, spacing: AmgiSpacing.sm) {
+                HStack {
+                    Text(isTodayTarget ? "Today's plan" : "Tomorrow's plan")
+                        .amgiFont(.bodyEmphasis)
+                        .foregroundStyle(palette.textPrimary)
+                    Spacer()
+                    Text(summary)
+                        .amgiFont(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                        .multilineTextAlignment(.trailing)
+                }
+                ForEach(Array(tasks.enumerated()), id: \.element.id) { index, task in
+                    if index > 0 { Divider() }
+                    existingRow(task)
+                }
+            }
+        }
+    }
+
+    private func existingRow(_ task: PlanTask) -> some View {
+        let done = model.isDone(task)
+        let iconName = done ? "checkmark.circle.fill" : (task.isBreak ? "cup.and.saucer.fill" : "circle")
+        let iconColor: Color = done ? palette.positive : (task.isBreak ? FocusStyle.breakTeal : palette.textTertiary)
+        return HStack(spacing: AmgiSpacing.md) {
+            Image(systemName: iconName)
+                .foregroundStyle(iconColor)
+                .frame(width: 22)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(task.title)
+                    .strikethrough(done)
+                    .amgiFont(.bodyEmphasis)
+                    .foregroundStyle(done ? palette.textTertiary : palette.textPrimary)
+                    .lineLimit(2)
+                Text(existingTimeLabel(task))
+                    .amgiFont(.micro, .monospacedDigits)
+                    .foregroundStyle(palette.textSecondary)
+            }
+            Spacer(minLength: AmgiSpacing.sm)
+            Text(durationLabel(task.durationMinutes ?? PlanTask.defaultDuration))
+                .amgiFont(.captionBold, .monospacedDigits)
+                .foregroundStyle(palette.textSecondary)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func existingTimeLabel(_ task: PlanTask) -> String {
+        var label: String
+        if let start = task.startMinutes, let end = task.endMinutes {
+            label = "\(PlanSettings.formatStudyMinute(start)) – \(PlanSettings.formatStudyMinute(end))"
+        } else {
+            label = "No time set"
+        }
+        if task.isBreak && !model.isDone(task) {
+            label += task.isBreakStarted ? " · running" : " · start it when you sit down"
+        }
+        return label
+    }
+
+    private var existingActions: some View {
+        VStack(spacing: AmgiSpacing.sm) {
+            Button {
+                withAnimation(AmgiMotion.quick) { showingExisting = false }
+            } label: {
+                Text("Add more tasks")
+                    .amgiFont(.bodyEmphasis)
+                    .foregroundStyle(palette.background)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .background(Capsule().fill(palette.accent))
+            }
+            .buttonStyle(.plain)
+
+            if isTodayTarget {
+                Button {
+                    Task { _ = await model.rebalanceRestOfDay() }
+                } label: {
+                    Label("Rebalance rest of day", systemImage: "arrow.triangle.2.circlepath")
+                        .amgiFont(.bodyEmphasis)
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(maxWidth: .infinity, minHeight: 46)
+                        .background(Capsule().fill(palette.surfaceElevated))
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 

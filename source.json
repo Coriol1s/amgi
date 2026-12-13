@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.73",
+          "buildVersion": "73",
+          "date": "2026-12-13T11:35:33Z",
+          "localizedDescription": "Fix CalendarView frame overload and PlanModel package Foundation import",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-73/Vitals.ipa",
+          "size": 24913669,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.68",
           "buildVersion": "68",
           "date": "2026-12-13T06:43:51Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Fix syntax error in isStatusPillText",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-62/Vitals.ipa",
           "size": 24319309,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.59",
-          "buildVersion": "59",
-          "date": "2026-12-08T11:16:27Z",
-          "localizedDescription": "Fix Swift switch expression in Text arguments in QBankIndexImportView",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-59/Vitals.ipa",
-          "size": 24293506,
           "minOSVersion": "18.0"
         }
       ],

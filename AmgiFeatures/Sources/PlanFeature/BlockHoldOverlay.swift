@@ -73,6 +73,14 @@ struct BlockHoldOverlay: UIViewRepresentable {
         weak var press: UILongPressGestureRecognizer?
         private var startY: CGFloat = 0
         private var active = false
+        /// The scroll view the hold started in. Finger travel is measured in its content space, so
+        /// the block still tracks the finger if the content moves underneath it.
+        private weak var contentSpace: UIScrollView?
+
+        private func fingerY(_ recognizer: UILongPressGestureRecognizer) -> CGFloat {
+            if let contentSpace { return recognizer.location(in: contentSpace).y }
+            return recognizer.location(in: nil).y
+        }
         private weak var pausedScrollView: UIScrollView?
 
         init(_ parent: BlockHoldOverlay) { self.parent = parent }
@@ -99,14 +107,17 @@ struct BlockHoldOverlay: UIViewRepresentable {
                 active = true
                 if let scroll = enclosingScrollView(of: recognizer.view) {
                     pausedScrollView = scroll
+                    contentSpace = scroll
                     scroll.panGestureRecognizer.isEnabled = false
+                } else {
+                    contentSpace = nil
                 }
-                startY = recognizer.location(in: nil).y
+                startY = fingerY(recognizer)
                 let local = recognizer.location(in: recognizer.view).y
                 let height = recognizer.view?.bounds.height ?? 0
                 parent.onBegan(local > height - parent.resizeZoneHeight)
             case .changed:
-                parent.onMoved(recognizer.location(in: nil).y - startY)
+                parent.onMoved(fingerY(recognizer) - startY)
             case .ended:
                 resumeScrolling()
                 if active { parent.onEnded() }

@@ -537,89 +537,124 @@ package struct CalendarView: View {
         let startHour = max(0, min(23, model.state.settings.studyStartMinutes / 60))
         let rawEnd = model.state.settings.studyEndMinutes
         let endHour = rawEnd >= 24 * 60 ? 24 : max(startHour + 1, min(24, (rawEnd + 59) / 60))
-        let displayedTimed: [PlanTask] = timed.map { task in
+        let displayedTimed = displayedTimedTasks
+        return ZStack(alignment: .topLeading) {
+            hourRowsStack(startHour: startHour, endHour: endHour)
+            timelineOverlay(displayedTimed: displayedTimed)
+        }
+        .coordinateSpace(NamedCoordinateSpace.named("calendarTimeline"))
+        .frame(height: 24 * h)
+        .padding(.trailing, AmgiSpacing.sm)
+    }
+
+    private var displayedTimedTasks: [PlanTask] {
+        timed.map { task in
             guard let change = dragState?.previewChanges[task.id] else { return task }
             var copy = task
             copy.reminderMinutes = change.startMinutes
             copy.durationMinutes = change.durationMinutes
             return copy
         }
-        return ZStack(alignment: .topLeading) {
-            // 5-minute grid lines & half-hour markers; tapping snaps to the tapped 5-min block.
-            VStack(spacing: 0) {
-                ForEach(0..<24, id: \.self) { hour in
-                    let isOffHour = hour < startHour || hour >= endHour
-                    HStack(alignment: .top, spacing: AmgiSpacing.sm) {
-                        ZStack(alignment: .topTrailing) {
-                            Text(hourLabel(hour))
-                                .amgiFont(.micro, .monospacedDigits)
-                                .foregroundStyle(palette.textTertiary)
-                                .offset(y: -6)
-                            Text(":30")
-                                .amgiFont(.micro, .monospacedDigits)
-                                .foregroundStyle(palette.textTertiary.opacity(0.6))
-                                .offset(y: h * 0.5 - 6)
-                            ForEach(1..<12, id: \.self) { sub in
-                                let isQuarter = sub % 3 == 0
-                                Rectangle()
-                                    .fill(palette.separator.opacity(isQuarter ? 0.45 : 0.22))
-                                    .frame(width: sub == 6 ? 7 : (isQuarter ? 5 : 3), height: 0.5)
-                                    .offset(x: AmgiSpacing.sm, y: CGFloat(sub) * (h / 12))
-                            }
-                        }
-                        .frame(width: Self.gutter - AmgiSpacing.sm, height: h, alignment: .topTrailing)
+    }
 
-                        ZStack(alignment: .topLeading) {
-                            Rectangle()
-                                .fill(palette.separator)
-                                .frame(height: 0.5)
-                            ForEach(1..<12, id: \.self) { sub in
-                                let opacity: Double = sub == 6 ? 0.45 : (sub % 3 == 0 ? 0.22 : 0.08)
-                                Rectangle()
-                                    .fill(palette.separator.opacity(opacity))
-                                    .frame(height: 0.5)
-                                    .offset(y: CGFloat(sub) * (h / 12))
-                            }
-                        }
-                        .frame(maxWidth: .infinity, height: h, alignment: .top)
-                        .background(isOffHour ? palette.surface.opacity(colorScheme == .dark ? 0.55 : 0.35) : Color.clear)
-                    }
-                    .frame(height: h, alignment: .top)
-                    .contentShape(Rectangle())
-                    .onTapGesture(count: 1, coordinateSpace: LocalCoordinateSpace.local) { location in
-                        let subMinute = max(0, min(55, Int((location.y / (h / 12)).rounded(.down)) * 5))
-                        editing = .new(defaultDay: selected, startMinutes: hour * 60 + subMinute)
-                    }
-                    .id("hour-\(hour)")
-                    .accessibilityElement()
-                    .accessibilityLabel("Add a task at \(hourLabel(hour))")
-                    .accessibilityAddTraits(.isButton)
+    private func hourRowsStack(startHour: Int, endHour: Int) -> some View {
+        VStack(spacing: 0) {
+            ForEach(0..<24, id: \.self) { hour in
+                hourRow(hour: hour, isOffHour: hour < startHour || hour >= endHour)
+            }
+        }
+    }
+
+    private func hourRow(hour: Int, isOffHour: Bool) -> some View {
+        let h: CGFloat = Self.hourHeight
+        let offHourColor: Color = isOffHour
+            ? palette.surface.opacity(colorScheme == .dark ? 0.55 : 0.35)
+            : Color.clear
+        let lineColor = palette.separator
+
+        return HStack(alignment: .top, spacing: AmgiSpacing.sm) {
+            ZStack(alignment: .topTrailing) {
+                Text(hourLabel(hour))
+                    .amgiFont(.micro, .monospacedDigits)
+                    .foregroundStyle(palette.textTertiary)
+                    .offset(y: -6)
+                Text(":30")
+                    .amgiFont(.micro, .monospacedDigits)
+                    .foregroundStyle(palette.textTertiary.opacity(0.6))
+                    .offset(y: h * 0.5 - 6)
+            }
+            .frame(width: Self.gutter - AmgiSpacing.sm, height: h, alignment: .topTrailing)
+
+            Canvas { context, size in
+                let stepY: CGFloat = h / 12.0
+                var topPath = Path()
+                topPath.move(to: CGPoint(x: 0, y: 0.25))
+                topPath.addLine(to: CGPoint(x: size.width, y: 0.25))
+                context.stroke(topPath, with: .color(lineColor), lineWidth: 0.5)
+
+                for sub in 1..<12 {
+                    let y: CGFloat = CGFloat(sub) * stepY
+                    let isHalf = (sub == 6)
+                    let isQuarter = (sub % 3 == 0)
+
+                    var tick = Path()
+                    tick.move(to: CGPoint(x: 0, y: y))
+                    tick.addLine(to: CGPoint(x: isHalf ? 7 : (isQuarter ? 5 : 4), y: y))
+                    context.stroke(
+                        tick,
+                        with: .color(lineColor.opacity(isQuarter ? 0.45 : 0.28)),
+                        lineWidth: 0.5
+                    )
+
+                    var rule = Path()
+                    rule.move(to: CGPoint(x: isHalf ? 7 : 5, y: y))
+                    rule.addLine(to: CGPoint(x: size.width, y: y))
+                    let opacity: Double = isHalf ? 0.45 : (isQuarter ? 0.22 : 0.08)
+                    context.stroke(
+                        rule,
+                        with: .color(lineColor.opacity(opacity)),
+                        lineWidth: 0.5
+                    )
                 }
             }
-            // Redrawn every 30 s so a running timer's block grows.
-            TimelineView(.periodic(from: .now, by: 30)) { context in
-                GeometryReader { geo in
-                    let width = geo.size.width - Self.gutter - AmgiSpacing.sm
-                    let byID = Dictionary(displayedTimed.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-                    if let activeDrag = dragState {
-                        dragGuideLine(for: activeDrag, totalWidth: geo.size.width)
-                            .zIndex(15)
+            .frame(maxWidth: .infinity, height: h)
+            .background(offHourColor)
+            .allowsHitTesting(false)
+        }
+        .frame(height: h, alignment: .top)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 1, coordinateSpace: LocalCoordinateSpace.local) { location in
+            let stepHeight: CGFloat = Self.hourHeight / 12.0
+            let index = Int((location.y / stepHeight).rounded(.down))
+            let subMinute = max(0, min(55, index * 5))
+            editing = .new(defaultDay: selected, startMinutes: hour * 60 + subMinute)
+        }
+        .id("hour-\(hour)")
+        .accessibilityElement()
+        .accessibilityLabel("Add a task at \(hourLabel(hour))")
+        .accessibilityAddTraits(.isButton)
+    }
+
+    private func timelineOverlay(displayedTimed: [PlanTask]) -> some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            GeometryReader { geo in
+                let width: CGFloat = geo.size.width - Self.gutter - AmgiSpacing.sm
+                let byID = Dictionary(displayedTimed.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                if let activeDrag = dragState {
+                    dragGuideLine(for: activeDrag, totalWidth: geo.size.width)
+                        .zIndex(15)
+                }
+                ForEach(timelineSlots(tasks: displayedTimed, now: context.date), id: \.taskID) { slot in
+                    if let task = byID[slot.taskID] {
+                        slotView(task, slot: slot, width: width, now: context.date)
+                            .zIndex(dragState?.taskID == task.id ? 20 : 1)
                     }
-                    ForEach(timelineSlots(tasks: displayedTimed, now: context.date), id: \.taskID) { slot in
-                        if let task = byID[slot.taskID] {
-                            slotView(task, slot: slot, width: width, now: context.date)
-                                .zIndex(dragState?.taskID == task.id ? 20 : 1)
-                        }
-                    }
-                    if isToday {
-                        nowLine(width: geo.size.width)
-                    }
+                }
+                if isToday {
+                    nowLine(width: geo.size.width)
                 }
             }
         }
-        .coordinateSpace(NamedCoordinateSpace.named("calendarTimeline"))
-        .frame(height: 24 * h)
-        .padding(.trailing, AmgiSpacing.sm)
     }
 
     /// Slots for the day's timed tasks. A block uses 5-minute grid granularity

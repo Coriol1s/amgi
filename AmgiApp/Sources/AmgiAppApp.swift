@@ -16,6 +16,9 @@ import RootFeature
 /// every other feature module drop from `public` to `package`.
 @main
 struct AnkiAppApp: App {
+    /// Keeps the phone portrait except on the study timer (`OrientationLock`).
+    @UIApplicationDelegateAdaptor(VitalsAppDelegate.self) private var appDelegate
+
     init() {
         AmgiRoot.bootstrap()
         // Refreshes the deck list Siri offers for "Study <deck> in Amgi".

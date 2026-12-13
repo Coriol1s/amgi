@@ -85,6 +85,7 @@ package struct FocusSheetView: View {
     @AppStorage("vitals.focus.clockMode") private var clockModeRaw = FocusClockMode.timer.rawValue
     @Environment(\.palette) private var palette
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private var clockMode: Binding<FocusClockMode> {
         Binding(
@@ -118,6 +119,20 @@ package struct FocusSheetView: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
+        .onAppear {
+            OrientationLock.acquire()
+            if verticalSizeClass == .compact, focus.active != nil || focus.activeBreak != nil {
+                isFullscreen = true
+            }
+        }
+        .onDisappear { OrientationLock.release() }
+        // Turning the phone to landscape opens the big clock. Only the turn
+        // does it, so leaving fullscreen in landscape doesn't reopen it.
+        .onChange(of: verticalSizeClass) { _, newValue in
+            if newValue == .compact, !isFullscreen, focus.active != nil || focus.activeBreak != nil {
+                isFullscreen = true
+            }
+        }
     }
 
     private func content(_ active: ActiveFocus) -> some View {
@@ -402,6 +417,12 @@ private struct FocusFullscreenView: View {
     @State private var chromeVisible = true
     @State private var chromeResetID = UUID()
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    /// Landscape on a phone leaves little height, so the rows sit closer.
+    private var rowSpacing: CGFloat {
+        verticalSizeClass == .compact ? AmgiSpacing.xs : AmgiSpacing.md
+    }
 
     private var isPausedNow: Bool {
         let now = Date()
@@ -443,12 +464,14 @@ private struct FocusFullscreenView: View {
             #if canImport(UIKit)
             UIApplication.shared.isIdleTimerDisabled = true
             #endif
+            OrientationLock.acquire()
             revealChrome()
         }
         .onDisappear {
             #if canImport(UIKit)
             UIApplication.shared.isIdleTimerDisabled = false
             #endif
+            OrientationLock.release()
         }
     }
 
@@ -464,7 +487,7 @@ private struct FocusFullscreenView: View {
                 ? min(1, max(0, (planned - elapsed) / planned))
                 : min(1, max(0, elapsed / planned))
 
-            VStack(spacing: AmgiSpacing.md) {
+            VStack(spacing: rowSpacing) {
                 HStack(spacing: AmgiSpacing.sm) {
                     FocusClockModePicker(mode: $clockMode, tint: color, darkSurface: true)
                     FocusSoundButton(tint: color, darkSurface: true)
@@ -612,7 +635,7 @@ private struct FocusFullscreenView: View {
         let color = FocusStyle.breakTeal
         return TimelineView(.periodic(from: .now, by: 1)) { context in
             let now = context.date
-            VStack(spacing: AmgiSpacing.md) {
+            VStack(spacing: rowSpacing) {
                 HStack(spacing: AmgiSpacing.sm) {
                     Text("BREAK")
                         .amgiFont(.captionBold)

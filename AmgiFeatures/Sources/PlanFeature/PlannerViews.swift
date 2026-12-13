@@ -88,7 +88,7 @@ struct PlannerView: View {
             }
             ForEach(tasks) { row($0) }
         } header: {
-            Text(Date().formatted(.dateTime.weekday(.wide).day().month(.wide)))
+            Text(model.wrapUpDay.formatted(.dateTime.weekday(.wide).day().month(.wide)))
         }
     }
 

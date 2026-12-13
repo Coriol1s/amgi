@@ -142,7 +142,8 @@ package final class PlanModel {
     var missedTodayTasks: [PlanTask] {
         PlanSchedule.missedToday(in: tasks, progress: state.progress)
     }
-    var today: (videos: Int, qbanks: Int) { PlanMath.today(state.progress) }
+    /// Videos and QBanks done in the current study day (work after midnight, before the study start, still counts toward yesterday).
+    var today: (videos: Int, qbanks: Int) { PlanMath.today(state.progress, now: wrapUpDay, window: wrapUpWindow) }
     var daysLeft: Int? { PlanMath.daysUntilExam(state.settings) }
 
     var streak: Int {
@@ -424,14 +425,7 @@ package final class PlanModel {
     }
 
     func refreshTodayStudySeconds() async {
-        let sessions = await FocusRepository.sessions(on: Date())
-        let totals = FocusStudyTotals.compute(
-            sessions: sessions,
-            tasks: tasks,
-            progress: state.progress,
-            syllabus: state.syllabus,
-            tags: subjectTags
-        )
+        let totals = await todayStudyTotals(on: wrapUpDay, window: wrapUpWindow)
         todayStudySeconds = totals.todaySeconds
     }
 
@@ -686,7 +680,26 @@ package final class PlanModel {
         PlanSchedule.tasks(on: day, in: tasks, progress: state.progress)
     }
 
-    var todayTasks: [PlanTask] { tasks(on: Date()) }
+    /// Tasks for the current study day. Between midnight and the study start that is still yesterday,
+    /// plus the early-morning tasks the day's schedule spilled onto the next calendar day.
+    var todayTasks: [PlanTask] {
+        let cal = Calendar.current
+        let day = wrapUpDay
+        var list = PlanSchedule.tasks(on: day, in: tasks, progress: state.progress, now: day, calendar: cal)
+        guard isWrapUpOfYesterday, let nextDay = cal.date(byAdding: .day, value: 1, to: day) else { return list }
+        let cut = state.settings.studyStartMinutes
+        let seen = Set(list.map(\.id))
+        let spill = tasks.tasks
+            .filter { task in
+                guard !seen.contains(task.id),
+                      let d = task.day, cal.isDate(d, inSameDayAs: nextDay),
+                      let start = task.startMinutes, start < cut else { return false }
+                return true
+            }
+            .sorted { ($0.startMinutes ?? 0) < ($1.startMinutes ?? 0) }
+        list.append(contentsOf: spill)
+        return list
+    }
 
     func isDone(_ task: PlanTask) -> Bool { task.isDone(in: state.progress) }
 

@@ -113,7 +113,10 @@ struct PlanDaySheet: View {
 
     private var doneTodayCounts: (videos: Int, qbanks: Int) {
         guard isTodayTarget else { return (0, 0) }
-        return PlanMath.today(model.state.progress)
+        // Planning today: only work since today's study start counts, not the tail of yesterday's study day.
+        let todayStart = Calendar.current.startOfDay(for: Date())
+        let window = PlanMath.studyDayWindow(of: todayStart, studyStartMinutes: model.state.settings.studyStartMinutes)
+        return PlanMath.today(model.state.progress, now: todayStart, window: window)
     }
 
     private var plannedVideoCount: Int {

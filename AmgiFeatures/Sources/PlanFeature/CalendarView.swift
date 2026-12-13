@@ -62,6 +62,11 @@ package struct CalendarView: View {
     }
 
     static let hourHeight: CGFloat = 120
+    /// How long a block is held before it lifts to move or resize. Shorter
+    /// touches and swipes fall through to scrolling and the day swipe.
+    static let holdSeconds: Double = 1.2
+    /// A finger that moves further than this before the hold ends is scrolling.
+    static let holdSlop: CGFloat = 12
     static let gutter: CGFloat = 56
     /// Shortest a planned block, or a block of studying, is drawn.
     static let plannedMinimumHeight: CGFloat = 24
@@ -719,7 +724,7 @@ package struct CalendarView: View {
         let isDraggingThis = dragState?.taskID == task.id
         let isInteractive = !done
 
-        let moveGesture = LongPressGesture(minimumDuration: 0.18)
+        let moveGesture = LongPressGesture(minimumDuration: Self.holdSeconds, maximumDistance: Self.holdSlop)
             .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: NamedCoordinateSpace.named("calendarTimeline")))
             .onChanged { value in
                 switch value {
@@ -761,12 +766,24 @@ package struct CalendarView: View {
                     .offset(y: 4)
                     .contentShape(Rectangle())
                     .highPriorityGesture(
-                        DragGesture(minimumDistance: 3, coordinateSpace: NamedCoordinateSpace.named("calendarTimeline"))
+                        LongPressGesture(minimumDuration: Self.holdSeconds, maximumDistance: Self.holdSlop)
+                            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: NamedCoordinateSpace.named("calendarTimeline")))
                             .onChanged { value in
-                                updateResizeDrag(task: task, translationY: value.translation.height)
+                                switch value {
+                                case .second(true, nil):
+                                    beginDrag(mode: .resize, task: task)
+                                case .second(true, let drag?):
+                                    updateResizeDrag(task: task, translationY: drag.translation.height)
+                                default:
+                                    break
+                                }
                             }
-                            .onEnded { _ in
-                                commitDrag()
+                            .onEnded { value in
+                                if case .second(true, _) = value {
+                                    commitDrag()
+                                } else {
+                                    dragState = nil
+                                }
                             }
                     )
                     .accessibilityLabel("Resize duration of \(task.title)")

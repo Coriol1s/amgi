@@ -125,8 +125,7 @@ public enum PlanNotifications {
         var breakAlarmItems: [BreakAlarmScheduler.ScheduledBreakItem] = []
 
         for task in tasks.tasks where task.isBreak && !task.isDone(in: state.progress) {
-            guard let day = task.day else { continue }
-            let startMin = task.startMinutes ?? PlanTask.defaultStartMinutes
+            guard let day = task.day, let startMin = task.startMinutes else { continue }
             let endMin = task.endMinutes ?? (startMin + max(5, task.durationMinutes ?? PlanTask.defaultDuration))
             guard let fire = calendar.date(byAdding: .minute, value: endMin, to: calendar.startOfDay(for: day)),
                   fire > now else { continue }
@@ -242,8 +241,7 @@ public enum PlanNotifications {
 
         // Break reminders fire ONLY when the break ends.
         for task in tasks.tasks where task.isBreak && !task.isDone(in: state.progress) {
-            guard let day = task.day else { continue }
-            let startMin = task.startMinutes ?? PlanTask.defaultStartMinutes
+            guard let day = task.day, let startMin = task.startMinutes else { continue }
             let endMin = task.endMinutes ?? (startMin + max(5, task.durationMinutes ?? PlanTask.defaultDuration))
             guard let fire = calendar.date(byAdding: .minute, value: endMin, to: calendar.startOfDay(for: day)),
                   fire > now else { continue }

@@ -156,7 +156,7 @@ final class FocusAudioPlayer {
         }
     }
 
-    package func startBreakAlarm(style: BreakAlarmSoundStyle) {
+    func startBreakAlarm(style: BreakAlarmSoundStyle) {
         stopBreakAlarm()
         switch style {
         case .hapticsOnly:
@@ -196,7 +196,7 @@ final class FocusAudioPlayer {
         }
     }
 
-    package func stopBreakAlarm() {
+    func stopBreakAlarm() {
         breakAlarmRepeatTask?.cancel()
         breakAlarmRepeatTask = nil
         breakAlarmPlayer?.stop()

@@ -8,6 +8,8 @@
 package import SwiftUI
 package import AppCore
 import AppShared
+import Combine
+import Foundation
 import UI
 import Theme
 import AnkiKit

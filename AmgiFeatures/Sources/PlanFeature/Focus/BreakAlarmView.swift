@@ -6,9 +6,9 @@
 //  driven strictly by today's completed planned tasks and upcoming study queue.
 //
 
-import AnkiKit
 package import AppCore
 import AppShared
+package import Foundation
 import Observation
 package import SwiftUI
 import Theme
@@ -162,8 +162,7 @@ package final class BreakAlarmCoordinator {
     }
 
     fileprivate static func breakEndDate(for task: PlanTask, calendar: Calendar = .current) -> Date? {
-        guard task.isBreak, let day = task.day else { return nil }
-        let startMin = task.startMinutes ?? PlanTask.defaultStartMinutes
+        guard task.isBreak, let day = task.day, let startMin = task.startMinutes else { return nil }
         let endMin = task.endMinutes ?? (startMin + max(5, task.durationMinutes ?? PlanTask.defaultDuration))
         return calendar.date(byAdding: .minute, value: endMin, to: calendar.startOfDay(for: day))
     }

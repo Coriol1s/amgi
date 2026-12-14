@@ -42,6 +42,9 @@ struct PlanDaySheet: View {
     /// default, with what's planned shown checked) or a read-only list of what's planned.
     @State private var showingExisting = false
     @State private var alreadyPlannedExpanded = true
+    /// Adds more suggestions of each kind: a few lectures ahead in every system, more QBank
+    /// modules and revisions, and flashcards left over from lectures already watched.
+    @State private var showMoreOptions = false
     /// An already-planned task opened for editing from this screen.
     @State private var editingPlanned: TaskEditTarget?
 
@@ -806,6 +809,24 @@ struct PlanDaySheet: View {
                     }
                 }
 
+                Button {
+                    withAnimation(AmgiMotion.quick) { showMoreOptions.toggle() }
+                    refreshDraftKeepingSelection()
+                } label: {
+                    Label(
+                        showMoreOptions ? "Fewer options" : "More options",
+                        systemImage: showMoreOptions ? "chevron.up.circle" : "plus.circle"
+                    )
+                    .amgiFont(.captionBold)
+                    .foregroundStyle(palette.link)
+                    .frame(maxWidth: .infinity, minHeight: 38)
+                    .background(
+                        RoundedRectangle(cornerRadius: AmgiRadius.control, style: .continuous)
+                            .fill(palette.surfaceElevated)
+                    )
+                }
+                .buttonStyle(.plain)
+
                 HStack(spacing: AmgiSpacing.sm) {
                     Button {
                         showBreakComposer = true
@@ -1046,7 +1067,8 @@ struct PlanDaySheet: View {
             tags: model.subjectTags,
             cardsDue: model.cards.total,
             chapterHasCards: { ch in model.hasCards(ch) ?? (!ch.allTags.isEmpty) },
-            chapterCardCount: chapterCardCount
+            chapterCardCount: chapterCardCount,
+            extended: showMoreOptions
         )
         draftItems = base
         selectedIDs = Set(base.filter(\.isSelectedByDefault).map(\.id))

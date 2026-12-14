@@ -1703,6 +1703,7 @@ public enum PlanMath {
         cardsDue: Int,
         chapterHasCards: (PlanChapter) -> Bool = { !$0.allTags.isEmpty },
         chapterCardCount: (PlanChapter) -> Int? = { _ in nil },
+        extended: Bool = false,
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> [PlanDayDraftItem] {
@@ -1757,7 +1758,7 @@ public enum PlanMath {
 
         // 2. Spaced revisions due
         let revisions = dueSpacedRevisions(in: state, on: dayStart, calendar: calendar)
-        for rev in revisions.prefix(2) {
+        for rev in revisions.prefix(extended ? 6 : 2) {
             let key = "\(rev.chapterID)|\(PlanItemKind.notes.rawValue)"
             guard !existingKeys.contains(key) else { continue }
             existingKeys.insert(key)
@@ -1801,7 +1802,12 @@ public enum PlanMath {
         var emittedStepKeys = Set<String>()
         var activeScopeKeys = Set<String>()
 
-        func firstAvailableStep(in sys: PlanSystem, subject: PlanSubject, preferredChapterID: String?) -> (PlanChapter, PlanItemKind)? {
+        func firstAvailableStep(
+            in sys: PlanSystem,
+            subject: PlanSubject,
+            preferredChapterID: String?,
+            skipping: Set<String> = []
+        ) -> (PlanChapter, PlanItemKind)? {
             let independentQB = subject.usesIndependentQBank
             var ordered = sys.chapters
             if let pref = preferredChapterID,
@@ -1809,7 +1815,7 @@ public enum PlanMath {
                 let first = ordered.remove(at: idx)
                 ordered.insert(first, at: 0)
             }
-            for ch in ordered where !scheduledChapterIDs.contains(ch.id) {
+            for ch in ordered where !scheduledChapterIDs.contains(ch.id) && !skipping.contains(ch.id) {
                 let p = state.progress[ch.id]
                 let req = requiredSteps(for: ch, usesIndependentQBank: independentQB, chapterHasCards: chapterHasCards)
                 guard let nk = req.first(where: { !p.isDone($0) }) else { continue }
@@ -1824,32 +1830,43 @@ public enum PlanMath {
         func appendAnchorStep(subject: PlanSubject, system: PlanSystem, preferredChapterID: String?) {
             activeScopeKeys.insert("\(subject.id)|\(system.id)")
             guard emittedSystems.insert(system.id).inserted else { return }
-            guard let (ch, nk) = firstAvailableStep(in: system, subject: subject, preferredChapterID: preferredChapterID) else {
-                return
-            }
-            let key = "\(ch.id)|\(nk.rawValue)"
-            guard emittedStepKeys.insert(key).inserted else { return }
-            let duration = estimatedStepDuration(for: ch, kind: nk, in: state, chapterCardCount: chapterCardCount)
-            let countPart: String = if nk == .flashcards, let c = chapterCardCount(ch), c > 0 {
-                " · \(c) cards"
-            } else {
-                ""
-            }
-            items.append(
-                PlanDayDraftItem(
-                    id: "upnext-\(ch.id)-\(nk.rawValue)",
-                    title: PlanTask.chapterTitle(ch.name, kind: nk),
-                    subtitle: "\(subject.name) › \(system.name)\(countPart) · \(duration)m",
-                    durationMinutes: duration,
-                    subjectTagID: tags.tag(forSubjectName: subject.name)?.id,
-                    chapterID: ch.id,
-                    subjectID: subject.id,
-                    systemID: system.id,
-                    kind: nk,
-                    category: .upNext(chapterID: ch.id, kind: nk),
-                    isSelectedByDefault: false
+            // The next lecture per system; the extended list offers the next few in order.
+            let limit = extended ? 3 : 1
+            var emittedHere = 0
+            var skipped = Set<String>()
+            while emittedHere < limit,
+                  let (ch, nk) = firstAvailableStep(
+                      in: system,
+                      subject: subject,
+                      preferredChapterID: emittedHere == 0 ? preferredChapterID : nil,
+                      skipping: skipped
+                  ) {
+                skipped.insert(ch.id)
+                let key = "\(ch.id)|\(nk.rawValue)"
+                guard emittedStepKeys.insert(key).inserted else { continue }
+                let duration = estimatedStepDuration(for: ch, kind: nk, in: state, chapterCardCount: chapterCardCount)
+                let countPart: String = if nk == .flashcards, let c = chapterCardCount(ch), c > 0 {
+                    " · \(c) cards"
+                } else {
+                    ""
+                }
+                items.append(
+                    PlanDayDraftItem(
+                        id: "upnext-\(ch.id)-\(nk.rawValue)",
+                        title: PlanTask.chapterTitle(ch.name, kind: nk),
+                        subtitle: "\(subject.name) › \(system.name)\(countPart) · \(duration)m",
+                        durationMinutes: duration,
+                        subjectTagID: tags.tag(forSubjectName: subject.name)?.id,
+                        chapterID: ch.id,
+                        subjectID: subject.id,
+                        systemID: system.id,
+                        kind: nk,
+                        category: .upNext(chapterID: ch.id, kind: nk),
+                        isSelectedByDefault: false
+                    )
                 )
-            )
+                emittedHere += 1
+            }
         }
 
         for item in systemItems {
@@ -1896,11 +1913,46 @@ public enum PlanMath {
             optionDraftChapterIDs: [],
             activeSystemKeys: activeScopeKeys,
             excludeModuleIDs: existingQBankIDs.union(carryOverQBankIDs),
-            includeUnrelated: false
+            includeUnrelated: extended
         )
-        .filter { $0.relevance >= .partialWatchedOrPlanned || $0.relevance == .unlinkedFallback }
+        .filter { extended || $0.relevance >= .partialWatchedOrPlanned || $0.relevance == .unlinkedFallback }
 
-        for cand in readyQBanks.prefix(2) {
+        // Extended list: lectures already watched whose flashcards are still waiting.
+        if extended {
+            var catchUp = 0
+            outer: for subj in state.syllabus.subjects {
+                for sys in subj.systems {
+                    for ch in sys.chapters {
+                        guard catchUp < 4 else { break outer }
+                        let p = state.progress[ch.id]
+                        guard p.video != nil, p.flashcards == nil, chapterHasCards(ch),
+                              !scheduledChapterIDs.contains(ch.id) else { continue }
+                        let key = "\(ch.id)|\(PlanItemKind.flashcards.rawValue)"
+                        guard !existingKeys.contains(key), emittedStepKeys.insert(key).inserted else { continue }
+                        let duration = estimatedStepDuration(for: ch, kind: .flashcards, in: state, chapterCardCount: chapterCardCount)
+                        let countPart: String = if let c = chapterCardCount(ch), c > 0 { " · \(c) cards" } else { "" }
+                        items.append(
+                            PlanDayDraftItem(
+                                id: "upnext-\(ch.id)-\(PlanItemKind.flashcards.rawValue)",
+                                title: PlanTask.chapterTitle(ch.name, kind: .flashcards),
+                                subtitle: "Catch-up · \(subj.name) › \(sys.name)\(countPart) · \(duration)m",
+                                durationMinutes: duration,
+                                subjectTagID: tags.tag(forSubjectName: subj.name)?.id,
+                                chapterID: ch.id,
+                                subjectID: subj.id,
+                                systemID: sys.id,
+                                kind: .flashcards,
+                                category: .upNext(chapterID: ch.id, kind: .flashcards),
+                                isSelectedByDefault: false
+                            )
+                        )
+                        catchUp += 1
+                    }
+                }
+            }
+        }
+
+        for cand in readyQBanks.prefix(extended ? 6 : 2) {
             let mod = cand.module
             let duration = estimatedQBankMinutes(for: mod, fallbackMinutesPerChapter: state.settings.calculatorQBankMinutesPerChapter)
             let reasonText = cand.reasonLabel.map { " · \($0)" } ?? ""

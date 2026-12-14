@@ -38,9 +38,10 @@ struct PlanDaySheet: View {
     @State private var showBreakComposer = false
     @State private var dragTargetID: String?
     @State private var didInitialize = false
-    /// Open on what's already planned when the day has tasks; "Add more
-    /// tasks" switches to the draft.
+    /// Which view is up when the day already has tasks: the planner for the rest of the day (the
+    /// default, with what's planned shown checked) or a read-only list of what's planned.
     @State private var showingExisting = false
+    @State private var alreadyPlannedExpanded = true
 
     private var targetDay: Date {
         let today = Calendar.current.startOfDay(for: Date())
@@ -248,22 +249,17 @@ struct PlanDaySheet: View {
         ScrollView {
             VStack(spacing: AmgiSpacing.lg) {
                 dayToggleHeader
+                if !existingOnTarget.isEmpty {
+                    viewModePicker
+                }
                 if showingExisting && !existingOnTarget.isEmpty {
                     existingPlanCard
                     existingActions
                 } else {
-                    if !existingOnTarget.isEmpty {
-                        Button {
-                            withAnimation(AmgiMotion.quick) { showingExisting = true }
-                        } label: {
-                            Label("View what's already planned", systemImage: "list.bullet.rectangle")
-                                .amgiFont(.captionBold)
-                                .foregroundStyle(palette.accent)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .buttonStyle(.plain)
-                    }
                     capacityCard
+                    if !existingOnTarget.isEmpty {
+                        alreadyPlannedCard
+                    }
                     checklistCard
                     commitButton
                 }
@@ -351,11 +347,11 @@ struct PlanDaySheet: View {
             guard !didInitialize else { return }
             didInitialize = true
             target = initialTarget
-            showingExisting = hasPlannedTasks(on: initialTarget)
+            showingExisting = false
             rebuildDraft()
         }
-        .onChange(of: target) { _, newTarget in
-            showingExisting = hasPlannedTasks(on: newTarget)
+        .onChange(of: target) { _, _ in
+            showingExisting = false
             rebuildDraft()
         }
         .task(id: missingCardCountKey) {
@@ -388,6 +384,83 @@ struct PlanDaySheet: View {
     }
 
     // MARK: - What's already planned
+
+    /// Switches between planning more of the day and looking at what's already planned.
+    private var viewModePicker: some View {
+        Picker("View", selection: $showingExisting.animation(AmgiMotion.quick)) {
+            Text(isTodayTarget ? "Plan rest of day" : "Plan more").tag(false)
+            Text(isTodayTarget ? "Today's plan" : "Tomorrow's plan").tag(true)
+        }
+        .pickerStyle(.segmented)
+    }
+
+    /// The day's existing tasks, shown checked above the suggestions so it's clear what's
+    /// covered and where the free time starts.
+    private var alreadyPlannedCard: some View {
+        let tasks = existingOnTarget
+        let study = tasks.filter { !$0.isBreak }
+        let studyMinutes = study.reduce(0) { $0 + ($1.durationMinutes ?? PlanTask.defaultDuration) }
+        let lastEnd = tasks.compactMap(\.endMinutes).max()
+        var summary = "\(study.count) task\(study.count == 1 ? "" : "s") · \(durationLabel(studyMinutes))"
+        if let lastEnd { summary += " · until \(PlanSettings.formatStudyMinute(lastEnd))" }
+
+        return AmgiCard {
+            VStack(alignment: .leading, spacing: AmgiSpacing.sm) {
+                Button {
+                    withAnimation(AmgiMotion.quick) { alreadyPlannedExpanded.toggle() }
+                } label: {
+                    HStack(spacing: AmgiSpacing.sm) {
+                        Text("Already planned")
+                            .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(palette.textPrimary)
+                        Spacer()
+                        Text(summary)
+                            .amgiFont(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                            .multilineTextAlignment(.trailing)
+                        Image(systemName: alreadyPlannedExpanded ? "chevron.up" : "chevron.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.textTertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if alreadyPlannedExpanded {
+                    ForEach(Array(tasks.enumerated()), id: \.element.id) { index, task in
+                        if index > 0 { Divider() }
+                        plannedCheckedRow(task)
+                    }
+                }
+            }
+        }
+    }
+
+    private func plannedCheckedRow(_ task: PlanTask) -> some View {
+        let done = model.isDone(task)
+        return HStack(spacing: AmgiSpacing.md) {
+            Image(systemName: task.isBreak ? "cup.and.saucer.fill" : "checkmark.circle.fill")
+                .foregroundStyle(task.isBreak ? FocusStyle.breakTeal : (done ? palette.positive : palette.accent))
+                .frame(width: 22)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(task.title)
+                    .strikethrough(done)
+                    .amgiFont(.bodyEmphasis)
+                    .foregroundStyle(done ? palette.textTertiary : palette.textPrimary)
+                    .lineLimit(2)
+                Text(existingTimeLabel(task))
+                    .amgiFont(.micro, .monospacedDigits)
+                    .foregroundStyle(palette.textSecondary)
+            }
+            Spacer(minLength: AmgiSpacing.sm)
+            Text(durationLabel(task.durationMinutes ?? PlanTask.defaultDuration))
+                .amgiFont(.captionBold, .monospacedDigits)
+                .foregroundStyle(palette.textSecondary)
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Already planned")
+    }
 
     private var existingPlanCard: some View {
         let tasks = existingOnTarget
@@ -463,7 +536,7 @@ struct PlanDaySheet: View {
             Button {
                 withAnimation(AmgiMotion.quick) { showingExisting = false }
             } label: {
-                Text("Add more tasks")
+                Text(isTodayTarget ? "Plan the rest of the day" : "Add more tasks")
                     .amgiFont(.bodyEmphasis)
                     .foregroundStyle(palette.background)
                     .frame(maxWidth: .infinity, minHeight: 50)
@@ -603,7 +676,8 @@ struct PlanDaySheet: View {
         let previews = previewSlotsByDraftID
         let headerSummary: String = {
             if checkedStudyCount == 0 && checkedBreakCount == 0 {
-                return "Today's plan"
+                if !existingOnTarget.isEmpty { return isTodayTarget ? "Plan the rest of the day" : "Plan more" }
+                return isTodayTarget ? "Plan today" : "Plan tomorrow"
             }
             var parts: [String] = []
             if checkedStudyCount > 0 {

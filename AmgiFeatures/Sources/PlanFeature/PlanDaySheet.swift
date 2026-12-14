@@ -42,6 +42,8 @@ struct PlanDaySheet: View {
     /// default, with what's planned shown checked) or a read-only list of what's planned.
     @State private var showingExisting = false
     @State private var alreadyPlannedExpanded = true
+    /// An already-planned task opened for editing from this screen.
+    @State private var editingPlanned: TaskEditTarget?
 
     private var targetDay: Date {
         let today = Calendar.current.startOfDay(for: Date())
@@ -282,6 +284,12 @@ struct PlanDaySheet: View {
                 }
             }
         }
+        .sheet(item: $editingPlanned, onDismiss: refreshDraftKeepingSelection) { target in
+            NavigationStack {
+                TaskComposerView(model: model, target: target)
+            }
+            .presentationDetents([.large])
+        }
         .sheet(isPresented: $showAddTaskSheet) {
             NavigationStack {
                 PlanDayAddTaskSheet(
@@ -436,60 +444,81 @@ struct PlanDaySheet: View {
         }
     }
 
+    /// A planned task on this screen. The check unplans it (or marks a finished one not done);
+    /// tapping the rest of the row edits it.
     private func plannedCheckedRow(_ task: PlanTask) -> some View {
         let done = model.isDone(task)
         return HStack(spacing: AmgiSpacing.md) {
-            Image(systemName: task.isBreak ? "cup.and.saucer.fill" : "checkmark.circle.fill")
-                .foregroundStyle(task.isBreak ? FocusStyle.breakTeal : (done ? palette.positive : palette.accent))
-                .frame(width: 22)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(task.title)
-                    .strikethrough(done)
-                    .amgiFont(.bodyEmphasis)
-                    .foregroundStyle(done ? palette.textTertiary : palette.textPrimary)
-                    .lineLimit(2)
-                Text(existingTimeLabel(task))
-                    .amgiFont(.micro, .monospacedDigits)
-                    .foregroundStyle(palette.textSecondary)
+            Button {
+                uncheckPlanned(task)
+            } label: {
+                Image(systemName: task.isBreak ? "cup.and.saucer.fill" : "checkmark.circle.fill")
+                    .foregroundStyle(task.isBreak ? FocusStyle.breakTeal : (done ? palette.positive : palette.accent))
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
             }
-            Spacer(minLength: AmgiSpacing.sm)
-            Text(durationLabel(task.durationMinutes ?? PlanTask.defaultDuration))
-                .amgiFont(.captionBold, .monospacedDigits)
-                .foregroundStyle(palette.textSecondary)
+            .buttonStyle(.plain)
+            .accessibilityLabel(done ? "Mark \(task.title) not done" : "Remove \(task.title) from the plan")
+
+            Button {
+                editingPlanned = .edit(task)
+            } label: {
+                HStack(spacing: AmgiSpacing.sm) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(task.title)
+                            .strikethrough(done)
+                            .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(done ? palette.textTertiary : palette.textPrimary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        Text(existingTimeLabel(task))
+                            .amgiFont(.micro, .monospacedDigits)
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                    Spacer(minLength: AmgiSpacing.sm)
+                    Text(durationLabel(task.durationMinutes ?? PlanTask.defaultDuration))
+                        .amgiFont(.captionBold, .monospacedDigits)
+                        .foregroundStyle(palette.textSecondary)
+                    Image(systemName: "pencil")
+                        .font(.caption)
+                        .foregroundStyle(palette.textTertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Edit")
         }
         .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Already planned")
     }
 
-    private var existingPlanCard: some View {
-        let tasks = existingOnTarget
-        let study = tasks.filter { !$0.isBreak }
-        let doneCount = study.filter { model.isDone($0) }.count
-        let studyMinutes = study.reduce(0) { $0 + ($1.durationMinutes ?? PlanTask.defaultDuration) }
-        let breakCount = tasks.filter(\.isBreak).count
-        var summary = "\(study.count) task\(study.count == 1 ? "" : "s") · \(durationLabel(studyMinutes))"
-        if doneCount > 0 { summary += " · \(doneCount) done" }
-        if breakCount > 0 { summary += " · \(breakCount) break\(breakCount == 1 ? "" : "s")" }
-
-        return AmgiCard {
-            VStack(alignment: .leading, spacing: AmgiSpacing.sm) {
-                HStack {
-                    Text(isTodayTarget ? "Today's plan" : "Tomorrow's plan")
-                        .amgiFont(.bodyEmphasis)
-                        .foregroundStyle(palette.textPrimary)
-                    Spacer()
-                    Text(summary)
-                        .amgiFont(.caption)
-                        .foregroundStyle(palette.textSecondary)
-                        .multilineTextAlignment(.trailing)
-                }
-                ForEach(Array(tasks.enumerated()), id: \.element.id) { index, task in
-                    if index > 0 { Divider() }
-                    existingRow(task)
-                }
-            }
+    /// Unchecking a planned task takes it off the calendar (it goes back to the suggestions);
+    /// unchecking a finished one marks it not done. A running break is opened to edit instead.
+    private func uncheckPlanned(_ task: PlanTask) {
+        if task.isBreak && task.isBreakStarted && !model.isDone(task) {
+            editingPlanned = .edit(task)
+            return
         }
+        Task {
+            if model.isDone(task) {
+                await model.toggleTask(task)
+            } else {
+                await model.deleteTask(task)
+                model.toast = "Removed \(task.title) from the plan"
+            }
+            refreshDraftKeepingSelection()
+        }
+    }
+
+    /// Rebuilds the suggestions after the calendar changed, keeping what you had checked.
+    private func refreshDraftKeepingSelection() {
+        guard didInitialize else { return }
+        let kept = selectedIDs
+        let manual = draftItems.filter { manuallyAddedIDs.contains($0.id) }
+        rebuildDraft()
+        draftItems.append(contentsOf: manual.filter { m in !draftItems.contains(where: { $0.id == m.id }) })
+        manuallyAddedIDs = Set(manual.map(\.id))
+        selectedIDs = kept.intersection(Set(draftItems.map(\.id)))
+        reconcileDraft()
     }
 
     private func existingRow(_ task: PlanTask) -> some View {
@@ -497,23 +526,46 @@ struct PlanDaySheet: View {
         let iconName = done ? "checkmark.circle.fill" : (task.isBreak ? "cup.and.saucer.fill" : "circle")
         let iconColor: Color = done ? palette.positive : (task.isBreak ? FocusStyle.breakTeal : palette.textTertiary)
         return HStack(spacing: AmgiSpacing.md) {
-            Image(systemName: iconName)
-                .foregroundStyle(iconColor)
-                .frame(width: 22)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(task.title)
-                    .strikethrough(done)
-                    .amgiFont(.bodyEmphasis)
-                    .foregroundStyle(done ? palette.textTertiary : palette.textPrimary)
-                    .lineLimit(2)
-                Text(existingTimeLabel(task))
-                    .amgiFont(.micro, .monospacedDigits)
-                    .foregroundStyle(palette.textSecondary)
+            Button {
+                if task.isBreak && !done {
+                    editingPlanned = .edit(task)
+                } else {
+                    Task { await model.toggleTask(task) }
+                }
+            } label: {
+                Image(systemName: iconName)
+                    .foregroundStyle(iconColor)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
             }
-            Spacer(minLength: AmgiSpacing.sm)
-            Text(durationLabel(task.durationMinutes ?? PlanTask.defaultDuration))
-                .amgiFont(.captionBold, .monospacedDigits)
-                .foregroundStyle(palette.textSecondary)
+            .buttonStyle(.plain)
+
+            Button {
+                editingPlanned = .edit(task)
+            } label: {
+                HStack(spacing: AmgiSpacing.sm) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(task.title)
+                            .strikethrough(done)
+                            .amgiFont(.bodyEmphasis)
+                            .foregroundStyle(done ? palette.textTertiary : palette.textPrimary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        Text(existingTimeLabel(task))
+                            .amgiFont(.micro, .monospacedDigits)
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                    Spacer(minLength: AmgiSpacing.sm)
+                    Text(durationLabel(task.durationMinutes ?? PlanTask.defaultDuration))
+                        .amgiFont(.captionBold, .monospacedDigits)
+                        .foregroundStyle(palette.textSecondary)
+                    Image(systemName: "pencil")
+                        .font(.caption)
+                        .foregroundStyle(palette.textTertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
         .padding(.vertical, 2)
     }

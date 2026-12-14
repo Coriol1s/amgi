@@ -521,6 +521,36 @@ struct PlanDaySheet: View {
         reconcileDraft()
     }
 
+    private var existingPlanCard: some View {
+        let tasks = existingOnTarget
+        let study = tasks.filter { !$0.isBreak }
+        let doneCount = study.filter { model.isDone($0) }.count
+        let studyMinutes = study.reduce(0) { $0 + ($1.durationMinutes ?? PlanTask.defaultDuration) }
+        let breakCount = tasks.filter(\.isBreak).count
+        var summary = "\(study.count) task\(study.count == 1 ? "" : "s") · \(durationLabel(studyMinutes))"
+        if doneCount > 0 { summary += " · \(doneCount) done" }
+        if breakCount > 0 { summary += " · \(breakCount) break\(breakCount == 1 ? "" : "s")" }
+
+        return AmgiCard {
+            VStack(alignment: .leading, spacing: AmgiSpacing.sm) {
+                HStack {
+                    Text(isTodayTarget ? "Today's plan" : "Tomorrow's plan")
+                        .amgiFont(.bodyEmphasis)
+                        .foregroundStyle(palette.textPrimary)
+                    Spacer()
+                    Text(summary)
+                        .amgiFont(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                        .multilineTextAlignment(.trailing)
+                }
+                ForEach(Array(tasks.enumerated()), id: \.element.id) { index, task in
+                    if index > 0 { Divider() }
+                    existingRow(task)
+                }
+            }
+        }
+    }
+
     private func existingRow(_ task: PlanTask) -> some View {
         let done = model.isDone(task)
         let iconName = done ? "checkmark.circle.fill" : (task.isBreak ? "cup.and.saucer.fill" : "circle")

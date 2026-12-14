@@ -2017,7 +2017,7 @@ extension PlanModel {
 
     func todayStudyTotals(on day: Date = Date(), window: Range<Date>? = nil) async -> FocusStudyTotals {
         var sessions = await FocusRepository.sessions(on: day)
-        if let window {
+        if window != nil {
             // A study day spills past midnight, so pull in the following calendar day's sessions too.
             let cal = Calendar.current
             if let next = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: day)) {

@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.85",
+          "buildVersion": "85",
+          "date": "2026-12-14T05:59:25Z",
+          "localizedDescription": "Plan Day: More options — next lectures ahead, more QBanks and revisions, flashcard catch-up",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-85/Vitals.ipa",
+          "size": 25098852,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.83",
           "buildVersion": "83",
           "date": "2026-12-14T05:02:21Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Plan tab today = study day: goals, time studied and today's plan roll over at study start",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-77/Vitals.ipa",
           "size": 25068775,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.76",
-          "buildVersion": "76",
-          "date": "2026-12-13T17:08:57Z",
-          "localizedDescription": "Break alarms: serialize AlarmKit syncs, set the alarm before Start Break returns, say why when it can't",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-76/Vitals.ipa",
-          "size": 25055463,
           "minOSVersion": "18.0"
         }
       ],

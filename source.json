@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.83",
+          "buildVersion": "83",
+          "date": "2026-12-14T05:02:21Z",
+          "localizedDescription": "Fix Plan Day build: restore existingPlanCard",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-83/Vitals.ipa",
+          "size": 25092882,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.80",
           "buildVersion": "80",
           "date": "2026-12-13T21:57:29Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Break alarms: serialize AlarmKit syncs, set the alarm before Start Break returns, say why when it can't",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-76/Vitals.ipa",
           "size": 25055463,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.74",
-          "buildVersion": "74",
-          "date": "2026-12-13T13:21:29Z",
-          "localizedDescription": "Sync on every open, poll while open, push on background",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-74/Vitals.ipa",
-          "size": 24979912,
           "minOSVersion": "18.0"
         }
       ],

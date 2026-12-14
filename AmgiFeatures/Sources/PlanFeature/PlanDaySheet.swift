@@ -1115,9 +1115,18 @@ struct PlanDaySheet: View {
         }
 
         // 2. Compute current adaptive follow-ups from checked lectures
-        let selectedLectureIDs = kept.compactMap { item -> String? in
+        var selectedLectureIDs = kept.compactMap { item -> String? in
             guard selectedIDs.contains(item.id), !item.isBreak, item.kind == .video else { return nil }
             return item.chapterID
+        }
+        // Lectures already on the day's calendar count as chosen, so planning the rest of the day
+        // offers their follow-ups (flashcards, QBank) and the next lecture straight away, and
+        // checking another lecture adds its follow-ups on top.
+        for task in existingOnTarget where !task.isBreak {
+            let isLecture = task.kind == .video || (task.isChapterTask && task.kind == nil)
+            if isLecture, let cid = task.chapterID, !selectedLectureIDs.contains(cid) {
+                selectedLectureIDs.append(cid)
+            }
         }
         let scheduledChapterIDs = Set(existingOnTarget.compactMap(\.chapterID))
         var existingChapterKindKeys = Set(kept.compactMap { item -> String? in

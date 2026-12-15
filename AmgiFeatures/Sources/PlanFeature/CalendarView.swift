@@ -44,6 +44,15 @@ package struct CalendarView: View {
     @AppStorage("vitals.calendar.timeline") private var showTimeline = true
     @AppStorage("vitals.calendar.dynamicFlow") private var dynamicFlow = true
     @State private var dragState: TimelineDragState?
+    @AppStorage("vitals.calendar.zoom") private var zoom: Double = 1
+    @State private var pinchBase: Double?
+    @State private var quickActionTask: PlanTask?
+
+    /// Points per hour; pinch the timeline to zoom.
+    private var hourHeight: CGFloat {
+        let clamped = min(max(CGFloat(zoom), Self.zoomRange.lowerBound), Self.zoomRange.upperBound)
+        return Self.baseHourHeight * clamped
+    }
 
     private struct TimelineDragState: Equatable {
         enum Mode: Equatable { case move, resize }
@@ -62,7 +71,8 @@ package struct CalendarView: View {
         return "\(dragState.taskID)|\(dragState.currentStart)|\(dragState.currentDuration)"
     }
 
-    static let hourHeight: CGFloat = 120
+    static let baseHourHeight: CGFloat = 120
+    static let zoomRange: ClosedRange<CGFloat> = 0.8...3
     /// How long a block is held before it lifts to move or resize. Shorter
     /// touches and swipes fall through to scrolling and the day swipe.
     static let holdSeconds: Double = 0.45
@@ -71,7 +81,6 @@ package struct CalendarView: View {
     static let gutter: CGFloat = 56
     /// Shortest a planned block, or a block of studying, is drawn.
     static let plannedMinimumHeight: CGFloat = 24
-    static let studiedMinimumHeight: CGFloat = 52
     /// The week pager reaches this far either side of the current week.
     static let weekRange = -26...78
 
@@ -98,6 +107,19 @@ package struct CalendarView: View {
         .sensoryFeedback(.selection, trigger: dragSnapTrigger) { old, new in old != nil && new != nil }
         .onChange(of: selected) { dragState = nil }
         .onDisappear { dragState = nil }
+        .confirmationDialog(
+            quickActionTask?.title ?? "",
+            isPresented: Binding(get: { quickActionTask != nil }, set: { if !$0 { quickActionTask = nil } }),
+            titleVisibility: .visible,
+            presenting: quickActionTask
+        ) { task in
+            if !focus.isActive(task) {
+                Button("Start timer") { Task { await focus.start(task) } }
+            }
+            Button("Mark done") { Task { await model.toggleTask(task) } }
+            Button("Edit") { editing = .edit(task) }
+            Button("Cancel", role: .cancel) {}
+        }
         .sheet(item: $editing) { target in
             NavigationStack {
                 TaskComposerView(model: model, target: target, onStudyDeck: onStudyDeck)
@@ -591,7 +613,7 @@ package struct CalendarView: View {
     }
 
     private var hourGrid: some View {
-        let h = Self.hourHeight
+        let h = hourHeight
         let startHour = max(0, min(23, model.state.settings.studyStartMinutes / 60))
         let rawEnd = model.state.settings.studyEndMinutes
         let endHour = rawEnd >= 24 * 60 ? 24 : max(startHour + 1, min(24, (rawEnd + 59) / 60))
@@ -602,6 +624,17 @@ package struct CalendarView: View {
         }
         .coordinateSpace(NamedCoordinateSpace.named("calendarTimeline"))
         .frame(height: 24 * h)
+        .simultaneousGesture(
+            MagnifyGesture()
+                .onChanged { value in
+                    guard dragState == nil else { return }
+                    let base = pinchBase ?? zoom
+                    pinchBase = base
+                    let proposed = CGFloat(base) * CGFloat(value.magnification)
+                    zoom = Double(min(max(proposed, Self.zoomRange.lowerBound), Self.zoomRange.upperBound))
+                }
+                .onEnded { _ in pinchBase = nil }
+        )
         .padding(.trailing, AmgiSpacing.sm)
     }
 
@@ -628,7 +661,7 @@ package struct CalendarView: View {
     }
 
     private func hourRow(hour: Int, isOffHour: Bool) -> some View {
-        let h: CGFloat = Self.hourHeight
+        let h: CGFloat = hourHeight
         let offHourColor: Color = isOffHour
             ? palette.surface.opacity(colorScheme == .dark ? 0.55 : 0.35)
             : Color.clear
@@ -686,7 +719,7 @@ package struct CalendarView: View {
         .frame(height: h, alignment: .top)
         .contentShape(Rectangle())
         .onTapGesture(count: 1, coordinateSpace: LocalCoordinateSpace.local) { location in
-            let stepHeight: CGFloat = Self.hourHeight / 12.0
+            let stepHeight: CGFloat = hourHeight / 12.0
             let index = Int((location.y / stepHeight).rounded(.down))
             let subMinute = max(0, min(55, index * 5))
             editing = .new(defaultDay: selected, startMinutes: hour * 60 + subMinute)
@@ -719,25 +752,12 @@ package struct CalendarView: View {
         }
     }
 
-    /// Slots for the day's timed tasks. A block uses 5-minute grid granularity
-    /// for stacking and expands extents where study sessions exist.
+    /// Slots for the day's timed tasks. Columns are assigned by the height a
+    /// block is really drawn at, so short blocks that sit close together
+    /// share the width instead of printing over each other.
     private func timelineSlots(tasks: [PlanTask], now: Date) -> [TimelineSlot] {
-        let h = Self.hourHeight
-        func minutes(_ points: CGFloat) -> Int { Int((points / h * 60).rounded(.up)) }
-        var extents: [String: ClosedRange<Int>] = [:]
-        for task in tasks {
-            let blocks = focus.blocks(for: task, on: selected, now: now)
-            guard !blocks.isEmpty else { continue }
-            var lower = Int.max, upper = Int.min
-            for block in blocks {
-                let start = Int(minuteOfDay(block.start))
-                let end = max(start + 1, Int(minuteOfDay(block.end)))
-                lower = min(lower, start)
-                upper = max(upper, end, start + minutes(Self.studiedMinimumHeight + 3))
-            }
-            extents[task.id] = lower...upper
-        }
-        return PlanSchedule.timeline(tasks, minimumMinutes: PlanSchedule.gridStepMinutes, extents: extents)
+        let drawnMinutes = Int(((Self.plannedMinimumHeight + 3) / hourHeight * 60).rounded(.up))
+        return PlanSchedule.timeline(tasks, minimumMinutes: max(PlanSchedule.gridStepMinutes, drawnMinutes))
     }
 
     /// One planned task on the timeline: its block (a dashed ghost once
@@ -745,7 +765,7 @@ package struct CalendarView: View {
     /// and the blocks for what was studied.
     @ViewBuilder
     private func slotView(_ task: PlanTask, slot: TimelineSlot, width: CGFloat, now: Date) -> some View {
-        let h = Self.hourHeight
+        let h = hourHeight
         let columnWidth = width / CGFloat(slot.columns)
         let x = Self.gutter + CGFloat(slot.column) * columnWidth
         let blockWidth = max(20, columnWidth - 2)
@@ -757,16 +777,19 @@ package struct CalendarView: View {
         let isDraggingThis = dragState?.taskID == task.id
         let isInteractive = !done
 
+        let startAction = playAction(for: task, done: done)
+
         let blockCore = TimelineBlock(
             task: task,
             color: color,
             isDone: done,
             height: height,
             width: blockWidth,
-            ghost: !studied.isEmpty,
+            trailingInset: studied.isEmpty ? 0 : 8,
             isDragging: isDraggingThis,
             showResizeHandle: isInteractive,
-            onPlay: (task.isBreak || done || focus.isActive(task)) ? nil : { Task { await focus.start(task) } },
+            playSymbol: runningSymbol(for: task, now: now),
+            onPlay: startAction,
             menuContent: { taskMenu(task) }
         )
         .overlay {
@@ -802,6 +825,8 @@ package struct CalendarView: View {
             guard dragState == nil else { return }
             if task.isBreak && !done && isToday {
                 BreakAlarmCoordinator.shared.openBreakStand(for: task)
+            } else if height < 34, !done, !task.isBreak {
+                quickActionTask = task
             } else {
                 editing = .edit(task)
             }
@@ -814,8 +839,20 @@ package struct CalendarView: View {
         }
 
         ForEach(studied) { block in
-            studiedView(task, block: block, color: color, x: x + 6, width: max(20, blockWidth - 12), now: now)
+            railView(task, block: block, color: color, x: x + blockWidth - 9)
         }
+    }
+
+    private func playAction(for task: PlanTask, done: Bool) -> (() -> Void)? {
+        if task.isBreak || done { return nil }
+        if focus.isActive(task) { return { Task { await focus.togglePause() } } }
+        return { Task { await focus.start(task) } }
+    }
+
+    /// The pause or play glyph for a task whose timer is running here.
+    private func runningSymbol(for task: PlanTask, now: Date) -> String {
+        guard focus.isActive(task) else { return "play.fill" }
+        return (focus.active?.isStopped(at: now) ?? true) ? "play.fill" : "pause.fill"
     }
 
     private func beginDrag(mode: TimelineDragState.Mode, task: PlanTask) {
@@ -841,7 +878,7 @@ package struct CalendarView: View {
             beginDrag(mode: .move, task: task)
         }
         guard var current = dragState, current.taskID == task.id else { return }
-        let deltaMinutes = Int((translationY / Self.hourHeight * 60).rounded())
+        let deltaMinutes = Int((translationY / hourHeight * 60).rounded())
         let snapped = max(0, min(24 * 60 - PlanSchedule.gridStepMinutes, PlanSchedule.snapToGrid(current.originalStart + deltaMinutes)))
         guard snapped != current.rawSnappedValue || current.previewChanges.isEmpty else { return }
 
@@ -882,7 +919,7 @@ package struct CalendarView: View {
             beginDrag(mode: .resize, task: task)
         }
         guard var current = dragState, current.taskID == task.id else { return }
-        let deltaMinutes = Int((translationY / Self.hourHeight * 60).rounded())
+        let deltaMinutes = Int((translationY / hourHeight * 60).rounded())
         let maxDuration = max(5, min(12 * 60, 24 * 60 - current.originalStart))
         let snappedDuration = max(5, min(maxDuration, PlanSchedule.snapToGrid(current.originalDuration + deltaMinutes)))
         guard snappedDuration != current.rawSnappedValue || current.previewChanges.isEmpty else { return }
@@ -945,7 +982,7 @@ package struct CalendarView: View {
         let guideMinute = drag.mode == .move
             ? drag.currentStart
             : min(24 * 60, drag.currentStart + drag.currentDuration)
-        let y = CGFloat(guideMinute) / 60 * Self.hourHeight
+        let y = CGFloat(guideMinute) / 60 * hourHeight
         HStack(spacing: 4) {
             Text(Self.clockText(guideMinute))
                 .amgiFont(.micro, .monospacedDigits)
@@ -991,26 +1028,28 @@ package struct CalendarView: View {
         return date.formatted(date: .omitted, time: .shortened)
     }
 
-    private func studiedView(_ task: PlanTask, block: FocusBlock, color: Color, x: CGFloat, width: CGFloat, now: Date) -> some View {
-        let h = Self.hourHeight
+    /// A thin bar on the edge of a task's block marking the time actually
+    /// logged. It grows while the timer runs. Tap it to see or edit the
+    /// logged time.
+    private func railView(_ task: PlanTask, block: FocusBlock, color: Color, x: CGFloat) -> some View {
+        let h = hourHeight
         let startMinute = minuteOfDay(block.start)
         let endMinute = max(startMinute + 1, minuteOfDay(block.end))
-        let height = max(Self.studiedMinimumHeight, (endMinute - startMinute) / 60 * h - 3)
+        let height = max(8, (endMinute - startMinute) / 60 * h - 2)
         let y = min(startMinute / 60 * h, 24 * h - height)
-        let stopped = focus.active?.isStopped(at: now) ?? true
-        return FocusStudiedBlock(
-            title: task.title,
-            subject: model.tag(for: task)?.name,
-            color: color,
-            block: block,
-            isStopped: stopped,
-            onToggle: { Task { await focus.togglePause() } }
-        )
-        .frame(width: width, height: height)
-        .offset(x: x, y: y)
-        .onTapGesture {
-            if block.isActive { focus.showSheet = true } else { editing = .edit(task) }
-        }
+        return Capsule()
+            .fill(block.isActive ? Color.orange : color)
+            .overlay(Capsule().strokeBorder(palette.background.opacity(0.7), lineWidth: 1))
+            .frame(width: 6, height: height)
+            .frame(width: 20, height: height)
+            .contentShape(Rectangle())
+            .offset(x: x - 7, y: y)
+            .zIndex(5)
+            .onTapGesture {
+                if block.isActive { focus.showSheet = true } else { editing = .edit(task) }
+            }
+            .accessibilityLabel("Logged \(FocusFormat.duration(block.seconds))")
+            .accessibilityAddTraits(.isButton)
     }
 
     /// Minutes from the start of the selected day, 0…1440.
@@ -1022,7 +1061,7 @@ package struct CalendarView: View {
     private func nowLine(width: CGFloat) -> some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             let c = Calendar.current.dateComponents([.hour, .minute], from: context.date)
-            let y = CGFloat((c.hour ?? 0) * 60 + (c.minute ?? 0)) / 60 * Self.hourHeight
+            let y = CGFloat((c.hour ?? 0) * 60 + (c.minute ?? 0)) / 60 * hourHeight
             HStack(spacing: 0) {
                 Circle().fill(palette.accent).frame(width: 8, height: 8)
                 Rectangle().fill(palette.accent.opacity(0.85)).frame(height: 1.5)
@@ -1136,12 +1175,13 @@ struct TimelineBlock<MenuContent: View>: View {
     let isDone: Bool
     let height: CGFloat
     var width: CGFloat = 200
-    /// Drawn as a dashed, hatched outline of the planned time, once the
-    /// task has studying of its own to show.
-    var ghost: Bool = false
+    /// Room kept on the right for the logged-time rail.
+    var trailingInset: CGFloat = 0
     var isDragging: Bool = false
     var showResizeHandle: Bool = false
-    /// Starts the timer; nil hides the play button.
+    /// ▶ before the timer starts, ❚❚ or ▶ while it runs here.
+    var playSymbol: String = "play.fill"
+    /// Starts or pauses the timer; nil hides the button.
     var onPlay: (() -> Void)? = nil
     @ViewBuilder var menuContent: () -> MenuContent
 
@@ -1166,41 +1206,11 @@ struct TimelineBlock<MenuContent: View>: View {
     }
 
     var body: some View {
-        Group {
-            if ghost {
-                ghostBody
-            } else {
-                plannedBody
-            }
-        }
+        plannedBody
         .scaleEffect(isDragging ? 1.015 : 1.0)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
-    }
-
-    private var ghostBody: some View {
-        ZStack {
-            shape.fill(color.opacity(scheme == .dark ? 0.14 : 0.12))
-            HatchPattern(color: color.opacity(scheme == .dark ? 0.24 : 0.28))
-                .clipShape(shape)
-            shape.strokeBorder(
-                color.opacity(isDragging ? 0.95 : 0.75),
-                style: StrokeStyle(lineWidth: isDragging ? 2 : 1.5, dash: isDragging ? [] : [6, 4])
-            )
-        }
-        // Another session on a task that isn't done yet.
-        .overlay(alignment: .topTrailing) {
-            if let onPlay, height >= 40 {
-                PlayCircle(color: color, size: 30, action: onPlay)
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if showResizeHandle {
-                resizeGrabber
-            }
-        }
-        .accessibilityLabel("\(task.title), planned")
     }
 
     private var plannedBody: some View {
@@ -1263,11 +1273,12 @@ struct TimelineBlock<MenuContent: View>: View {
                     .padding(.trailing, 8)
                     .frame(maxHeight: .infinity)
             } else if let onPlay, height >= 26 {
-                PlayCircle(color: color, size: height >= 44 ? 36 : max(20, height - 8), action: onPlay)
+                PlayCircle(color: color, size: height >= 44 ? 36 : max(20, height - 8), symbol: playSymbol, action: onPlay)
                     .padding(.trailing, 6)
                     .frame(maxHeight: .infinity)
             }
         }
+        .padding(.trailing, trailingInset)
         .frame(maxHeight: .infinity, alignment: height < 34 ? .center : .top)
         .background(
             color.opacity(
@@ -1314,13 +1325,14 @@ struct TimelineBlock<MenuContent: View>: View {
 struct PlayCircle: View {
     let color: Color
     var size: CGFloat = 36
+    var symbol: String = "play.fill"
     let action: () -> Void
 
     @Environment(\.palette) private var palette
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "play.fill")
+            Image(systemName: symbol)
                 .font(.system(size: size * 0.4, weight: .bold))
                 .foregroundStyle(palette.background)
                 .offset(x: size * 0.03)
@@ -1330,7 +1342,7 @@ struct PlayCircle: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Start timer")
+        .accessibilityLabel(symbol == "pause.fill" ? "Pause timer" : "Start timer")
     }
 }
 

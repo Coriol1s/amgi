@@ -57,6 +57,39 @@ public enum FocusRepository {
     /// journal. Saves the union back when the journal had any the synced
     /// list lacked.
     public static func sessions(on day: Date) async -> [FocusSession] {
+        FocusSession.live(await storedSessions(on: day))
+    }
+
+    /// Edits a logged session in place, or moves it to the day it now
+    /// starts on. Returns the sessions of the day it ends up on.
+    @discardableResult
+    public static func update(_ session: FocusSession, previousStart: Date?) async -> [FocusSession] {
+        let now = Date()
+        var edited = session
+        edited.updatedAt = now
+        edited.isDeleted = nil
+        if let previousStart,
+           !Calendar.current.isDate(previousStart, inSameDayAs: edited.startedAt) {
+            // A session lives on the day it started: delete the old entry
+            // and add a new one on the new day.
+            var old = session
+            old.startedAt = previousStart
+            FocusLocalStore.addToJournal(old.tombstone(now: now))
+            _ = await storedSessions(on: previousStart)
+            edited.id = UUID().uuidString
+        }
+        FocusLocalStore.addToJournal(edited)
+        return FocusSession.live(await storedSessions(on: edited.startedAt))
+    }
+
+    /// Deletes a logged session; the deletion syncs.
+    @discardableResult
+    public static func delete(_ session: FocusSession) async -> [FocusSession] {
+        FocusLocalStore.addToJournal(session.tombstone())
+        return FocusSession.live(await storedSessions(on: session.startedAt))
+    }
+
+    private static func storedSessions(on day: Date) async -> [FocusSession] {
         @Dependency(\.planDataClient) var client
         let key = PlanKeys.focusSessions(day: day)
         var stored: [FocusSession] = []
@@ -68,7 +101,7 @@ public enum FocusRepository {
             log.error("Couldn't read sessions for \(key): \(error)")
         }
         let merged = FocusSession.union(stored, FocusLocalStore.journal(on: day))
-        if merged.count != stored.count {
+        if merged != FocusSession.union([], stored) {
             do {
                 try await client.save(key, try encoder().encode(merged))
             } catch {
@@ -116,7 +149,7 @@ public enum FocusRepository {
         if !discoveredKeys.isSubset(of: await loadDayKeys()) {
             await recordDayKeys(discoveredKeys)
         }
-        return FocusSession.union([], collected)
+        return FocusSession.live(FocusSession.union([], collected))
     }
 
     private static func loadDayKeys() async -> Set<String> {

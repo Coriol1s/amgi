@@ -196,6 +196,10 @@ package final class FocusModel {
     @ObservationIgnored private var lastOvertimeKey: String?
     private var log: Logger { Log.plan }
 
+    /// Timers finished on this device. A stale synced copy of one of these
+    /// can't bring it back.
+    @ObservationIgnored private var finishedTimerIDs: Set<String> = []
+
     private init() {}
 
     private var plan: PlanModel { PlanModel.shared }
@@ -208,6 +212,11 @@ package final class FocusModel {
         let local = FocusLocalStore.loadRecord()
         let synced = await FocusRepository.loadActive()
         if let best = ActiveFocusRecord.newest(local, synced) {
+            if let id = best.active?.id, finishedTimerIDs.contains(id) {
+                await save(nil, sync: true)
+                loaded = true
+                return
+            }
             let wasActive = active
             active = best.active
             activeUpdatedAt = best.updatedAt
@@ -295,6 +304,7 @@ package final class FocusModel {
     /// save it to the synced copy, drain pending marks and refresh the screen.
     package func localCopyChanged() async {
         if let local = FocusLocalStore.loadRecord(), local.updatedAt > activeUpdatedAt {
+            if let id = local.active?.id, finishedTimerIDs.contains(id) { return }
             let previous = active
             active = local.active
             activeUpdatedAt = local.updatedAt
@@ -472,8 +482,8 @@ package final class FocusModel {
         toast = "Extended by \(addedMinutes)m"
     }
 
-    /// Finish & Log: logs the session, then asks the follow-up question for
-    /// the kind of task (mark watched, QBank score, mark done).
+    /// Finish & Log: one tap. Stops the timer, logs the session, marks the
+    /// task done and shifts the schedule. A QBank asks for its score instead.
     package func finish() async {
         await ensureLoaded()
         await plan.ensureStateLoaded()
@@ -481,22 +491,33 @@ package final class FocusModel {
         let focus = resolvedFocus(current)
         let logged = await logAndClear(focus)
         await dismissSheetAndWait()
-        askFollowUp(for: focus, logged: logged)
-    }
-
-    private func askFollowUp(for focus: ActiveFocus, logged: TimeInterval) {
-        if isAlreadyDone(focus) { return }
         if focus.kind == .qbank, let chapterID = focus.chapterID {
             qbankTarget = FocusQBankTarget(chapterID: chapterID, taskID: focus.taskID, startedAt: focus.startedAt)
-        } else {
-            finishPrompt = FocusFinishPrompt(focus: focus, logged: logged)
+            return
         }
+        if !isAlreadyDone(focus) {
+            await markDone(focus)
+        }
+        toast = "Logged \(FocusFormat.duration(logged))"
+    }
+
+    /// Stop, log only: logs the session and clears the timer, leaving the
+    /// task and the schedule as they are.
+    package func finishLogOnly() async {
+        await ensureLoaded()
+        await plan.ensureStateLoaded()
+        guard let current = active else { return }
+        let focus = resolvedFocus(current)
+        let logged = await logAndClear(focus)
+        await dismissSheetAndWait()
+        toast = "Logged \(FocusFormat.duration(logged)) · task left open"
     }
 
     /// Logs `focus` as a session and clears the timer. Returns the seconds logged.
     @discardableResult
     private func logAndClear(_ focus: ActiveFocus) async -> TimeInterval {
         let session = focus.session(endingAt: Date())
+        finishedTimerIDs.insert(focus.id)
         await save(nil, sync: false)
         let day = Calendar.current.startOfDay(for: session.startedAt)
         sessionsByDay[day] = FocusSession.union(sessionsByDay[day] ?? [], [session])
@@ -825,8 +846,7 @@ package final class FocusModel {
 
     /// Answers "Did you finish?": logs the session and marks the task, or
     /// for a QBank opens the score sheet.
-    package func answerMarrowQuestion(finished: Bool) async {
-        guard let asked = marrowQuestion else { return }
+    package func answerMarrowQuestion(_ asked: ActiveFocus, finished: Bool) async {
         marrowQuestion = nil
         if FocusLocalStore.pendingAsk == asked.id {
             FocusLocalStore.pendingAsk = nil
@@ -1011,6 +1031,66 @@ package final class FocusModel {
             result.append(FocusBlock(id: active.id, start: active.startedAt, end: max(end, active.startedAt), seconds: settled.elapsed(at: now), isActive: true))
         }
         return result
+    }
+
+    // MARK: - Logged time
+
+    /// The logged sessions for `task`, from the days around it.
+    package func loggedSessions(for task: PlanTask) async -> [FocusSession] {
+        let cal = Calendar.current
+        var days: Set<Date> = []
+        if let day = task.day {
+            let start = cal.startOfDay(for: day)
+            days.insert(start)
+            if let next = cal.date(byAdding: .day, value: 1, to: start) { days.insert(next) }
+            if let previous = cal.date(byAdding: .day, value: -1, to: start) { days.insert(previous) }
+        }
+        days.insert(cal.startOfDay(for: Date()))
+        for day in sessionsByDay.keys { days.insert(day) }
+        var found: [FocusSession] = []
+        for day in days {
+            await loadSessions(on: day)
+            found += (sessionsByDay[day] ?? []).filter { $0.taskID == task.id }
+        }
+        return FocusSession.union([], found).sorted { $0.startedAt < $1.startedAt }
+    }
+
+    /// Saves an edit to a logged session. The planned block and the tasks
+    /// after it stay where they are.
+    package func saveLoggedSession(_ session: FocusSession, previousStart: Date?) async {
+        let cal = Calendar.current
+        let result = await FocusRepository.update(session, previousStart: previousStart)
+        sessionsByDay[cal.startOfDay(for: session.startedAt)] = result
+        if let previousStart { await loadSessions(on: previousStart) }
+        await afterLoggedTimeChange()
+    }
+
+    package func deleteLoggedSession(_ session: FocusSession) async {
+        let cal = Calendar.current
+        let result = await FocusRepository.delete(session)
+        sessionsByDay[cal.startOfDay(for: session.startedAt)] = result
+        await afterLoggedTimeChange()
+    }
+
+    /// Adds time to a task done without the timer.
+    package func addManualSession(for task: PlanTask, startedAt: Date, seconds: TimeInterval) async {
+        await plan.ensureStateLoaded()
+        let target = resolveTarget(for: task)
+        let session = FocusSession.manual(
+            for: task,
+            kind: target.kind,
+            chapterID: target.chapterID,
+            startedAt: startedAt,
+            seconds: seconds
+        )
+        let cal = Calendar.current
+        sessionsByDay[cal.startOfDay(for: startedAt)] = await FocusRepository.add(session)
+        await afterLoggedTimeChange()
+    }
+
+    private func afterLoggedTimeChange() async {
+        await plan.refreshTodayStudySeconds()
+        PlanSyncHook.request(after: .seconds(1))
     }
 
     /// Whether `task` is the one being timed.

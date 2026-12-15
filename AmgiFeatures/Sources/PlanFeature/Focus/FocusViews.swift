@@ -246,6 +246,7 @@ package struct FocusSheetView: View {
                             .background(Capsule().fill(FocusStyle.actionBlue))
                     }
                     .buttonStyle(.plain)
+                    .contextMenu { Button("Stop, log only", systemImage: "stop.circle") { Task { await focus.finishLogOnly() } } }
                 }
                 .padding(.horizontal, AmgiSpacing.lg)
                 .padding(.bottom, AmgiSpacing.md)
@@ -621,6 +622,7 @@ private struct FocusFullscreenView: View {
                             .background(Capsule().fill(FocusStyle.actionBlue))
                     }
                     .buttonStyle(.plain)
+                    .contextMenu { Button("Stop, log only", systemImage: "stop.circle") { Task { await focus.finishLogOnly() } } }
                 }
                 .padding(.horizontal, AmgiSpacing.lg)
                 .padding(.bottom, AmgiSpacing.sm)
@@ -1289,7 +1291,7 @@ struct FocusMiniBar: View {
                     roundButton(stopped ? "play.fill" : "pause.fill", label: stopped ? "Resume" : "Pause") {
                         Task { await focus.togglePause() }
                     }
-                    roundButton("stop.fill", label: "Finish and log") {
+                    roundButton("stop.fill", label: "Finish and log", logOnly: true) {
                         Task { await focus.finish() }
                     }
                 }
@@ -1378,7 +1380,7 @@ struct FocusMiniBar: View {
         }
     }
 
-    private func roundButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+    private func roundButton(_ symbol: String, label: String, logOnly: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 18, weight: .semibold))
@@ -1388,6 +1390,13 @@ struct FocusMiniBar: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+        .contextMenu {
+            if logOnly {
+                Button("Stop, log only", systemImage: "stop.circle") {
+                    Task { await focus.finishLogOnly() }
+                }
+            }
+        }
     }
 }
 
@@ -1540,10 +1549,10 @@ private struct FocusCompletionDialogs: ViewModifier {
                 presenting: focus.marrowQuestion
             ) { asked in
                 Button(asked.kind == .qbank ? "Log Score" : "Mark Watched") {
-                    Task { await focus.answerMarrowQuestion(finished: true) }
+                    Task { await focus.answerMarrowQuestion(asked, finished: true) }
                 }
                 Button("Not Now", role: .cancel) {
-                    Task { await focus.answerMarrowQuestion(finished: false) }
+                    Task { await focus.answerMarrowQuestion(asked, finished: false) }
                 }
             } message: { _ in
                 Text("The timer keeps running until you finish it.")

@@ -1291,6 +1291,7 @@ public enum PlanSchedule {
         allTasks: [PlanTask],
         progress: PlanProgress,
         now: Date = Date(),
+        keepDuration: Bool = false,
         calendar: Calendar = .current
     ) -> [String: CalendarTimeChange] {
         let base = calendar.startOfDay(for: now)
@@ -1321,10 +1322,18 @@ public enum PlanSchedule {
         let rawEnd = minutes(actualEnd)
         let finishedEarlierThanPlanned = rawEnd < oldStart
 
-        let newStart = finishedEarlierThanPlanned
-            ? min(floorGrid(minutes(actualStart)), floorGrid(rawEnd) - gridStepMinutes)
-            : oldStart
-        let newEnd = max(newStart + gridStepMinutes, ceilGrid(rawEnd))
+        let newStart: Int
+        let newEnd: Int
+        if keepDuration {
+            // No timer ran: the block keeps its planned length and ends when it was ticked.
+            newEnd = max(oldDuration, ceilGrid(rawEnd))
+            newStart = newEnd - oldDuration
+        } else {
+            newStart = finishedEarlierThanPlanned
+                ? min(floorGrid(minutes(actualStart)), floorGrid(rawEnd) - gridStepMinutes)
+                : oldStart
+            newEnd = max(newStart + gridStepMinutes, ceilGrid(rawEnd))
+        }
         let newDuration = newEnd - newStart
         let vacated = newEnd <= oldStart
         let shift = vacated ? -oldDuration : newEnd - oldEnd

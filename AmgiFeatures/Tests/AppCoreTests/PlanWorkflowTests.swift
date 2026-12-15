@@ -1425,6 +1425,40 @@ struct PlanWorkflowTests {
         #expect(changes["next"]?.startMinutes == 10 * 60 + 20)
     }
 
+    @Test func completion_withoutTimerKeepsPlannedLengthAndEndsAtTheTick() {
+        let now = date(2026, 12, 8, hour: 14)
+        let day = calendar.startOfDay(for: now)
+        let task = PlanTask(id: "t", title: "T", day: day, reminderMinutes: 12 * 60 + 50, durationMinutes: 50)
+        let changes = PlanSchedule.reflowAfterCompletion(
+            taskID: "t",
+            actualStart: now,
+            actualEnd: now,
+            allTasks: [task],
+            progress: PlanProgress(),
+            now: now,
+            keepDuration: true,
+            calendar: calendar
+        )
+        // Planned 12:50 for 50 minutes, ticked at 2 pm: it moves to end at 2 pm, not stretch to it.
+        #expect(changes["t"]?.durationMinutes == 50)
+        #expect(changes["t"]?.startMinutes == 13 * 60 + 10)
+    }
+
+    @Test func focusSessionUnion_newestEditWinsAndDeletionSticks() {
+        let start = date(2026, 12, 8, hour: 9)
+        let original = FocusSession(
+            id: "s", taskID: "t", title: "T", kind: nil, chapterID: nil, subjectTagID: nil,
+            startedAt: start, endedAt: start.addingTimeInterval(1800), activeSeconds: 1800, device: "a"
+        )
+        var edited = original
+        edited.activeSeconds = 3600
+        edited.updatedAt = start.addingTimeInterval(60)
+        #expect(FocusSession.union([edited], [original]).first?.activeSeconds == 3600)
+        let deleted = edited.tombstone(now: start.addingTimeInterval(120))
+        let merged = FocusSession.union([deleted], [original, edited])
+        #expect(FocusSession.live(merged).isEmpty)
+    }
+
     @Test func cascade_pushesNextDayTasksWhenTailSpillsPastMidnight() {
         let day = date(2026, 12, 8, hour: 0)
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: day) ?? day

@@ -1015,6 +1015,7 @@ package final class PlanModel {
             allTasks: tasks.tasks,
             progress: state.progress,
             now: actualEnd,
+            keepDuration: !fromActiveTimer,
             calendar: cal
         )
         guard !changes.isEmpty else { return }

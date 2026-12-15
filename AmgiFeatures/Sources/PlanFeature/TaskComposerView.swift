@@ -104,6 +104,7 @@ struct TaskComposerView: View {
             titleSection
             whenSection
             if !isBreak && chapter == nil { extrasSection }
+            if case .edit(let task) = target, !isBreak { LoggedTimeSection(model: model, task: task) }
             if case .edit(let task) = target { editActions(task) }
         }
         .navigationTitle(navigationTitleText)

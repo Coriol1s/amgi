@@ -336,6 +336,16 @@ public struct FocusSession: Codable, Sendable, Equatable, Identifiable {
     public var activeSeconds: TimeInterval
     /// Which device logged it.
     public var device: String
+    /// When it was last edited or deleted. Older sessions have none.
+    public var updatedAt: Date?
+    /// Set when it was deleted, so the deletion syncs instead of the
+    /// session coming back from another device or the journal.
+    public var isDeleted: Bool?
+
+    /// The device name for time added by hand.
+    public static let manualDevice = "manual"
+
+    public var isManual: Bool { device == Self.manualDevice }
 
     public init(
         id: String,
@@ -347,7 +357,9 @@ public struct FocusSession: Codable, Sendable, Equatable, Identifiable {
         startedAt: Date,
         endedAt: Date,
         activeSeconds: TimeInterval,
-        device: String
+        device: String,
+        updatedAt: Date? = nil,
+        isDeleted: Bool? = nil
     ) {
         self.id = id
         self.taskID = taskID
@@ -359,13 +371,60 @@ public struct FocusSession: Codable, Sendable, Equatable, Identifiable {
         self.endedAt = endedAt
         self.activeSeconds = activeSeconds
         self.device = device
+        self.updatedAt = updatedAt
+        self.isDeleted = isDeleted
     }
 
-    /// Both lists together, one entry per id, oldest first.
+    /// Both lists together, one entry per id, oldest first. When both have
+    /// a session, the most recently edited one wins. Deleted sessions are
+    /// kept (see `live`) so a deletion can't be undone by a stale copy.
     public static func union(_ a: [FocusSession], _ b: [FocusSession]) -> [FocusSession] {
         var byID: [String: FocusSession] = [:]
-        for s in a + b { byID[s.id] = s }
+        for s in a + b {
+            if let existing = byID[s.id],
+               (existing.updatedAt ?? .distantPast) > (s.updatedAt ?? .distantPast) {
+                continue
+            }
+            byID[s.id] = s
+        }
         return byID.values.sorted { $0.startedAt < $1.startedAt }
+    }
+
+    /// Without the deleted ones.
+    public static func live(_ sessions: [FocusSession]) -> [FocusSession] {
+        sessions.filter { $0.isDeleted != true }
+    }
+
+    /// A deleted copy of this session.
+    public func tombstone(now: Date = Date()) -> FocusSession {
+        var copy = self
+        copy.isDeleted = true
+        copy.updatedAt = now
+        return copy
+    }
+
+    /// A session added by hand for a task done without the timer.
+    public static func manual(
+        for task: PlanTask,
+        kind: PlanItemKind?,
+        chapterID: String?,
+        startedAt: Date,
+        seconds: TimeInterval,
+        now: Date = Date()
+    ) -> FocusSession {
+        FocusSession(
+            id: UUID().uuidString,
+            taskID: task.id,
+            title: task.title,
+            kind: kind,
+            chapterID: chapterID,
+            subjectTagID: task.subjectTagID,
+            startedAt: startedAt,
+            endedAt: startedAt.addingTimeInterval(seconds),
+            activeSeconds: seconds,
+            device: manualDevice,
+            updatedAt: now
+        )
     }
 }
 

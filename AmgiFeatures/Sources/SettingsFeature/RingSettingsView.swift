@@ -35,8 +35,9 @@ struct RingSettingsView: View {
         SettingsPage {
             preview
             ringsSection
+            subjectSection
             styleSection
-            SettingsFootnote("Pick the subject a widget shows by long-pressing it on the Home Screen and choosing Edit Widget. A subject with no flashcards shows no flashcard ring; it appears once the subject has cards.")
+            SettingsFootnote("Pick the subject a widget shows by long-pressing it on the Home Screen and choosing Edit Widget. If that picker won't open, the subject chosen above is used for every Subject Rings widget that has none chosen. A subject with no flashcards shows no flashcard ring; it appears once the subject has cards.")
             resetSection
         }
         .navigationTitle("Subject Rings")
@@ -198,6 +199,18 @@ struct RingSettingsView: View {
     }
 
     // MARK: Style
+
+    private var subjectSection: some View {
+        Group {
+            SettingsSectionHeader(title: "Widget subject")
+            SettingsGroup {
+                SettingsPickerRow(title: "Subject", systemImage: "books.vertical", tone: .accent, selection: $settings.defaultSubjectID) {
+                    Text("First subject").tag(String?.none)
+                    ForEach(subjects) { Text($0.name).tag(Optional($0.id)) }
+                }
+            }
+        }
+    }
 
     private var styleSection: some View {
         Group {

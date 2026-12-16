@@ -81,6 +81,10 @@ public struct PlanRingSettings: Codable, Sendable, Equatable {
     public var cardMeasure: CardMeasure
     /// Overall percentage under the subject name in the middle.
     public var showPercent: Bool
+    /// The subject a Subject Rings widget shows when it has none chosen in
+    /// Edit Widget. Pick it in Settings, for when the widget's own picker
+    /// won't open.
+    public var defaultSubjectID: String?
 
     public static let defaultVideoColor = "#FA114F"
     public static let defaultQBankColor = "#A6FF00"
@@ -126,7 +130,8 @@ public struct PlanRingSettings: Codable, Sendable, Equatable {
         useTagColors: Bool = true,
         thickness: Thickness = .regular,
         cardMeasure: CardMeasure = .seen,
-        showPercent: Bool = false
+        showPercent: Bool = false,
+        defaultSubjectID: String? = nil
     ) {
         self.order = order
         self.hidden = hidden
@@ -138,6 +143,7 @@ public struct PlanRingSettings: Codable, Sendable, Equatable {
         self.thickness = thickness
         self.cardMeasure = cardMeasure
         self.showPercent = showPercent
+        self.defaultSubjectID = defaultSubjectID
     }
 
     // Tolerates settings saved by older versions.
@@ -157,6 +163,7 @@ public struct PlanRingSettings: Codable, Sendable, Equatable {
         thickness = try c.decodeIfPresent(Thickness.self, forKey: .thickness) ?? d.thickness
         cardMeasure = try c.decodeIfPresent(CardMeasure.self, forKey: .cardMeasure) ?? d.cardMeasure
         showPercent = try c.decodeIfPresent(Bool.self, forKey: .showPercent) ?? d.showPercent
+        defaultSubjectID = try c.decodeIfPresent(String.self, forKey: .defaultSubjectID)
     }
 
     /// The shared colour for `ring`, or `subjectID`'s own when it has one.

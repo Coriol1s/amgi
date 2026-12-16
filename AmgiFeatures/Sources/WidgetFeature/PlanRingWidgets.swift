@@ -80,9 +80,11 @@ struct SubjectRingsProvider: AppIntentTimelineProvider {
 
     private func entry(for configuration: SubjectRingsIntent) -> SubjectRingsEntry {
         let subjects = PlanWidgetSnapshotStore.read()?.subjects
+        let settings = PlanRingSettings.load()
         let chosen = subjects?.first { $0.id == configuration.subject?.id }
+            ?? subjects?.first { $0.id == settings.defaultSubjectID }
             ?? subjects?.first { $0.chapters > 0 }
-        return SubjectRingsEntry(date: .now, subject: chosen, settings: .load(), needsApp: subjects == nil)
+        return SubjectRingsEntry(date: .now, subject: chosen, settings: settings, needsApp: subjects == nil)
     }
 }
 

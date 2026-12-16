@@ -38,6 +38,9 @@ let project = Project(
             dependencies: [
                 .project(target: "RootFeature", path: .relativeToRoot("AmgiFeatures")),
                 .project(target: "IntentsFeature", path: .relativeToRoot("AmgiFeatures")),
+                // The widget intents (Subject picker and so on) are advertised in the
+                // app's metadata too, so the app has to contain them.
+                .project(target: "WidgetFeature", path: .relativeToRoot("AmgiFeatures")),
                 .sdk(name: "WidgetKit", type: .framework),
                 .target(name: "AmgiWidget"),
             ],

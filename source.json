@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.90",
+          "buildVersion": "90",
+          "date": "2026-12-16T19:11:41Z",
+          "localizedDescription": "Widget: declare WidgetFeature as an App Intents package so the Subject picker can load",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-90/Vitals.ipa",
+          "size": 25159802,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.89",
           "buildVersion": "89",
           "date": "2026-12-16T16:36:34Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Plan Day: More options — next lectures ahead, more QBanks and revisions, flashcard catch-up",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-85/Vitals.ipa",
           "size": 25098852,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.83",
-          "buildVersion": "83",
-          "date": "2026-12-14T05:02:21Z",
-          "localizedDescription": "Fix Plan Day build: restore existingPlanCard",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-83/Vitals.ipa",
-          "size": 25092882,
           "minOSVersion": "18.0"
         }
       ],

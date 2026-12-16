@@ -37,7 +37,7 @@ struct RingSettingsView: View {
             ringsSection
             subjectSection
             styleSection
-            SettingsFootnote("Pick the subject a widget shows by long-pressing it on the Home Screen and choosing Edit Widget. If that picker won't open, the subject chosen above is used for every Subject Rings widget that has none chosen. A subject with no flashcards shows no flashcard ring; it appears once the subject has cards.")
+            SettingsFootnote("Pick the subject a widget shows by long-pressing it on the Home Screen and choosing Edit Widget. Or add Subject Rings 1 to 4 from the widget gallery and choose each one's subject above. A subject with no flashcards shows no flashcard ring; it appears once the subject has cards.")
             resetSection
         }
         .navigationTitle("Subject Rings")
@@ -52,7 +52,7 @@ struct RingSettingsView: View {
         }
         .onChange(of: settings) { _, new in
             new.save()
-            WidgetCenter.shared.reloadTimelines(ofKind: "VitalsSubjectRingsWidget")
+            WidgetCenter.shared.reloadAllTimelines()
             guard !syncingFromRepo else { return }
             Task {
                 await PlanRepository.saveRingSettings(new)
@@ -202,14 +202,24 @@ struct RingSettingsView: View {
 
     private var subjectSection: some View {
         Group {
-            SettingsSectionHeader(title: "Widget subject")
+            SettingsSectionHeader(title: "Widget subjects")
             SettingsGroup {
-                SettingsPickerRow(title: "Subject", systemImage: "books.vertical", tone: .accent, selection: $settings.defaultSubjectID) {
-                    Text("First subject").tag(String?.none)
-                    ForEach(subjects) { Text($0.name).tag(Optional($0.id)) }
+                ForEach(1...PlanRingSettings.slotCount, id: \.self) { slot in
+                    if slot > 1 { SettingsSeparator() }
+                    SettingsPickerRow(title: "Subject Rings \(slot)", systemImage: "books.vertical", tone: .accent, selection: slotBinding(slot)) {
+                        Text("First subject").tag(String?.none)
+                        ForEach(subjects) { Text($0.name).tag(Optional($0.id)) }
+                    }
                 }
             }
         }
+    }
+
+    private func slotBinding(_ slot: Int) -> Binding<String?> {
+        Binding(
+            get: { settings.slotSubjects[String(slot)] },
+            set: { settings.slotSubjects[String(slot)] = $0 }
+        )
     }
 
     private var styleSection: some View {

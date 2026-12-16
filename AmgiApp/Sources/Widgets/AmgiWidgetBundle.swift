@@ -16,7 +16,7 @@ struct AmgiWidgetBundle: WidgetBundle {
         AmgiWidget()
         PlanTasksWidget()
         PlanTimelineWidget()
-        PlanSubjectRingsWidget()
+        PlanRingsWidgets()
         PlanProgressWidget()
         PlanTodayWidget()
         PlanUpNextWidget()

@@ -103,6 +103,77 @@ public struct PlanSubjectRingsWidget: Widget {
     }
 }
 
+// MARK: - Numbered Subject Rings widgets
+//
+// Each shows the subject chosen for it in Settings → Subject Rings, so
+// different widgets can show different subjects without the Edit Widget
+// picker.
+
+struct SlotRingsProvider: TimelineProvider {
+    let slot: Int
+
+    func placeholder(in context: Context) -> SubjectRingsEntry {
+        SubjectRingsEntry(date: .now, subject: PlanWidgetSnapshot.placeholder.subjects?.first, settings: PlanRingSettings(), needsApp: false)
+    }
+
+    func getSnapshot(in context: Context, completion: @escaping (SubjectRingsEntry) -> Void) {
+        completion(context.isPreview ? placeholder(in: context) : entry())
+    }
+
+    func getTimeline(in context: Context, completion: @escaping (Timeline<SubjectRingsEntry>) -> Void) {
+        completion(Timeline(entries: [entry()], policy: .after(Date().addingTimeInterval(3600))))
+    }
+
+    private func entry() -> SubjectRingsEntry {
+        let subjects = PlanWidgetSnapshotStore.read()?.subjects
+        let settings = PlanRingSettings.load()
+        let wanted = settings.slotSubjects[String(slot)] ?? settings.defaultSubjectID
+        let chosen = subjects?.first { $0.id == wanted } ?? subjects?.first { $0.chapters > 0 }
+        return SubjectRingsEntry(date: .now, subject: chosen, settings: settings, needsApp: subjects == nil)
+    }
+}
+
+private func slotRingsConfiguration(_ slot: Int) -> some WidgetConfiguration {
+    StaticConfiguration(kind: "VitalsSubjectRingsSlot\(slot)", provider: SlotRingsProvider(slot: slot)) { entry in
+        SubjectRingsView(entry: entry)
+    }
+    .configurationDisplayName("Subject Rings \(slot)")
+    .description("Rings for the subject chosen for widget \(slot) in Settings, Subject Rings.")
+    .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+}
+
+public struct PlanSubjectRingsSlot1Widget: Widget {
+    public init() {}
+    public var body: some WidgetConfiguration { slotRingsConfiguration(1) }
+}
+
+public struct PlanSubjectRingsSlot2Widget: Widget {
+    public init() {}
+    public var body: some WidgetConfiguration { slotRingsConfiguration(2) }
+}
+
+public struct PlanSubjectRingsSlot3Widget: Widget {
+    public init() {}
+    public var body: some WidgetConfiguration { slotRingsConfiguration(3) }
+}
+
+public struct PlanSubjectRingsSlot4Widget: Widget {
+    public init() {}
+    public var body: some WidgetConfiguration { slotRingsConfiguration(4) }
+}
+
+public struct PlanRingsWidgets: WidgetBundle {
+    public init() {}
+
+    public var body: some Widget {
+        PlanSubjectRingsWidget()
+        PlanSubjectRingsSlot1Widget()
+        PlanSubjectRingsSlot2Widget()
+        PlanSubjectRingsSlot3Widget()
+        PlanSubjectRingsSlot4Widget()
+    }
+}
+
 private struct SubjectRingsView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.widgetFamily) private var family

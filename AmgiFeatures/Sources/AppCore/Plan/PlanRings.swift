@@ -85,6 +85,11 @@ public struct PlanRingSettings: Codable, Sendable, Equatable {
     /// Edit Widget. Pick it in Settings, for when the widget's own picker
     /// won't open.
     public var defaultSubjectID: String?
+    /// The subject each numbered Subject Rings widget ("Subject Rings 1"…"4")
+    /// shows, by subject ID. Keys are "1"…"4".
+    public var slotSubjects: [String: String]
+
+    public static let slotCount = 4
 
     public static let defaultVideoColor = "#FA114F"
     public static let defaultQBankColor = "#A6FF00"
@@ -131,7 +136,8 @@ public struct PlanRingSettings: Codable, Sendable, Equatable {
         thickness: Thickness = .regular,
         cardMeasure: CardMeasure = .seen,
         showPercent: Bool = false,
-        defaultSubjectID: String? = nil
+        defaultSubjectID: String? = nil,
+        slotSubjects: [String: String] = [:]
     ) {
         self.order = order
         self.hidden = hidden
@@ -144,6 +150,7 @@ public struct PlanRingSettings: Codable, Sendable, Equatable {
         self.cardMeasure = cardMeasure
         self.showPercent = showPercent
         self.defaultSubjectID = defaultSubjectID
+        self.slotSubjects = slotSubjects
     }
 
     // Tolerates settings saved by older versions.
@@ -164,6 +171,7 @@ public struct PlanRingSettings: Codable, Sendable, Equatable {
         cardMeasure = try c.decodeIfPresent(CardMeasure.self, forKey: .cardMeasure) ?? d.cardMeasure
         showPercent = try c.decodeIfPresent(Bool.self, forKey: .showPercent) ?? d.showPercent
         defaultSubjectID = try c.decodeIfPresent(String.self, forKey: .defaultSubjectID)
+        slotSubjects = (try? c.decodeIfPresent([String: String].self, forKey: .slotSubjects)) ?? [:]
     }
 
     /// The shared colour for `ring`, or `subjectID`'s own when it has one.

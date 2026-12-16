@@ -46,11 +46,12 @@ package struct CalendarView: View {
     @State private var dragState: TimelineDragState?
     @AppStorage("vitals.calendar.zoom") private var zoom: Double = 1
     @State private var pinchBase: Double?
+    @State private var pinchZoom: Double?
     @State private var quickActionTask: PlanTask?
 
     /// Points per hour; pinch the timeline to zoom.
     private var hourHeight: CGFloat {
-        let clamped = min(max(CGFloat(zoom), Self.zoomRange.lowerBound), Self.zoomRange.upperBound)
+        let clamped = min(max(CGFloat(pinchZoom ?? zoom), Self.zoomRange.lowerBound), Self.zoomRange.upperBound)
         return Self.baseHourHeight * clamped
     }
 
@@ -631,9 +632,13 @@ package struct CalendarView: View {
                     let base = pinchBase ?? zoom
                     pinchBase = base
                     let proposed = CGFloat(base) * CGFloat(value.magnification)
-                    zoom = Double(min(max(proposed, Self.zoomRange.lowerBound), Self.zoomRange.upperBound))
+                    pinchZoom = Double(min(max(proposed, Self.zoomRange.lowerBound), Self.zoomRange.upperBound))
                 }
-                .onEnded { _ in pinchBase = nil }
+                .onEnded { _ in
+                    if let pinchZoom { zoom = pinchZoom }
+                    pinchZoom = nil
+                    pinchBase = nil
+                }
         )
         .padding(.trailing, AmgiSpacing.sm)
     }

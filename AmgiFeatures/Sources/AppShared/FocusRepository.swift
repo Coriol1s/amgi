@@ -89,6 +89,17 @@ public enum FocusRepository {
         return FocusSession.live(await storedSessions(on: session.startedAt))
     }
 
+    /// What matters when deciding whether the synced list needs saving.
+    /// Dates compare to the second, because the saved copy loses fractions
+    /// and would otherwise look different on every read.
+    private static func signature(_ sessions: [FocusSession]) -> [String] {
+        sessions.map { s in
+            let edited = Int((s.updatedAt ?? .distantPast).timeIntervalSince1970.rounded(.down))
+            let started = Int(s.startedAt.timeIntervalSince1970.rounded(.down))
+            return "\(s.id)|\(edited)|\(started)|\(Int(s.activeSeconds))|\(s.isDeleted == true)"
+        }
+    }
+
     private static func storedSessions(on day: Date) async -> [FocusSession] {
         @Dependency(\.planDataClient) var client
         let key = PlanKeys.focusSessions(day: day)
@@ -101,7 +112,7 @@ public enum FocusRepository {
             log.error("Couldn't read sessions for \(key): \(error)")
         }
         let merged = FocusSession.union(stored, FocusLocalStore.journal(on: day))
-        if merged != FocusSession.union([], stored) {
+        if Self.signature(merged) != Self.signature(FocusSession.union([], stored)) {
             do {
                 try await client.save(key, try encoder().encode(merged))
             } catch {

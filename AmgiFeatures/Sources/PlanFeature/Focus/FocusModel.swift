@@ -518,6 +518,10 @@ package final class FocusModel {
     private func logAndClear(_ focus: ActiveFocus) async -> TimeInterval {
         let session = focus.session(endingAt: Date())
         finishedTimerIDs.insert(focus.id)
+        // Any "Did you finish?" question for this timer is answered by finishing it.
+        marrowQuestion = nil
+        finishPrompt = nil
+        if FocusLocalStore.pendingAsk == focus.id { FocusLocalStore.pendingAsk = nil }
         await save(nil, sync: false)
         let day = Calendar.current.startOfDay(for: session.startedAt)
         sessionsByDay[day] = FocusSession.union(sessionsByDay[day] ?? [], [session])

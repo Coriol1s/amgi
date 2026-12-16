@@ -7,99 +7,61 @@
 //  (the whole syllabus, subject by subject).
 //
 
-import AppCore
+public import AppCore
 import AppIntents
 import Foundation
 public import SwiftUI
 import Theme
-import WidgetKit
+public import WidgetKit
 
-// MARK: - Choosing a subject
+// MARK: - Data for the Subject Rings widget
+//
+// The picker itself (entity, query, intent, provider and the widget) lives in
+// the widget extension target, not here: the system only finds a picker's
+// code reliably when it is compiled into the extension that owns the widget.
 
-struct SubjectEntity: AppEntity {
-    var id: String
-    var name: String
-
-    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Subject"
-    var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(name)") }
-
-    static let defaultQuery = SubjectEntityQuery()
-}
-
-struct SubjectEntityQuery: EntityQuery {
-    private var subjects: [PlanWidgetSubject] {
-        (PlanWidgetSnapshotStore.read()?.subjects ?? []).filter { $0.chapters > 0 }
-    }
-
-    func entities(for identifiers: [String]) async throws -> [SubjectEntity] {
-        let all = subjects
-        return identifiers.compactMap { id in
-            all.first { $0.id == id }.map { SubjectEntity(id: $0.id, name: $0.name) }
-        }
-    }
-
-    func suggestedEntities() async throws -> [SubjectEntity] {
-        subjects.map { SubjectEntity(id: $0.id, name: $0.name) }
-    }
-
-    func defaultResult() async -> SubjectEntity? {
-        subjects.first.map { SubjectEntity(id: $0.id, name: $0.name) }
-    }
-}
-
-struct SubjectRingsIntent: WidgetConfigurationIntent {
-    static let title: LocalizedStringResource = "Choose Subject"
-    static let description = IntentDescription("Pick the subject whose rings to show.")
-
-    @Parameter(title: "Subject")
-    var subject: SubjectEntity?
-}
-
-struct SubjectRingsEntry: TimelineEntry {
-    var date: Date
-    var subject: PlanWidgetSubject?
-    var settings: PlanRingSettings
+public struct SubjectRingsEntry: TimelineEntry {
+    public var date: Date
+    public var subject: PlanWidgetSubject?
+    public var settings: PlanRingSettings
     /// True before the app has written any subject data.
-    var needsApp: Bool
+    public var needsApp: Bool
+
+    public init(date: Date, subject: PlanWidgetSubject?, settings: PlanRingSettings, needsApp: Bool) {
+        self.date = date
+        self.subject = subject
+        self.settings = settings
+        self.needsApp = needsApp
+    }
 }
 
-struct SubjectRingsProvider: AppIntentTimelineProvider {
-    func placeholder(in context: Context) -> SubjectRingsEntry {
+public struct SubjectRingsChoice: Sendable, Equatable {
+    public let id: String
+    public let name: String
+}
+
+public enum SubjectRingsData {
+    public static let kind: String = PlanWidgetKind.rings
+
+    /// The subjects the picker offers: the ones with chapters in the syllabus.
+    public static func choices() -> [SubjectRingsChoice] {
+        (PlanWidgetSnapshotStore.read()?.subjects ?? [])
+            .filter { $0.chapters > 0 }
+            .map { SubjectRingsChoice(id: $0.id, name: $0.name) }
+    }
+
+    public static var placeholder: SubjectRingsEntry {
         SubjectRingsEntry(date: .now, subject: PlanWidgetSnapshot.placeholder.subjects?.first, settings: PlanRingSettings(), needsApp: false)
     }
 
-    func snapshot(for configuration: SubjectRingsIntent, in context: Context) async -> SubjectRingsEntry {
-        context.isPreview ? placeholder(in: context) : entry(for: configuration)
-    }
-
-    func timeline(for configuration: SubjectRingsIntent, in context: Context) async -> Timeline<SubjectRingsEntry> {
-        // Progress only changes when the app writes a new snapshot, which
-        // reloads every widget; an hourly refresh is a fallback.
-        Timeline(entries: [entry(for: configuration)], policy: .after(Date().addingTimeInterval(3600)))
-    }
-
-    private func entry(for configuration: SubjectRingsIntent) -> SubjectRingsEntry {
+    /// The entry for the picked subject (nil: the Settings default, then the first).
+    public static func entry(subjectID: String?) -> SubjectRingsEntry {
         let subjects = PlanWidgetSnapshotStore.read()?.subjects
         let settings = PlanRingSettings.load()
-        let chosen = subjects?.first { $0.id == configuration.subject?.id }
+        let chosen = subjects?.first { $0.id == subjectID }
             ?? subjects?.first { $0.id == settings.defaultSubjectID }
             ?? subjects?.first { $0.chapters > 0 }
         return SubjectRingsEntry(date: .now, subject: chosen, settings: settings, needsApp: subjects == nil)
-    }
-}
-
-// MARK: - Subject Rings
-
-public struct PlanSubjectRingsWidget: Widget {
-    public init() {}
-
-    public var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: PlanWidgetKind.rings, intent: SubjectRingsIntent.self, provider: SubjectRingsProvider()) { entry in
-            SubjectRingsView(entry: entry)
-        }
-        .configurationDisplayName("Subject Rings")
-        .description("Video, QBank and flashcard rings for one subject. Long-press to pick the subject.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }
 
@@ -166,7 +128,6 @@ public struct PlanRingsWidgets: WidgetBundle {
     public init() {}
 
     public var body: some Widget {
-        PlanSubjectRingsWidget()
         PlanSubjectRingsSlot1Widget()
         PlanSubjectRingsSlot2Widget()
         PlanSubjectRingsSlot3Widget()
@@ -174,12 +135,16 @@ public struct PlanRingsWidgets: WidgetBundle {
     }
 }
 
-private struct SubjectRingsView: View {
+public struct SubjectRingsView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.widgetFamily) private var family
     let entry: SubjectRingsEntry
 
-    var body: some View {
+    public init(entry: SubjectRingsEntry) {
+        self.entry = entry
+    }
+
+    public var body: some View {
         let palette = ThemeManager.shared.palette(for: colorScheme)
         Group {
             if let subject = entry.subject {

@@ -61,9 +61,11 @@ struct LoggedTimeSection: View {
         .task { await reload() }
         .sheet(item: $editing) { edit in
             NavigationStack {
-                LoggedSessionEditor(edit: edit) {
-                    await reload()
-                }
+                LoggedSessionEditor(
+                    edit: edit,
+                    onSaved: { await reload() },
+                    onClose: { editing = nil }
+                )
             }
             .presentationDetents([.medium])
         }
@@ -135,12 +137,14 @@ struct LoggedSessionEdit: Identifiable {
 struct LoggedSessionEditor: View {
     @State var edit: LoggedSessionEdit
     var onSaved: () async -> Void
+    /// Closes just this sheet. (The environment's dismiss closed the task
+    /// editor underneath it as well.)
+    var onClose: () -> Void
 
-    @Environment(\.dismiss) private var dismiss
-
-    init(edit: LoggedSessionEdit, onSaved: @escaping () async -> Void) {
+    init(edit: LoggedSessionEdit, onSaved: @escaping () async -> Void, onClose: @escaping () -> Void) {
         _edit = State(initialValue: edit)
         self.onSaved = onSaved
+        self.onClose = onClose
     }
 
     private var end: Date { edit.start.addingTimeInterval(TimeInterval(edit.minutes * 60)) }
@@ -169,14 +173,14 @@ struct LoggedSessionEditor: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { onClose() }
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") {
                     Task {
                         await save()
                         await onSaved()
-                        dismiss()
+                        onClose()
                     }
                 }
                 .bold()

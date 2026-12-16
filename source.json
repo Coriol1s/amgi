@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.88",
+          "buildVersion": "88",
+          "date": "2026-12-16T12:55:08Z",
+          "localizedDescription": "Logged time editor closes only its own sheet",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-88/Vitals.ipa",
+          "size": 25151925,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.86",
           "buildVersion": "86",
           "date": "2026-12-15T12:15:47Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Calendar drag: track the finger in scroll-content space so the block can't jump if content moves",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-80/Vitals.ipa",
           "size": 25073436,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.78",
-          "buildVersion": "78",
-          "date": "2026-12-13T20:50:36Z",
-          "localizedDescription": "Wrap-Up clear-the-slate includes post-midnight tasks and slots them into today with 90-min breaks",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-78/Vitals.ipa",
-          "size": 25073538,
           "minOSVersion": "18.0"
         }
       ],

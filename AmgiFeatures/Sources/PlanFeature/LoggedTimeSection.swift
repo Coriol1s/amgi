@@ -20,7 +20,9 @@ struct LoggedTimeSection: View {
     @Environment(\.palette) private var palette
     @State private var sessions: [FocusSession] = []
     @State private var loaded = false
-    @State private var editing: LoggedSessionEdit?
+    /// Owned by the task editor, which presents the sheet once. A sheet
+    /// attached inside a section would be attached to every row of it.
+    @Binding var editing: LoggedSessionEdit?
 
     private var focus: FocusModel { FocusModel.shared }
 
@@ -55,19 +57,12 @@ struct LoggedTimeSection: View {
             }
         } header: {
             Text("Logged time")
+                .task { await reload() }
+                .onChange(of: editing?.id) { _, new in
+                    if new == nil { Task { await reload() } }
+                }
         } footer: {
             Text("Changing logged time doesn't move the task on the calendar.")
-        }
-        .task { await reload() }
-        .sheet(item: $editing) { edit in
-            NavigationStack {
-                LoggedSessionEditor(
-                    edit: edit,
-                    onSaved: { await reload() },
-                    onClose: { editing = nil }
-                )
-            }
-            .presentationDetents([.medium])
         }
     }
 

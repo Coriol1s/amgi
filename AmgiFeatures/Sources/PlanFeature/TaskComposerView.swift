@@ -33,6 +33,7 @@ struct TaskComposerView: View {
     var onStudyDeck: ((DeckID) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
+    @State private var loggedEdit: LoggedSessionEdit?
     @Environment(\.palette) private var palette
 
     // Quick add
@@ -104,8 +105,14 @@ struct TaskComposerView: View {
             titleSection
             whenSection
             if !isBreak && chapter == nil { extrasSection }
-            if case .edit(let task) = target, !isBreak { LoggedTimeSection(model: model, task: task) }
+            if case .edit(let task) = target, !isBreak { LoggedTimeSection(model: model, task: task, editing: $loggedEdit) }
             if case .edit(let task) = target { editActions(task) }
+        }
+        .sheet(item: $loggedEdit) { edit in
+            NavigationStack {
+                LoggedSessionEditor(edit: edit, onSaved: {}, onClose: { loggedEdit = nil })
+            }
+            .presentationDetents([.medium])
         }
         .navigationTitle(navigationTitleText)
         .navigationBarTitleDisplayMode(.inline)

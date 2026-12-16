@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.89",
+          "buildVersion": "89",
+          "date": "2026-12-16T16:36:34Z",
+          "localizedDescription": "Present the logged time editor once from the task editor, not from every row",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-89/Vitals.ipa",
+          "size": 25158625,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.88",
           "buildVersion": "88",
           "date": "2026-12-16T12:55:08Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Fix Plan Day build: restore existingPlanCard",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-83/Vitals.ipa",
           "size": 25092882,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.80",
-          "buildVersion": "80",
-          "date": "2026-12-13T21:57:29Z",
-          "localizedDescription": "Calendar drag: track the finger in scroll-content space so the block can't jump if content moves",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-80/Vitals.ipa",
-          "size": 25073436,
           "minOSVersion": "18.0"
         }
       ],

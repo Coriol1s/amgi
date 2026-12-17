@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.96",
+          "buildVersion": "96",
+          "date": "2026-12-17T15:56:47Z",
+          "localizedDescription": "List the numbered Subject Rings widgets directly in the widget bundle",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-96/Vitals.ipa",
+          "size": 25171394,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.90",
           "buildVersion": "90",
           "date": "2026-12-16T19:11:41Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Finish and log in one tap; timer-less ticks keep planned length; editable logged time; calendar rail, zoom and tiers\n\n- Fix Mark Watched doing nothing (dialog cleared its state before the action ran); Finish and log now logs, marks done and shifts the schedule, with Stop, log only on long-press; finished timers can't be resurrected by a stale sync\n- Timer-less completion keeps the planned length and ends at the tick, pulling later tasks up or pushing them down\n- FocusSession gains updatedAt/isDeleted; edit, delete and add logged time from the task editor\n- Calendar: thin logged-time rail replaces the ghost and solid boxes, pinch to zoom, columns by drawn height, pause on the block, quick actions on short blocks",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-86/Vitals.ipa",
           "size": 25149179,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.85",
-          "buildVersion": "85",
-          "date": "2026-12-14T05:59:25Z",
-          "localizedDescription": "Plan Day: More options — next lectures ahead, more QBanks and revisions, flashcard catch-up",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-85/Vitals.ipa",
-          "size": 25098852,
           "minOSVersion": "18.0"
         }
       ],

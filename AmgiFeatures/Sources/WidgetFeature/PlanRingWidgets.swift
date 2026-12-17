@@ -95,6 +95,7 @@ struct SlotRingsProvider: TimelineProvider {
     }
 }
 
+@MainActor
 private func slotRingsConfiguration(_ slot: Int) -> some WidgetConfiguration {
     StaticConfiguration(kind: "VitalsSubjectRingsSlot\(slot)", provider: SlotRingsProvider(slot: slot)) { entry in
         SubjectRingsView(entry: entry)

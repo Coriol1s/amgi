@@ -35,10 +35,32 @@ public enum PlanTaskRepository {
     /// Re-reads the stored list, applies `change`, saves and returns it.
     @discardableResult
     public static func update(_ change: @Sendable (inout PlanTaskList) -> Void) async throws -> PlanTaskList {
-        var list = try await load()
-        change(&list)
-        try await save(list)
-        return list
+        try await PlanWriteGate.run {
+            var list = try await load()
+            let before = Set(list.tasks.map { LiveKind.taskID($0.id) })
+            change(&list)
+            try await save(list)
+            LivePlanStore.recordChange(from: before, to: Set(list.tasks.map { LiveKind.taskID($0.id) }))
+            return list
+        }
+    }
+
+    /// Saves tasks from another device, keyed by task id.
+    static func applyLive(_ items: [String: LiveItem]) async throws {
+        try await PlanWriteGate.run {
+            var list = try await load()
+            var left = items
+            list.tasks = list.tasks.compactMap { task in
+                guard let item = left.removeValue(forKey: task.id),
+                      item.u >= LiveCoding.seconds(task.updatedAt) else { return task }
+                guard item.v != nil else { return nil }
+                return LiveCoding.decode(PlanTask.self, item.v) ?? task
+            }
+            list.tasks += left.values
+                .compactMap { LiveCoding.decode(PlanTask.self, $0.v) }
+                .sorted { $0.createdAt < $1.createdAt }
+            try await save(list)
+        }
     }
 
     public static func add(_ tasks: [PlanTask]) async throws -> PlanTaskList {

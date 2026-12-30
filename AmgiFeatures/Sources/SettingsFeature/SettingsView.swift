@@ -100,6 +100,14 @@ package struct SettingsView: View {
                 ) {
                     SyncSettingsView()
                 }
+                SettingsSeparator()
+                SettingsRowLink(
+                    title: "Live Sync",
+                    systemImage: "bolt.horizontal",
+                    tone: .review
+                ) {
+                    LiveSyncSettingsView()
+                }
             }
         }
     }

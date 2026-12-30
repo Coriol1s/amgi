@@ -128,11 +128,52 @@ public enum PlanRepository {
     /// never overwrites newer data from sync) and returns the result.
     @discardableResult
     public static func updateProgress(_ change: @Sendable (inout PlanProgress) -> Void) async throws -> PlanProgress {
-        let key = PlanKeys.progress(round: try await currentRound())
-        var progress = try await read(PlanProgress.self, key: key) ?? PlanProgress()
-        change(&progress)
-        try await write(progress, key: key)
-        return progress
+        try await PlanWriteGate.run {
+            let round = try await currentRound()
+            let before = try await self.progress(round: round)
+            var progress = before
+            change(&progress)
+            try await saveProgress(progress, replacing: before, round: round)
+            return progress
+        }
+    }
+
+    private static func saveProgress(_ progress: PlanProgress, replacing before: PlanProgress, round: Int) async throws {
+        try await write(progress, key: PlanKeys.progress(round: round))
+        LivePlanStore.recordChange(from: liveIDs(before, round: round), to: liveIDs(progress, round: round))
+    }
+
+    private static func liveIDs(_ progress: PlanProgress, round: Int) -> Set<String> {
+        Set(progress.chapters.keys.map { LiveKind.chapterID($0, round: round) }
+            + progress.qbankModules.keys.map { LiveKind.qbankID($0, round: round) })
+    }
+
+    /// Saves chapter and QBank progress from another device.
+    static func applyLive(_ items: [LiveItem], round: Int) async throws {
+        try await PlanWriteGate.run {
+            var progress = try await self.progress(round: round)
+            for item in items {
+                switch LiveKind(id: item.id) {
+                case .chapter(_, let id):
+                    if let mine = progress.chapters[id], LiveCoding.seconds(mine.updatedAt) > item.u { continue }
+                    if item.v == nil {
+                        progress.chapters[id] = nil
+                    } else if let theirs = LiveCoding.decode(ChapterProgress.self, item.v) {
+                        progress.chapters[id] = theirs
+                    }
+                case .qbank(_, let id):
+                    if let mine = progress.qbankModules[id], LiveCoding.seconds(mine.updatedAt) > item.u { continue }
+                    if item.v == nil {
+                        progress.qbankModules[id] = nil
+                    } else if let theirs = LiveCoding.decode(QBankModuleProgress.self, item.v) {
+                        progress.qbankModules[id] = theirs
+                    }
+                default:
+                    continue
+                }
+            }
+            try await write(progress, key: PlanKeys.progress(round: round))
+        }
     }
 
     @discardableResult
@@ -537,10 +578,13 @@ public enum PlanRepository {
         progress: PlanProgress,
         videoDurations: [String: Int]
     ) async throws {
-        try await write(syllabus, key: PlanKeys.syllabus)
-        let round = try await currentRound()
-        try await write(progress, key: PlanKeys.progress(round: round))
-        try await write(videoDurations, key: PlanKeys.videoDurations)
+        try await PlanWriteGate.run {
+            try await write(syllabus, key: PlanKeys.syllabus)
+            let round = try await currentRound()
+            let before = try await self.progress(round: round)
+            try await saveProgress(progress, replacing: before, round: round)
+            try await write(videoDurations, key: PlanKeys.videoDurations)
+        }
     }
 
     // MARK: - Subject tags

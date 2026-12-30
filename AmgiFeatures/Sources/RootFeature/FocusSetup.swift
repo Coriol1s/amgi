@@ -12,6 +12,7 @@ import AppCore
 import AppShared
 import Foundation
 import PlanFeature
+import SyncFeature
 import UserNotifications
 
 @MainActor
@@ -20,7 +21,13 @@ enum FocusSetup {
         FocusNotifications.registerCategories()
         UNUserNotificationCenter.current().delegate = FocusNotificationDelegate.shared
         PlanSyncHook.handler = { delay in
-            AutoSync.requestQuick(after: delay)
+            LiveSync.shared.request()
+            // Without the relay, the Anki sync carries the change instead.
+            if !LiveSync.shared.isConnected { AutoSync.requestQuick(after: delay) }
+        }
+        LiveSync.shared.didApply = {
+            await FocusModel.shared.load()
+            await FocusModel.shared.reloadPlanAfterSync()
         }
         FocusHooks.localChange = {
             await FocusModel.shared.localCopyChanged()

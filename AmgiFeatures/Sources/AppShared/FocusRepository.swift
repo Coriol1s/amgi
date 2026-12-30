@@ -51,7 +51,28 @@ public enum FocusRepository {
         try await client.save(PlanKeys.focusActive, try encoder().encode(record))
     }
 
+    /// Saves another device's timer, unless it changed here since.
+    static func applyLive(_ record: ActiveFocusRecord) async throws {
+        if let mine = await loadActive(), mine.updatedAt > record.updatedAt { return }
+        try await saveActive(record)
+    }
+
     // MARK: Sessions
+
+    /// Sessions of `days`, deleted ones included.
+    static func allStored(on days: [Date]) async -> [FocusSession] {
+        var all: [FocusSession] = []
+        for day in days { all += await storedSessions(on: day) }
+        return all
+    }
+
+    /// Adds another device's sessions, edits and deletions to their days.
+    static func applyLive(_ sessions: [FocusSession]) async throws {
+        let calendar = Calendar.current
+        for (day, incoming) in Dictionary(grouping: sessions, by: { calendar.startOfDay(for: $0.startedAt) }) {
+            _ = await storedSessions(on: day, adding: incoming)
+        }
+    }
 
     /// Sessions that started on `day`: the synced list plus this device's
     /// journal. Saves the union back when the journal had any the synced
@@ -100,7 +121,7 @@ public enum FocusRepository {
         }
     }
 
-    private static func storedSessions(on day: Date) async -> [FocusSession] {
+    private static func storedSessions(on day: Date, adding incoming: [FocusSession] = []) async -> [FocusSession] {
         @Dependency(\.planDataClient) var client
         let key = PlanKeys.focusSessions(day: day)
         var stored: [FocusSession] = []
@@ -111,7 +132,7 @@ public enum FocusRepository {
         } catch {
             log.error("Couldn't read sessions for \(key): \(error)")
         }
-        let merged = FocusSession.union(stored, FocusLocalStore.journal(on: day))
+        let merged = FocusSession.union(FocusSession.union(stored, FocusLocalStore.journal(on: day)), incoming)
         if Self.signature(merged) != Self.signature(FocusSession.union([], stored)) {
             do {
                 try await client.save(key, try encoder().encode(merged))

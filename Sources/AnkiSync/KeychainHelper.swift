@@ -19,6 +19,8 @@ public enum KeychainHelper: Sendable {
     private static let usernameAccount = "sync-username"
     private static let endpointAccount = "sync-endpoint"
     private static let currentEndpointAccount = "sync-current-endpoint"
+    private static let liveAddressAccount = "live-sync-address"
+    private static let liveKeyAccount = "live-sync-key"
     private static let defaultProfileID = ProfileScope.defaultID
 
     private static func currentProfileID() -> String {
@@ -31,7 +33,7 @@ public enum KeychainHelper: Sendable {
     /// because the caller that needs this — removing a profile — is by
     /// definition not operating on the selected profile.
     public static func deleteAll(forProfile profileID: String) {
-        for base in [hostKeyAccount, usernameAccount, endpointAccount, currentEndpointAccount] {
+        for base in [hostKeyAccount, usernameAccount, endpointAccount, currentEndpointAccount, liveAddressAccount, liveKeyAccount] {
             deleteRaw(account: "\(base)__\(profileID)")
         }
     }
@@ -100,6 +102,24 @@ public enum KeychainHelper: Sendable {
 
     public static func deleteCurrentEndpoint() {
         delete(account: currentEndpointAccount)
+    }
+
+    // MARK: - Live sync relay
+
+    public static func saveLiveSync(address: String, key: String) throws {
+        try save(account: liveAddressAccount, value: address)
+        try save(account: liveKeyAccount, value: key)
+    }
+
+    public static func loadLiveSync() -> (address: String, key: String)? {
+        guard let address = load(account: liveAddressAccount),
+              let key = load(account: liveKeyAccount) else { return nil }
+        return (address, key)
+    }
+
+    public static func deleteLiveSync() {
+        delete(account: liveAddressAccount)
+        delete(account: liveKeyAccount)
     }
 
     // MARK: - Internal

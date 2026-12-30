@@ -16,6 +16,7 @@ import Dependencies
 import Foundation
 import OSLog
 import PlanFeature
+import SyncFeature
 import UIKit
 
 @MainActor
@@ -43,6 +44,8 @@ enum AutoSync {
         do {
             let summary = try await syncClient.sync()
             UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: SyncPreferences.Keys.lastCollectionSyncedAtForCurrentUser())
+            // It may have swapped the plan for the server's older copy.
+            LiveSync.shared.request(after: .zero)
             let pulled = summary.cardsPulled + summary.notesPulled
             Log.sync.info("Auto-sync done: \(pulled) changes pulled")
             // Nothing came down: the screens and widgets are already right.

@@ -68,8 +68,10 @@ public struct RootView: View {
                     // Push what changed here (a started timer, a moved task)
                     // while iOS still gives a few seconds of runtime.
                     AutoSync.runInBackground()
+                    Task { await LiveSync.shared.stop() }
                 }
                 if newPhase == .active {
+                    LiveSync.shared.start()
                     Task {
                         let applied = await PlanRepository.applyPendingMarks()
                         await PlanModel.shared.refreshOnForeground(forceWidgetUpdate: applied)
@@ -99,6 +101,7 @@ public struct RootView: View {
             }
             // While the app is open, look for changes from the other device
             // every 30 s so a timer started there shows up here by itself.
+            // Live sync brings them at once, so it isn't needed then.
             // The loop ends with the view or when the app leaves the
             // foreground.
             .task(id: scenePhase) {
@@ -106,6 +109,7 @@ public struct RootView: View {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(30))
                     guard !Task.isCancelled else { return }
+                    guard !LiveSync.shared.isConnected else { continue }
                     AutoSync.requestQuick(after: .zero, minimumInterval: .seconds(20))
                 }
             }

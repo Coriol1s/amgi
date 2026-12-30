@@ -174,6 +174,7 @@ private extension SyncSettingsView {
         KeychainHelper.deleteHostKey()
         KeychainHelper.deleteUsername()
         KeychainHelper.deleteEndpoint()
+        KeychainHelper.deleteCurrentEndpoint()
         $syncMode.withLock { $0 = .local }
         endpoint = nil
         username = nil
@@ -248,6 +249,7 @@ private extension ServerSetupView {
             endpointError = nil
             $syncMode.withLock { $0 = .custom }
             KeychainHelper.deleteHostKey()  // force re-auth on next sync
+            KeychainHelper.deleteCurrentEndpoint()
             onSave()
             dismiss()
         } catch {

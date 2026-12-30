@@ -44,6 +44,8 @@ func switchProfile(to account: AmgiAccount) async {
     @Dependency(\.syncCoordinator) var syncCoordinator
 
     await syncCoordinator.cancelAndWait()
+    await LiveSync.shared.suspend()
+    defer { LiveSync.shared.resume() }
     do {
         try backend.closeCollection()
     } catch {

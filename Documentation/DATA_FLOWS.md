@@ -19,6 +19,15 @@ are in [ARCHITECTURE.md](ARCHITECTURE.md), and the wire mechanics in
 An empty local collection reports `FULL_DOWNLOAD`, which must be acted on rather
 than reported as "already complete".
 
+## Live sync (planner and timer)
+
+`PlanSyncHook` → `LiveSync` (SyncFeature) → `LiveMirror` (AppCore, the merge
+rules) → `LiveRelayClient` → the relay in `relay/`. A WebSocket only says that
+something changed; changes go both ways through `POST /sync`. Incoming ones are
+saved by `LivePlanStore` under `PlanWriteGate`. The mirror lives outside the
+collection, so an Anki sync that brings back an older plan is put right by the
+next pass. While connected, the 30-second Anki sync is off.
+
 ## Study session
 
 ```

@@ -122,6 +122,8 @@ package final class SyncCoordinator {
                 let summary = try await client.sync()
                 let mediaFailure = try await self.awaitMediaCompletion(using: client)
                 self.lastSyncedAtUnix = Date().timeIntervalSince1970
+                // It may have swapped the plan for the server's older copy.
+                LiveSync.shared.request(after: .zero)
                 self.needsFullSyncFlag = false
                 self.activeTask = nil
                 self.isCancelling = false
@@ -173,6 +175,8 @@ package final class SyncCoordinator {
                 try await client.fullSync(direction)
                 let mediaFailure = try await self.awaitMediaCompletion(using: client)
                 self.lastSyncedAtUnix = Date().timeIntervalSince1970
+                // It may have swapped the plan for the server's older copy.
+                LiveSync.shared.request(after: .zero)
                 self.needsFullSyncFlag = false
                 self.activeTask = nil
                 self.isCancelling = false
@@ -211,6 +215,8 @@ package final class SyncCoordinator {
                 }
                 let mediaFailure = try await self.awaitMediaCompletion(using: client)
                 self.lastSyncedAtUnix = Date().timeIntervalSince1970
+                // It may have swapped the plan for the server's older copy.
+                LiveSync.shared.request(after: .zero)
                 self.needsFullSyncFlag = false
                 self.activeTask = nil
                 self.isCancelling = false

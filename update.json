@@ -1,6 +1,6 @@
 {
- "version": "1.1.1",
- "notes": "Much less ghosting: a cleaner screen mode, only the digits that change are redrawn, and a short blink cleans them every 30 seconds. New in Settings: Clean digits and Clean screen. Long titles now fit.",
+ "version": "1.1.2",
+ "notes": "Much less ghosting: a cleaner screen mode, only the digits that change are redrawn, and a short blink cleans them every 30 seconds. New in Settings: Clean digits and Clean screen. Long titles now fit. Updates carry on when the Wi-Fi drops.",
  "files": [
   {
    "path": "README.md",
@@ -8,7 +8,7 @@
   },
   {
    "path": "_meta.lua",
-   "sha256": "c501cfafeb14f3db55126be98dc75865f98c11ae81ce737eff28c142839d3954"
+   "sha256": "d9be93aa1be871a1520cf41a1d5f6d9aff033a9acb648cbb030556704157c22f"
   },
   {
    "path": "cacert.pem",
@@ -68,15 +68,15 @@
   },
   {
    "path": "vd_sheets.lua",
-   "sha256": "a4235bf1a524d308c25f8db8c5af62d59c05b01194a1b51de1716daa9147f958"
+   "sha256": "a5deedc4bd146b095d8ae552e0d13dc13b2223e4ea984b17e0da74e1aa4268fe"
   },
   {
    "path": "vd_sync.lua",
-   "sha256": "90e890762a86ca302d86a8e45d26f31ad3b9e7867de6140a0679750a7fb6a2d2"
+   "sha256": "5ddba8880ba82833a59d5dfc84606e1a7cb301870ee1f0879f02a6432ffa64d9"
   },
   {
    "path": "vd_update.lua",
-   "sha256": "d89ca368fc17901f49c0ca63410a2fb812143245455810f46c01d882cc15108d"
+   "sha256": "726ed0303f6fdaca37273aba65152250ae90e0dcad254dbbf9fb8277b7b3543c"
   },
   {
    "path": "vd_windows.lua",

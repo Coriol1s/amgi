@@ -36,7 +36,9 @@ local function covers(pattern, host)
 end
 
 local function dial(to, timeout)
-    local s = assert(require("socket").tcp())
+    -- IPv4 only: this Kindle has no IPv6, and trying it hides the real reason of a failure.
+    local socket = require("socket")
+    local s = assert((socket.tcp4 or socket.tcp)())
     s:settimeout(timeout)
     assert(s:connect(to.host, to.port))
     if to.tls then
@@ -79,20 +81,31 @@ local function body(s, h)
     return assert(s:receive(tonumber(h["content-length"]) or 0))
 end
 
--- One public file over https.
+-- One public file over https. The connection is kept for the next file, and a
+-- dropped one is tried again, a little later each time.
+local kept = {}
 function M.get(url)
     local origin, path = url:match("^(https?://[^/]+)(/.*)$")
-    local to = assert(M.address(origin))
-    local s = dial(to, 30)
-    local ok, status, data = pcall(function()
-        assert(s:send(("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: VitalsDesk\r\nConnection: close\r\n\r\n"):format(path, to.host)))
-        local st, h = headers(s)
-        return st, body(s, h)
-    end)
-    s:close()
-    if not ok then error(status, 0) end
-    if status ~= 200 then error(status == 404 and "no update has been published yet" or "GitHub answered " .. tostring(status), 0) end
-    return data
+    local to, why = assert(M.address(origin)), nil
+    for try = 1, 5 do
+        local ok, status, h, data = pcall(function()
+            if kept.origin ~= origin or not kept.conn then kept = { origin = origin, conn = dial(to, 20) } end
+            assert(kept.conn:send(("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: VitalsDesk\r\n\r\n"):format(path, to.host)))
+            local st, hd = headers(kept.conn)
+            return st, hd, body(kept.conn, hd)
+        end)
+        if ok and status == 200 then
+            if (h.connection or ""):lower() == "close" then kept.conn:close(); kept = {} end
+            return data
+        end
+        if kept.conn then kept.conn:close() end
+        kept = {}
+        if ok and status == 404 then error("no update has been published yet", 0) end
+        why = ok and "GitHub answered " .. tostring(status) or tostring(status)
+        if why:find("certificate", 1, true) then break end
+        if try < 5 then require("socket").sleep(try * 2) end
+    end
+    error("the connection to GitHub kept failing (" .. why:gsub("^.-:%d+: ", "") .. "). Try again in a minute", 0)
 end
 
 local HTTP_MONTHS = { Jan = 1, Feb = 2, Mar = 3, Apr = 4, May = 5, Jun = 6, Jul = 7, Aug = 8, Sep = 9, Oct = 10, Nov = 11, Dec = 12 }

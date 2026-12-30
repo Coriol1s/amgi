@@ -257,6 +257,7 @@ local function follow(S, job, text, on)
         for _, m in ipairs(job:poll()) do
             if m.error then return finish(m) end
             if on(m) then finish(m); return on(m, true) end
+            started = os.time()
         end
         if os.time() - started > 300 then return finish({ error = "it took too long" }) end
         UIManager:scheduleIn(0.5, look)

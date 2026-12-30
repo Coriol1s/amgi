@@ -64,19 +64,28 @@ function M.fetch(version)
         local sha = require("ffi/sha2").sha256
         local m, new = manifest(), place("new")
         assert(m.version == version, "a different version has just come out, check again")
-        remove(new)
-        assert(lfs.mkdir(new) and lfs.mkdir(new .. "/fonts"), "the update folder can't be made")
-        local main
+        for _, d in ipairs({ new, new .. "/fonts" }) do
+            assert(lfs.attributes(d, "mode") == "directory" or lfs.mkdir(d), "the update folder can't be made")
+        end
+        local main, listed = nil, { fonts = true }
         for i, f in ipairs(m.files) do
             assert(f.path:match("^[%w_]+%.%w+$") or f.path:match("^fonts/[%w_]+%.%w+$"), "the update list has a strange file name")
             main = main or f.path == "main.lua"
-            local data = read(here() .. "/" .. f.path)
+            listed[f.path] = true
+            -- Files that are the same, or that arrived before the connection dropped, are kept.
+            local data = read(new .. "/" .. f.path)
+            if not data or sha(data) ~= f.sha256 then data = read(here() .. "/" .. f.path) end
             if not data or sha(data) ~= f.sha256 then
                 data = Sync.get(M.base .. "vitalsdesk.koplugin/" .. f.path)
                 assert(sha(data) == f.sha256, f.path .. " arrived damaged, or the update is still being published")
             end
             write(new .. "/" .. f.path, data)
             send({ step = i, of = #m.files })
+        end
+        for _, d in ipairs({ "", "fonts/" }) do
+            for name in lfs.dir(new .. "/" .. d) do
+                if name ~= "." and name ~= ".." and not listed[d .. name] then remove(new .. "/" .. d .. name) end
+            end
         end
         assert(main and M.version(new) == version, "the update is not complete")
         send({ ready = true })

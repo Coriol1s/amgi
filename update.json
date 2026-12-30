@@ -1,0 +1,86 @@
+{
+ "version": "1.1.0",
+ "notes": "Updates over Wi-Fi: Settings, then Check for updates.",
+ "files": [
+  {
+   "path": "README.md",
+   "sha256": "ab5c7034410289cfc686537a2596ff5720a307f7e74b5cbcf692db5a50a86c48"
+  },
+  {
+   "path": "_meta.lua",
+   "sha256": "4387d553276ed27a6cca873469b4001c4a6f7ddcfe69461f7cfa0f3627510140"
+  },
+  {
+   "path": "cacert.pem",
+   "sha256": "d87887200c9a705dccc937b9b83b5e67e47024c4a4b7f9dd15700c72e0f55453"
+  },
+  {
+   "path": "fonts/OFL.txt",
+   "sha256": "186d750eb496a4c17a76385f82be6aea2ac1cf2de074a811d63786cf374ea73f"
+  },
+  {
+   "path": "fonts/bold.ttf",
+   "sha256": "984a0f81f4b34352fdf463d201091f9be8e5f6be66277779ddec6d3644d77ecf"
+  },
+  {
+   "path": "fonts/hand.ttf",
+   "sha256": "1f44700f4362468de6f8b4d87fed36ad101d14696272dd1b5eceaa5d64b5baa8"
+  },
+  {
+   "path": "fonts/med.ttf",
+   "sha256": "f1f57edb6604f544ff75805ce37fffcd05ae00c308b0a0e83d28da1faa902fe1"
+  },
+  {
+   "path": "fonts/mono.ttf",
+   "sha256": "35da133403a96d2972f91744f4e8dd3f3d0155e6b9aedbaf14266efa58c12d2d"
+  },
+  {
+   "path": "fonts/num.ttf",
+   "sha256": "53550669f93c07de6221e051905462f862066459eb50148268b5628104a58a30"
+  },
+  {
+   "path": "fonts/semi.ttf",
+   "sha256": "07ea3ff2743cf6716122a520c5e6f1aed0e75c079bc3b75e512fbf1a85caef9b"
+  },
+  {
+   "path": "fonts/serif.ttf",
+   "sha256": "f26374b280320932c130f6f2f53c36f63db926b847f061dc8b5829a60ec7b0a9"
+  },
+  {
+   "path": "main.lua",
+   "sha256": "bb88dd99aabd553a22071cfb6854141d88bd3df496f909cfdda567420a0dedb8"
+  },
+  {
+   "path": "vd_data.lua",
+   "sha256": "fcde733e6c74302a03fdca97db2013924f6e7531286022287cc1cf523616b003"
+  },
+  {
+   "path": "vd_draw.lua",
+   "sha256": "5eaef81dd6099e275513a00caa63c331a2893825d2943d6056c56efa290ac5df"
+  },
+  {
+   "path": "vd_faces.lua",
+   "sha256": "ab7577e653fced72660cbda96b084380fbcefca46713b889f0cc96878b667557"
+  },
+  {
+   "path": "vd_screen.lua",
+   "sha256": "8d4a1635435224c3bdc9004c47fa85cc4d7784a0caf7189d47168abfc44533b7"
+  },
+  {
+   "path": "vd_sheets.lua",
+   "sha256": "c5faf22fcb371596b9b7422f070acc077b835fcec559450132251c803aa235f7"
+  },
+  {
+   "path": "vd_sync.lua",
+   "sha256": "90e890762a86ca302d86a8e45d26f31ad3b9e7867de6140a0679750a7fb6a2d2"
+  },
+  {
+   "path": "vd_update.lua",
+   "sha256": "d89ca368fc17901f49c0ca63410a2fb812143245455810f46c01d882cc15108d"
+  },
+  {
+   "path": "vd_windows.lua",
+   "sha256": "a3bbbc58d9737c0c572db59f543376459d505627376d3bd72e9bc29fe6390961"
+  }
+ ]
+}

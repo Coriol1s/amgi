@@ -8,7 +8,7 @@
 
 public import AppCore
 import AnkiKit
-import Foundation
+public import Foundation
 
 /// Lets one change to the saved plan finish before the next one reads it, so
 /// a change arriving from another device and one made here can't overwrite

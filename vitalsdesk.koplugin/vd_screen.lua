@@ -15,6 +15,9 @@ local INK, PAPER, MID, SOFT, TINT = D.INK, D.PAPER, D.MID, D.SOFT, D.TINT
 local floor, min, max, abs = math.floor, math.min, math.max, math.abs
 local Screen = Device.screen
 
+-- The screen's own ghost-free mode where it has one, without KOReader's habit of
+-- turning every sixth one into a flash. Never "fast" for digits: it leaves their edges behind.
+local SOFT_MODE = Screen.refreshNoMergePartial and "[partial]" or "ui"
 local GRACE = 90            -- an alert this late is left out
 local ALERT_SECS = 180      -- an alert closes itself
 local DAY_BACK = 120        -- another day in the calendar goes back to today
@@ -31,6 +34,7 @@ function S:init()
     self.page = "clock"
     self.sheets = {}
     self.told = {}
+    self.touched_digits = {}
     self.last_flash = os.time()
     Screen:setRotationMode(self.s.rotation)
     self:size()
@@ -172,7 +176,7 @@ function S:update()
     if changed or self.stale or minute ~= self.minute then
         if minute ~= self.minute and #self.sheets > 0 and not changed and not self.sheets[1].brief then return end
         self.stale = false
-        local clean = self.s.flash > 0 and os.time() - self.last_flash >= self.s.flash * 60
+        local clean = self.s.clean > 0 and os.time() - self.last_flash >= self.s.clean * 60
         self:redraw(clean and "full" or "ui")
         if self.unsaved and os.time() - (self.saved or 0) > 900 then
             self.saved, self.unsaved = os.time(), false
@@ -183,17 +187,25 @@ function S:update()
             local s = t.digits(now)
             if #s ~= #t.last then return self:redraw("ui") end
             if s ~= t.last then
+                for _, r in ipairs(t.paint(s, t.last)) do
+                    self.touched_digits[r.x .. "/" .. r.y] = r
+                    UIManager:setDirty(nil, SOFT_MODE, Geom:new(r))
+                end
                 t.last = s
-                t.paint(now)
-                UIManager:setDirty(nil, "fast", Geom:new(t.box))
             end
+        end
+        -- What still builds up goes with a short blink of the digits that changed.
+        if os.time() - (self.wiped or 0) >= self.s.wipe then
+            self.wiped = os.time()
+            for _, r in pairs(self.touched_digits) do UIManager:setDirty(nil, "full", Geom:new(r)) end
+            self.touched_digits = {}
         end
     end
 end
 
 function S:redraw(mode)
-    if mode == "full" then self.last_flash = os.time() end
-    UIManager:setDirty(self, mode or "ui")
+    if mode == "full" then self.last_flash = os.time(); self.touched_digits = {}; self.wiped = os.time() end
+    UIManager:setDirty(self, (mode == nil or mode == "ui") and SOFT_MODE or mode)
 end
 
 -- Shows the timer when one starts, and goes back when it is over.
@@ -263,7 +275,7 @@ function S:raise(big, title, sub, foot)
         n = n + 1
         if not self.alert or n > 6 then return end
         self.alert.dark = not self.alert.dark
-        if self:on_top() then UIManager:setDirty(self, n == 6 and "ui" or "fast") end
+        if self:on_top() then UIManager:setDirty(self, n == 6 and "full" or "fast") end
         UIManager:scheduleIn(0.7, self.flash_step)
     end
     UIManager:scheduleIn(0.9, self.flash_step)

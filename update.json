@@ -1,6 +1,6 @@
 {
- "version": "1.1.0",
- "notes": "Updates over Wi-Fi: Settings, then Check for updates.",
+ "version": "1.1.1",
+ "notes": "Much less ghosting: a cleaner screen mode, only the digits that change are redrawn, and a short blink cleans them every 30 seconds. New in Settings: Clean digits and Clean screen. Long titles now fit.",
  "files": [
   {
    "path": "README.md",
@@ -8,7 +8,7 @@
   },
   {
    "path": "_meta.lua",
-   "sha256": "4387d553276ed27a6cca873469b4001c4a6f7ddcfe69461f7cfa0f3627510140"
+   "sha256": "c501cfafeb14f3db55126be98dc75865f98c11ae81ce737eff28c142839d3954"
   },
   {
    "path": "cacert.pem",
@@ -48,7 +48,7 @@
   },
   {
    "path": "main.lua",
-   "sha256": "bb88dd99aabd553a22071cfb6854141d88bd3df496f909cfdda567420a0dedb8"
+   "sha256": "ee979ddbf49a968bdb3be2930d81385e349ef41b9055602386896fbb90f59335"
   },
   {
    "path": "vd_data.lua",
@@ -56,19 +56,19 @@
   },
   {
    "path": "vd_draw.lua",
-   "sha256": "5eaef81dd6099e275513a00caa63c331a2893825d2943d6056c56efa290ac5df"
+   "sha256": "8c96b7ae09b8593261a661f8ebf388dc298be21480c239fc8ecc977b87edfe1a"
   },
   {
    "path": "vd_faces.lua",
-   "sha256": "ab7577e653fced72660cbda96b084380fbcefca46713b889f0cc96878b667557"
+   "sha256": "53691104352cba1d46e3d3cd1f3410b46ca3f704e7a4d940382a310e9ad0e625"
   },
   {
    "path": "vd_screen.lua",
-   "sha256": "8d4a1635435224c3bdc9004c47fa85cc4d7784a0caf7189d47168abfc44533b7"
+   "sha256": "90654d682e1c18d7ed0d23a1719ad4b004b5d3e8201ef0005dde91fa8a062553"
   },
   {
    "path": "vd_sheets.lua",
-   "sha256": "c5faf22fcb371596b9b7422f070acc077b835fcec559450132251c803aa235f7"
+   "sha256": "a4235bf1a524d308c25f8db8c5af62d59c05b01194a1b51de1716daa9147f958"
   },
   {
    "path": "vd_sync.lua",
@@ -80,7 +80,7 @@
   },
   {
    "path": "vd_windows.lua",
-   "sha256": "a3bbbc58d9737c0c572db59f543376459d505627376d3bd72e9bc29fe6390961"
+   "sha256": "a45c74f196615530bba374b2d0e1dffac59569d8612c0ef10241637b7b1a5a90"
   }
  ]
 }

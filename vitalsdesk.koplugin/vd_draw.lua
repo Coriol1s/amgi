@@ -256,6 +256,34 @@ function Pen:fit(x, y, w, h, str, o)
     return o.size
 end
 
+-- Digits centred on (cx, cy) in equal cells. With `old`, the text shown there now,
+-- only the characters that differ are drawn again. Returns the rectangles drawn.
+function Pen:digits(cx, cy, str, size, o, old)
+    o = o or {}
+    local font, back = o.font or "num", o.back or M.PAPER
+    local f = face(font, size * self.k)
+    local track = -0.02 * f.size
+    local h = cap(font) * f.size
+    local x = self.ox + cx * self.k - width(f, str, track, true) / 2
+    local y0, y1 = floor(self.oy + cy * self.k - h / 2) - 4, ceil(self.oy + cy * self.k + h / 2) + 4
+    local base = floor(self.oy + cy * self.k + h / 2 + 0.5)
+    if old and #old ~= #str then old = nil end
+    local out, draw, n = {}, {}, 0
+    for ch in glyphs(str) do
+        n = n + 1
+        local w = (ch:match("^%d$") and cell(f) or RenderText:getGlyph(f, code(ch)).ax) + (n < #str and track or 0)
+        if not old or old:sub(n, n) ~= ch then
+            local r = { x = floor(x), y = y0, w = floor(x + w) - floor(x), h = y1 - y0 }
+            self.bb:paintRect(r.x, r.y, r.w, r.h, back)
+            draw[#draw + 1] = { x, ch }
+            out[#out + 1] = r
+        end
+        x = x + w
+    end
+    for _, d in ipairs(draw) do paint(self.bb, f, d[1], base, d[2], o.color or M.INK, 0, true) end
+    return out
+end
+
 -- Wrapped text from the top of a box; returns the height used. Draws nothing if dry.
 function Pen:wrap(x, y, w, str, o, dry)
     local f, lh = face(o.font or "med", o.size * self.k), o.size * 1.2

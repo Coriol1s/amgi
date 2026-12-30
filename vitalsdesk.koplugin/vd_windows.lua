@@ -106,10 +106,10 @@ local function timer(bb, r, cx, area)
     if c.switch then hit(cx, c.switch, "switch") end
     if dark then bb:invertRect(area.x, area.y, area.w, area.h) end
     if not d then return nil end
-    return { box = d.box, last = c.r.digits, paint = function(at)
-        local s = reading(at).digits
-        d.paint(s)
-        if dark then bb:invertRect(d.box.x, d.box.y, d.box.w, d.box.h) end
+    return { last = c.r.digits, paint = function(s, shown)
+        local out = d.paint(s, shown)
+        if dark then for _, q in ipairs(out) do bb:invertRect(q.x, q.y, q.w, q.h) end end
+        return out
     end, digits = function(at) return reading(at).digits end }
 end
 

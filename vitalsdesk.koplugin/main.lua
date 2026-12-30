@@ -10,7 +10,7 @@ local Sync = require("vd_sync")
 
 local DEFAULTS = {
     rotation = 1, level = 0, h24 = false, seconds = true, countdown = false, follow = true,
-    clock_style = "block", timer_style = "bar", alerts = true, alert_dark = true, task_alerts = true, flash = 30, autostart = false,
+    clock_style = "block", timer_style = "bar", alerts = true, alert_dark = true, task_alerts = true, clean = 15, wipe = 30, autostart = false,
     messages_on = true, message_change = "hour", swipe = {},
     messages = {
         { text = "One chapter at a time. You only have to do the next one.", on = true },

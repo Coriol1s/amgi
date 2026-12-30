@@ -201,13 +201,14 @@ function M.settings(S)
             { "Alerts", pick("alerts", { "On", true }, { "Off", false }) },
             { "Alert look", pick("alert_dark", { "White on black", true }, { "Black on white", false }) },
             { "Task starting", pick("task_alerts", { "Alert me", true }, { "Don't", false }) },
-            { "Clear traces", pick("flash", { "15 min", 15 }, { "30 min", 30 }, { "Hourly", 60 }, { "Never", 0 }) },
+            { "Clean digits", pick("wipe", { "Every 10 s", 10 }, { "Every 30 s", 30 }, { "Every minute", 60 }) },
+            { "Clean screen", pick("clean", { "5 min", 5 }, { "15 min", 15 }, { "30 min", 30 }, { "Hourly", 60 }) },
             { "Swipe through", swipe("clock", "Clock"), swipe("timer", "Timer"), swipe("plan", "Plan"), swipe("calendar", "Calendar"), swipe("layouts", "Mine") },
             updates,
             { "With KOReader", pick("autostart", { "Open the clock too", true }, { "Don't", false }) },
         }
-        local rh = wide and 46 or 56
-        local y = S:rows(p, 36, 84, w - 72, rows, rh, wide and 8 or 12, 200)
+        local rh = wide and 44 or 54
+        local y = S:rows(p, 36, 84, w - 72, rows, rh, wide and 7 or 11, 200)
         p:rect(36, y + 4, w - 72, 2)
         local used = p:wrap(36, y + 16, w - 72 - (wide and 290 or 0), S:status(true), { size = 23, lines = 3 })
         if wide then S:button(p, w - 306, y + 16, 270, 52, "Connect to Vitals", not s.key, function() S:connect_steps() end)

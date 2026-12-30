@@ -153,11 +153,21 @@ local function seg_width(s)
     for ch in s:gmatch(".") do w = w + (ch == ":" and 46 or 122) end
     return w
 end
-local function segments(bb, r, s, sample)
+local function segments(bb, r, s, sample, shown)
     local p = D.fitted(bb, r, seg_width(sample or s), 180)
     local x = (seg_width(sample or s) - seg_width(s)) / 2
+    local out, n = {}, 0
+    if shown and #shown ~= #s then shown = nil end
     for ch in s:gmatch(".") do
-        if ch == ":" then
+        n = n + 1
+        local same = shown and shown:sub(n, n) == ch
+        if not same then
+            local a = p:area(x - 4, -4, ch == ":" and 32 or 108, 188)
+            bb:paintRect(a.x, a.y, a.w, a.h, PAPER)
+            out[#out + 1] = a
+        end
+        if same then x = x + (ch == ":" and 46 or 122)
+        elseif ch == ":" then
             p:rect(x + 4, 50, 17, 17); p:rect(x + 4, 112, 17, 17); x = x + 46
         else
             for k, v in pairs(SEG_AT) do
@@ -168,6 +178,7 @@ local function segments(bb, r, s, sample)
             x = x + 122
         end
     end
+    return out
 end
 function C.digital(bb, r, t)
     segments(bb, { x = r.x + r.w * 0.05, y = r.y + r.h * 0.1, w = r.w * 0.9, h = r.h * 0.8 }, short(t), wide(t))
@@ -248,28 +259,25 @@ M.CLOCKS = {
 
 -- ------------------------------------------------------------------ timers
 -- c: r (reading: digits, label, right, fraction), t (the timer), down
--- Each returns { box, paint(digits) } for the digits that change every second.
+-- Each returns { paint(digits, shown) }: draws the digits, or with `shown` only
+-- those that changed since, and returns the rectangles it drew.
 
 local function digits_in(bb, box, sample, o)
     o = o or {}
     local p = D.pen(bb, 1, box.x, box.y)
-    local function paint(s)
-        p:rect(0, 0, box.w, box.h, o.back or PAPER)
-        p:fit(0, box.h * 0.04, box.w, box.h * 0.92, s, { cells = true, color = o.color, sample = #s > #sample and s or sample })
-    end
-    return { box = box, paint = paint }
+    local size = D.fit("num", sample, box.w, box.h * 0.92, -0.02, true)
+    return { paint = function(s, shown) return p:digits(box.w / 2, box.h / 2, s, size, o, shown) end }
 end
 -- Upright: hours and minutes above the seconds.
-local function stacked(bb, box)
+local function stacked(bb, box, sample)
     local p = D.pen(bb, 1, box.x, box.y)
-    return { box = box, paint = function(s)
+    local size = D.fit("num", (sample:gsub(":%d+$", "")), box.w, box.h * 0.44, -0.02, true)
+    return { paint = function(s, shown)
         local a, b = s:match("^(.*):(%d+)$")
-        p:rect(0, 0, box.w, box.h, PAPER)
-        local size = D.fit("num", #a > 2 and "0:00" or "00", box.w, box.h * 0.44, -0.02, true)
-        if #a > 4 then size = D.fit("num", a:gsub("%d", "0"), box.w, box.h * 0.44, -0.02, true) end
-        for i, x in ipairs({ a, b }) do
-            p:text(box.w / 2, box.h * (i == 1 and 0.25 or 0.77), x, { font = "num", size = size, align = "center", track = -0.02, cells = true })
-        end
+        local a0, b0 = (shown or ""):match("^(.*):(%d+)$")
+        local out = p:digits(box.w / 2, box.h * 0.25, a, size, nil, a0)
+        for _, r in ipairs(p:digits(box.w / 2, box.h * 0.77, b, size, nil, b0)) do out[#out + 1] = r end
+        return out
     end }
 end
 local function sample(c) return (c.r.digits:gsub("%d", "0")) end
@@ -284,8 +292,14 @@ function T.bar(bb, r, c)
     local small = max(17, min(24, s * 0.72))
     local sw = small * 9.6
     local show_switch = r.w > 330
-    p:text(0, s * 0.45, name(c), { font = "bold", size = s, max = show_switch and r.w - sw - 16 or r.w })
-    if c.t.sub ~= "" then p:text(0, s * 1.5, c.t.sub, { font = "med", size = max(17, s * 0.7), color = MID, max = r.w }) end
+    -- A long title gets smaller, then takes a second line.
+    local room = show_switch and r.w - sw - 16 or r.w
+    local ts = max(s * 0.72, min(s, floor(s * room / D.width("bold", s, name(c)))))
+    local two = D.width("bold", ts, name(c)) > room and r.h > 400
+    if two then p:wrap(0, 0, room, name(c), { font = "bold", size = ts, lines = 2 })
+    else p:text(0, s * 0.45, name(c), { font = "bold", size = ts, max = room }) end
+    local extra = two and ts * 1.2 or 0
+    if c.t.sub ~= "" then p:text(0, s * 1.5 + extra, c.t.sub, { font = "med", size = max(17, s * 0.7), color = MID, max = r.w }) end
     if show_switch then
         local h = small * 1.75
         local x = r.w - sw
@@ -302,7 +316,7 @@ function T.bar(bb, r, c)
     for i = 0, n - 1 do p:rect(i * r.w / n, by, r.w / n - 4, bh, i < on and INK or SOFT) end
     local rw = p:text(r.w, r.h - small * 0.5, c.r.right, { size = small, align = "right", max = r.w })
     if r.w - rw > small * 5 then p:text(0, r.h - small * 0.5, c.r.label, { size = small, max = r.w - rw - 8 }) end
-    local top = s * 2.1
+    local top = s * 2.1 + extra
     local box = { x = floor(r.x), y = floor(r.y + top), w = floor(r.w), h = floor(by - top - r.h * 0.05) }
     local d = (box.h > box.w * 0.9 and stacked or digits_in)(bb, box, sample(c))
     d.paint(c.r.digits)
@@ -363,13 +377,19 @@ function T.flip(bb, r, c)
     end
     for i, s in ipairs(parts) do card(i, s) end
     p:text(W / 2, H - 22, up and name(c) or name(c) .. ", " .. c.r.right:gsub("^%u", string.lower), { size = 23, align = "center", max = W })
-    local shown = c.r.digits
-    return { box = p:area(0, 0, W, up and 400 or 192), paint = function(s)
-        local i = 0
-        local old = {}
-        for q in shown:gmatch("[^:]+") do old[#old + 1] = q end
-        for q in s:gmatch("[^:]+") do i = i + 1; if q ~= old[i] then card(i, q) end end
-        shown = s
+    return { paint = function(s, shown)
+        local i, old, out = 0, {}, {}
+        for q in (shown or c.r.digits):gmatch("[^:]+") do old[#old + 1] = q end
+        for q in s:gmatch("[^:]+") do
+            i = i + 1
+            if q ~= old[i] then
+                local a = p:area(up and 0 or (i - 1) * 220, up and (i - 1) * 208 or 0, up and 300 or 204, 192)
+                bb:paintRect(a.x, a.y, a.w, a.h, PAPER)
+                card(i, q)
+                out[#out + 1] = a
+            end
+        end
+        return out
     end }
 end
 
@@ -405,10 +425,13 @@ function T.tank(bb, r, c)
     local box = { x = floor(r.x + (r.w - w) / 2), y = floor(cy - h / 2), w = w, h = h }
     local d = digits_in(bb, box, sample(c))
     local plain = d.paint
-    d.paint = function(s)
-        plain(s)
-        local from = max(box.y, r.y + level)
-        if from < box.y + box.h then bb:invertRect(box.x, from, box.w, box.y + box.h - from) end
+    d.paint = function(s, shown)
+        local out = plain(s, shown)
+        for _, q in ipairs(out) do
+            local from = max(q.y, r.y + level)
+            if from < q.y + q.h then bb:invertRect(q.x, from, q.w, q.y + q.h - from) end
+        end
+        return out
     end
     d.paint(c.r.digits)
     return d
@@ -474,12 +497,8 @@ function T.digital(bb, r, c)   -- drawn on black by the window
     p:text(256, 44, name(c), { size = 27, align = "center", max = 470 })
     p:text(256, 302, c.r.right, { size = 25, align = "center", max = 470 })
     local box = p:area(16, 82, 480, 180)
-    local function paint(s)
-        bb:paintRect(box.x, box.y, box.w, box.h, PAPER)
-        segments(bb, box, s)
-    end
-    paint(c.r.digits)
-    return { box = box, paint = paint }
+    segments(bb, box, c.r.digits)
+    return { paint = function(s, shown) return segments(bb, box, s, nil, shown) end }
 end
 
 M.TIMERS = {

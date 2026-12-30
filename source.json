@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.98",
+          "buildVersion": "98",
+          "date": "2026-12-30T10:36:07Z",
+          "localizedDescription": "Export Foundation from LivePlanStore, whose public API uses Date",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-98/Vitals.ipa",
+          "size": 25319635,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.96",
           "buildVersion": "96",
           "date": "2026-12-17T15:56:47Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Logged time editor closes only its own sheet",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-88/Vitals.ipa",
           "size": 25151925,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.86",
-          "buildVersion": "86",
-          "date": "2026-12-15T12:15:47Z",
-          "localizedDescription": "Finish and log in one tap; timer-less ticks keep planned length; editable logged time; calendar rail, zoom and tiers\n\n- Fix Mark Watched doing nothing (dialog cleared its state before the action ran); Finish and log now logs, marks done and shifts the schedule, with Stop, log only on long-press; finished timers can't be resurrected by a stale sync\n- Timer-less completion keeps the planned length and ends at the tick, pulling later tasks up or pushing them down\n- FocusSession gains updatedAt/isDeleted; edit, delete and add logged time from the task editor\n- Calendar: thin logged-time rail replaces the ghost and solid boxes, pinch to zoom, columns by drawn height, pause on the block, quick actions on short blocks",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-86/Vitals.ipa",
-          "size": 25149179,
           "minOSVersion": "18.0"
         }
       ],

@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.100",
+          "buildVersion": "100",
+          "date": "2027-01-01T16:05:42Z",
+          "localizedDescription": "Add the Medicine body map\n\nEach system's organ gains colour as its chapters are finished, on the\nMedicine page, the Plan tab and the finish screen. Images are cut from\nscreenshots for now; full-size ones will replace them.",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-100/Vitals.ipa",
+          "size": 27920005,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.99",
           "buildVersion": "99",
           "date": "2027-01-01T14:40:38Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Widget: declare WidgetFeature as an App Intents package so the Subject picker can load",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-90/Vitals.ipa",
           "size": 25159802,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.89",
-          "buildVersion": "89",
-          "date": "2026-12-16T16:36:34Z",
-          "localizedDescription": "Present the logged time editor once from the task editor, not from every row",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-89/Vitals.ipa",
-          "size": 25158625,
           "minOSVersion": "18.0"
         }
       ],

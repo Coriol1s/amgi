@@ -35,6 +35,8 @@ package struct PlanView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var model = PlanModel.shared
     @State private var sheet: PlanSheet?
+    /// The system whose chapters were asked for on the body map.
+    @State private var openSystem: String?
     @AppStorage("vitals.plan.syllabusAsMap") private var syllabusAsMap = true
 
     private var defaultPlanTarget: PlanReminderTargetDay {
@@ -111,6 +113,11 @@ package struct PlanView: View {
             NavigationStack { sheetContent(which) }
         }
         .overlay(alignment: .bottom) { toastBanner }
+        .navigationDestination(item: $openSystem) { systemID in
+            if let map = BodyMap(state: model.state) {
+                SubjectView(model: model, subjectID: map.subjectID, onStudyDeck: onStudyDeck, initialSystemID: systemID)
+            }
+        }
     }
 
     private struct TaskKey: Hashable {
@@ -177,6 +184,7 @@ package struct PlanView: View {
                         pulseCard
                         todayPlanCard
                         goalsCard
+                        bodyMapCard
                     }
                     .frame(maxWidth: .infinity)
                     VStack(spacing: AmgiSpacing.lg) {
@@ -197,6 +205,7 @@ package struct PlanView: View {
                 upNextCard
                 pulseCard
                 todayPlanCard
+                bodyMapCard
                 goalsCard
                 cardsCard
                 weakAreasCard
@@ -370,6 +379,13 @@ package struct PlanView: View {
         if RewardCenter.shared.settings.showsPulse {
             let pulse = model.rewardPulse
             if pulse.total > 0 { TodaysPulseCard(done: pulse.done, total: pulse.total) }
+        }
+    }
+
+    @ViewBuilder
+    private var bodyMapCard: some View {
+        if let map = BodyMap(state: model.state) {
+            AmgiCard { BodyMapCard(map: map, isCompact: true) { openSystem = $0 } }
         }
     }
 

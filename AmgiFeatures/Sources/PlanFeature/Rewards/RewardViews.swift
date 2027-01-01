@@ -465,6 +465,8 @@ private struct RewardFinaleView: View {
     @State private var center = RewardCenter.shared
     @State private var beats = 0.0
     @State private var shown = false
+    /// Whether the organs just finished have lit up yet.
+    @State private var lit = false
     @Environment(\.palette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -474,8 +476,13 @@ private struct RewardFinaleView: View {
                 .ignoresSafeArea()
             VStack(spacing: AmgiSpacing.xl) {
                 Spacer()
-                PulseLine(beats: beats, total: max(1, finale.beats), lineWidth: 3.5)
-                    .frame(height: 110)
+                if let map = finale.map {
+                    BodyMapFigure(map: lit ? map : Self.unlit(finale.organs, in: map), beating: lit ? finale.organs : [])
+                        .frame(maxHeight: 340)
+                } else {
+                    PulseLine(beats: beats, total: max(1, finale.beats), lineWidth: 3.5)
+                        .frame(height: 110)
+                }
                 VStack(spacing: AmgiSpacing.sm) {
                     Text(finale.title)
                         .amgiFont(.displayHero)
@@ -521,11 +528,26 @@ private struct RewardFinaleView: View {
             guard !reduceMotion else {
                 beats = Double(finale.beats)
                 shown = true
+                lit = true
                 return
             }
             withAnimation(.easeInOut(duration: 1.3)) { beats = Double(finale.beats) }
             withAnimation(.spring(duration: 0.5, bounce: 0.25).delay(0.5)) { shown = true }
+            Task {
+                try? await Task.sleep(for: .milliseconds(500))
+                lit = true
+            }
         }
+    }
+
+    /// The map as it was before `organs` were finished.
+    private static func unlit(_ organs: Set<BodySystem>, in map: BodyMap) -> BodyMap {
+        var map = map
+        for organ in organs {
+            map.entries[organ]?.fraction = 0
+            map.entries[organ]?.done = 0
+        }
+        return map
     }
 }
 

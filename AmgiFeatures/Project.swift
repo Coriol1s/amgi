@@ -318,6 +318,9 @@ let project = AmgiModule.project(
                 .project(target: "Theme", path: .relativeToRoot("AmgiUI")),
                 .project(target: "UI", path: .relativeToRoot("AmgiUI")),
                 .external(name: "Dependencies"),
+            ],
+            resources: [
+                .glob(pattern: .relativeToManifest("Sources/PlanFeature/Resources/**")),
             ]
         ),
         AmgiModule.target(

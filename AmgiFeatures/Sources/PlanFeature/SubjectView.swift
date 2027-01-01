@@ -19,8 +19,11 @@ struct SubjectView: View {
     let model: PlanModel
     let subjectID: String
     var onStudyDeck: ((DeckID) -> Void)? = nil
+    /// A system to open and scroll to on arrival.
+    var initialSystemID: String? = nil
 
     @Environment(\.palette) private var palette
+    @State private var didOpenInitialSystem = false
     @State private var sectionTab: SubjectSectionTab = .lectures
     @State private var expanded: Set<String> = []
     @State private var qbankChapter: String?
@@ -75,76 +78,89 @@ struct SubjectView: View {
     var body: some View {
         Group {
             if let subject {
-                List {
-                    Section {
-                        summary(subject)
-                    }
-
-                    Section {
-                        let qbankCount = subject.qbankModules.count
-                        Picker("Section", selection: $sectionTab) {
-                            Text("Lectures (\(subject.chapters.count))")
-                                .tag(SubjectSectionTab.lectures)
-                            Text(qbankCount > 0 ? "QBank (\(qbankCount))" : "QBank")
-                                .tag(SubjectSectionTab.qbank)
+                ScrollViewReader { proxy in
+                    List {
+                        Section {
+                            summary(subject)
                         }
-                        .pickerStyle(.segmented)
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets())
-                    }
 
-                    if sectionTab == .lectures {
-                        lecturesSections(subject)
-                    } else {
-                        qbankSections(subject)
-                    }
-                }
-                .listStyle(.insetGrouped)
-                .navigationTitle(subject.name)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            Button {
-                                showSyllabusEditor = true
-                            } label: {
-                                Label("Edit / Fix Lecture List", systemImage: "slider.horizontal.3")
+                        if let map = BodyMap(subject: subject, progress: model.state.progress) {
+                            Section {
+                                BodyMapCard(map: map) { openChapters(of: $0, with: proxy) }
+                                    .padding(.vertical, AmgiSpacing.xs)
                             }
-                            Button {
-                                showQBankEditor = true
-                            } label: {
-                                Label("Edit / Fix QBank List", systemImage: "list.bullet.clipboard")
+                        }
+
+                        Section {
+                            let qbankCount = subject.qbankModules.count
+                            Picker("Section", selection: $sectionTab) {
+                                Text("Lectures (\(subject.chapters.count))")
+                                    .tag(SubjectSectionTab.lectures)
+                                Text(qbankCount > 0 ? "QBank (\(qbankCount))" : "QBank")
+                                    .tag(SubjectSectionTab.qbank)
                             }
-                            Button {
-                                showImportQBank = true
-                            } label: {
-                                Label("Import QBank List Recording", systemImage: "record.circle")
-                            }
-                            Button {
-                                showImportSchema = true
-                            } label: {
-                                Label("Import QBank Schema Topics", systemImage: "list.bullet.indent")
-                            }
-                            Button {
-                                showImportDurations = true
-                            } label: {
-                                Label("Import Video Lengths", systemImage: "film.stack")
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
+                            .pickerStyle(.segmented)
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets())
+                        }
+
+                        if sectionTab == .lectures {
+                            lecturesSections(subject)
+                        } else {
+                            qbankSections(subject)
                         }
                     }
-                }
-                .task(id: subject.id) {
-                    await model.loadCardCounts(for: subject, prioritizedSystemIDs: expanded)
-                }
-                .onChange(of: expanded) { _, newExpanded in
-                    Task { await model.loadCardCounts(for: subject, prioritizedSystemIDs: newExpanded) }
-                }
-                .onAppear {
-                    if expanded.isEmpty,
-                       let next = model.nextVideo,
-                       let system = subject.systems.first(where: { $0.chapters.contains { $0.id == next.chapterID } }) {
-                        expanded.insert(system.id)
+                    .listStyle(.insetGrouped)
+                    .navigationTitle(subject.name)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Menu {
+                                Button {
+                                    showSyllabusEditor = true
+                                } label: {
+                                    Label("Edit / Fix Lecture List", systemImage: "slider.horizontal.3")
+                                }
+                                Button {
+                                    showQBankEditor = true
+                                } label: {
+                                    Label("Edit / Fix QBank List", systemImage: "list.bullet.clipboard")
+                                }
+                                Button {
+                                    showImportQBank = true
+                                } label: {
+                                    Label("Import QBank List Recording", systemImage: "record.circle")
+                                }
+                                Button {
+                                    showImportSchema = true
+                                } label: {
+                                    Label("Import QBank Schema Topics", systemImage: "list.bullet.indent")
+                                }
+                                Button {
+                                    showImportDurations = true
+                                } label: {
+                                    Label("Import Video Lengths", systemImage: "film.stack")
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                            }
+                        }
+                    }
+                    .task(id: subject.id) {
+                        await model.loadCardCounts(for: subject, prioritizedSystemIDs: expanded)
+                    }
+                    .onChange(of: expanded) { _, newExpanded in
+                        Task { await model.loadCardCounts(for: subject, prioritizedSystemIDs: newExpanded) }
+                    }
+                    .onAppear {
+                        if let initialSystemID, !didOpenInitialSystem {
+                            didOpenInitialSystem = true
+                            openChapters(of: initialSystemID, with: proxy)
+                        }
+                        if expanded.isEmpty,
+                           let next = model.nextVideo,
+                           let system = subject.systems.first(where: { $0.chapters.contains { $0.id == next.chapterID } }) {
+                            expanded.insert(system.id)
+                        }
                     }
                 }
             } else {
@@ -225,6 +241,18 @@ struct SubjectView: View {
         let system: String
         let modules: [PlanQBankModule]
         var id: String { system }
+    }
+
+    /// Opens a system's chapters and scrolls to them.
+    private func openChapters(of systemID: String, with proxy: ScrollViewProxy) {
+        sectionTab = .lectures
+        filter = .all
+        expanded.insert(systemID)
+        Task {
+            // The list needs a moment to lay the rows out.
+            try? await Task.sleep(for: .milliseconds(200))
+            withAnimation(AmgiMotion.standard) { proxy.scrollTo(systemID, anchor: .top) }
+        }
     }
 
     private func binding(for id: String) -> Binding<Bool> {
@@ -364,6 +392,7 @@ struct SubjectView: View {
                     } label: {
                         systemLabel(system, in: subject)
                     }
+                    .id(system.id)
                 }
             }
         }

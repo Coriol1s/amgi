@@ -82,6 +82,9 @@ struct RewardFinale: Identifiable {
     var stats: [Stat]
     var colors: [Color]
     var button: String
+    /// Medicine's body map, with the organs just finished.
+    var map: BodyMap?
+    var organs: Set<BodySystem> = []
 }
 
 /// What finishing one thing changed.
@@ -245,15 +248,19 @@ package final class RewardCenter {
             }
             return dayFinale(extra: also)
         }
+        let map = BodyMap(state: plan.state).flatMap { $0.subjectName == outcome.subjectName ? $0 : nil }
         switch outcome.level {
         case .system:
+            let organ = map?.organ(ofSystem: outcome.finishedID)
             return RewardFinale(
                 title: "\(outcome.systemName) complete",
                 subtitle: "Every chapter in the system is done.",
                 beats: min(14, outcome.system.total),
                 stats: [RewardFinale.Stat(value: "\(outcome.system.total)", label: "chapters")],
-                colors: [outcome.color, FocusStyle.ecgRed],
-                button: "Keep going"
+                colors: [organ?.color ?? outcome.color, FocusStyle.ecgRed],
+                button: "Keep going",
+                map: organ == nil ? nil : map,
+                organs: organ.map { [$0] } ?? []
             )
         case .subject:
             let chapters = plan.state.syllabus.subjects.first { $0.id == outcome.finishedID }?.chapters.count ?? 0
@@ -266,7 +273,9 @@ package final class RewardCenter {
                     RewardFinale.Stat(value: plan.overallFraction.percentText, label: "of the syllabus"),
                 ],
                 colors: [outcome.color, FocusStyle.ecgRed],
-                button: "Keep going"
+                button: "Keep going",
+                map: map,
+                organs: map.map { Set($0.entries.keys) } ?? []
             )
         default:
             return nil

@@ -1466,7 +1466,11 @@ private struct FocusFlows: ViewModifier {
                 Color.clear
                     .sheet(item: $focus.qbankTarget) { target in
                         NavigationStack {
-                            LogQBankView(model: PlanModel.shared, chapterID: target.chapterID) {
+                            LogQBankView(
+                                model: PlanModel.shared,
+                                chapterID: target.chapterID,
+                                willSave: { focus.qbankSheetWillSave(chapterID: target.chapterID) }
+                            ) {
                                 Task { await focus.qbankSheetDidSave(chapterID: target.chapterID, taskID: target.taskID, startedAt: target.startedAt) }
                             }
                         }

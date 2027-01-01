@@ -140,6 +140,8 @@ struct PlanCheckButton: View {
     let isOn: Bool
     let label: String
     var tint: Color? = nil
+    /// What this tick stands for (`RewardKey`), when finishing it earns a reward.
+    var rewardKey: String? = nil
     let action: () -> Void
 
     @Environment(\.palette) private var palette
@@ -157,11 +159,15 @@ struct PlanCheckButton: View {
                         .foregroundStyle(.white)
                 }
             }
+            .modifier(RewardPop(key: rewardKey, color: tint ?? palette.positive))
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .sensoryFeedback(.success, trigger: isOn) { _, new in new }
+        // A rewarded tick brings its own vibration.
+        .sensoryFeedback(.success, trigger: isOn) { _, new in
+            new && (rewardKey == nil || !RewardCenter.shared.settings.isOn)
+        }
         .accessibilityLabel(label)
         .accessibilityValue(isOn ? "Done" : "Not done")
         .accessibilityAddTraits(.isToggle)

@@ -429,7 +429,8 @@ package struct CalendarView: View {
             onToggle: { Task { await model.toggleTask(task) } },
             onPlay: (task.isBreak || model.isDone(task)) ? nil : { Task { await focus.start(task) } },
             onOpenBreakStand: task.isBreak && !model.isDone(task) ? { BreakAlarmCoordinator.shared.openBreakStand(for: task) } : nil,
-            isTiming: focus.isActive(task)
+            isTiming: focus.isActive(task),
+            isLast: model.isLastLeft(task)
         )
         .contentShape(Rectangle())
         .onTapGesture {

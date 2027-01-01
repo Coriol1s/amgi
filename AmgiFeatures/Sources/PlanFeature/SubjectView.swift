@@ -531,7 +531,7 @@ struct SubjectView: View {
                 .amgiFont(.micro, .monospacedDigits)
             }
             Spacer(minLength: AmgiSpacing.xs)
-            PlanCheckButton(isOn: isDone, label: "QBank done: \(mod.title)", tint: palette.warning) {
+            PlanCheckButton(isOn: isDone, label: "QBank done: \(mod.title)", tint: palette.warning, rewardKey: RewardKey.module(mod.id)) {
                 if isDone {
                     Task { await model.setQBankModule(mod, done: false, result: nil) }
                 } else {
@@ -621,6 +621,16 @@ struct SubjectView: View {
         return "\(h)h \(m)m"
     }
 
+    /// The only chapter left in its system.
+    private func isLastChapter(_ chapter: PlanChapter, in subject: PlanSubject) -> Bool {
+        let progress = model.state.progress
+        guard RewardCenter.shared.settings.isOn,
+              !RewardMath.isChapterDone(chapter.id, in: subject, progress: progress),
+              let system = subject.systems.first(where: { $0.chapters.contains { $0.id == chapter.id } })
+        else { return false }
+        return RewardMath.lastChapterID(of: system, in: subject, progress: progress) == chapter.id
+    }
+
     private func chapterRow(
         _ chapter: PlanChapter,
         in subject: PlanSubject,
@@ -629,6 +639,7 @@ struct SubjectView: View {
         let p = model.progress(chapter.id)
         let cards = model.chapterCards[chapter.id]
         let hideChapterQBank = subject.usesIndependentQBank
+        let isLast = isLastChapter(chapter, in: subject)
 
         return HStack(spacing: AmgiSpacing.xs) {
             VStack(alignment: .leading, spacing: 2) {
@@ -637,6 +648,7 @@ struct SubjectView: View {
                     .foregroundStyle(palette.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: AmgiSpacing.sm) {
+                    if isLast { LastOneLabel(color: palette.positive) }
                     if let videoMins = model.rawVideoMinutes(for: chapter.id) {
                         Label("\(videoMins)m", systemImage: "film")
                             .foregroundStyle(palette.textSecondary)
@@ -666,14 +678,14 @@ struct SubjectView: View {
             }
             Spacer(minLength: AmgiSpacing.xs)
             VStack(spacing: 0) {
-                PlanCheckButton(isOn: p.video != nil, label: "Video watched: \(chapter.name)", tint: palette.accent) {
+                PlanCheckButton(isOn: p.video != nil, label: "Video watched: \(chapter.name)", tint: palette.accent, rewardKey: RewardKey.chapter(chapter.id, .video)) {
                     Task { await model.toggle(.video, chapterID: chapter.id) }
                 }
                 Text("Video").amgiFont(.micro).foregroundStyle(palette.textTertiary)
             }
             if !hideChapterQBank {
                 VStack(spacing: 0) {
-                    PlanCheckButton(isOn: p.qbank != nil, label: "QBank done: \(chapter.name)", tint: palette.warning) {
+                    PlanCheckButton(isOn: p.qbank != nil, label: "QBank done: \(chapter.name)", tint: palette.warning, rewardKey: RewardKey.chapter(chapter.id, .qbank)) {
                         if p.qbank != nil {
                             Task { await model.set(.qbank, chapterID: chapter.id, done: false, result: nil) }
                         } else {
@@ -685,6 +697,7 @@ struct SubjectView: View {
             }
         }
         .padding(.vertical, 2)
+        .modifier(LastOneGlow(isLast: isLast, color: palette.positive))
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             Button {
                 Task { await model.toggle(.video, chapterID: chapter.id) }

@@ -136,8 +136,8 @@ struct CatchUpView: View {
         let video = markVideo, qbank = markQBank
         Task {
             for id in chosen {
-                if video { await model.set(.video, chapterID: id, done: true, result: nil) }
-                if qbank { await model.set(.qbank, chapterID: id, done: true, result: nil) }
+                if video { await model.set(.video, chapterID: id, done: true, result: nil, reward: false) }
+                if qbank { await model.set(.qbank, chapterID: id, done: true, result: nil, reward: false) }
             }
         }
         dismiss()

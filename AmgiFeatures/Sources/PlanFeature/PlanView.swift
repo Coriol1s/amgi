@@ -110,9 +110,7 @@ package struct PlanView: View {
         .sheet(item: $sheet) { which in
             NavigationStack { sheetContent(which) }
         }
-        .overlay(alignment: .top) { celebrationBanner }
         .overlay(alignment: .bottom) { toastBanner }
-        .sensoryFeedback(.success, trigger: model.celebration?.id)
     }
 
     private struct TaskKey: Hashable {
@@ -176,6 +174,7 @@ package struct PlanView: View {
                 HStack(alignment: .top, spacing: AmgiSpacing.xl) {
                     VStack(spacing: AmgiSpacing.lg) {
                         countdownCard
+                        pulseCard
                         todayPlanCard
                         goalsCard
                     }
@@ -196,6 +195,7 @@ package struct PlanView: View {
                 if !model.state.syllabus.subjects.isEmpty { searchPill }
                 countdownCard
                 upNextCard
+                pulseCard
                 todayPlanCard
                 goalsCard
                 cardsCard
@@ -233,36 +233,7 @@ package struct PlanView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: Celebration and toast
-
-    @ViewBuilder
-    private var celebrationBanner: some View {
-        if let c = model.celebration {
-            HStack(spacing: AmgiSpacing.md) {
-                Image(systemName: c.level == .chapter ? "checkmark.seal.fill" : "trophy.fill")
-                    .font(.system(size: 30))
-                    .foregroundStyle(c.level == .chapter ? palette.positive : palette.warning)
-                    .symbolEffect(.bounce, value: c.id)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(c.heading).amgiFont(.bodyEmphasis)
-                    Text(c.title).amgiFont(.caption).foregroundStyle(palette.textSecondary)
-                }
-                Spacer()
-            }
-            .padding(AmgiSpacing.lg)
-            .background(RoundedRectangle(cornerRadius: AmgiRadius.hero, style: .continuous).fill(palette.surfaceElevated))
-            .amgiChromeShadow(RoundedRectangle(cornerRadius: AmgiRadius.hero, style: .continuous))
-            .padding(.horizontal, AmgiSpacing.lg)
-            .padding(.top, AmgiSpacing.sm)
-            .transition(.move(edge: .top).combined(with: .opacity))
-            .onTapGesture { model.celebration = nil }
-            .task(id: c.id) {
-                try? await Task.sleep(for: .seconds(c.level == .chapter ? 2.5 : 4))
-                withAnimation(AmgiMotion.standard) { model.celebration = nil }
-            }
-            .accessibilityElement(children: .combine)
-        }
-    }
+    // MARK: Toast
 
     @ViewBuilder
     private var toastBanner: some View {
@@ -394,6 +365,14 @@ package struct PlanView: View {
 
     // MARK: Today's plan
 
+    @ViewBuilder
+    private var pulseCard: some View {
+        if RewardCenter.shared.settings.showsPulse {
+            let pulse = model.rewardPulse
+            if pulse.total > 0 { TodaysPulseCard(done: pulse.done, total: pulse.total) }
+        }
+    }
+
     private var todayPlanCard: some View {
         let tasks = model.todayTasks
         let done = tasks.filter { model.isDone($0) }.count
@@ -425,7 +404,8 @@ package struct PlanView: View {
                                 tagName: model.tag(for: task)?.name,
                                 onToggle: { Task { await model.toggleTask(task) } },
                                 onPlay: { Task { await FocusModel.shared.start(task) } },
-                                isTiming: FocusModel.shared.isActive(task)
+                                isTiming: FocusModel.shared.isActive(task),
+                                isLast: model.isLastLeft(task)
                             )
                             .contentShape(Rectangle())
                             .onTapGesture { sheet = .editTask(task) }

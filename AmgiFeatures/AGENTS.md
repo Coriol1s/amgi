@@ -72,7 +72,7 @@ watch), plus the sinks those extensions link. Every other `*Feature` is
 - `BrowseFeature` — browse, note authoring, batch tagging, tag management, the
   image-occlusion editor. No app-folder dependencies, which is why four features
   can reach into it.
-- `SettingsFeature` — the app's fan-in point; depending on six sibling products
+- `SettingsFeature` — the app's fan-in point; depending on seven sibling products
   is inherent to a settings screen.
 - `WidgetFeature` — deps are `AppCore` + `Theme`. The widget is a separate
   process that reads the app group. No WidgetKit preview API works from a

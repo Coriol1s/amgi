@@ -28,14 +28,18 @@ public struct FocusActivityAttributes: ActivityAttributes {
         public var isPaused: Bool
         /// Showing "Closed Marrow? Did you finish?" in place of the timer.
         public var askFinished: Bool
+        /// Finished: what to say in place of the timer, e.g. "Logged 42m". Optional, so an
+        /// activity started by an older version still decodes.
+        public var doneNote: String?
 
-        public init(countStart: Date?, capDate: Date?, pausedElapsed: TimeInterval, plannedSeconds: TimeInterval, isPaused: Bool, askFinished: Bool = false) {
+        public init(countStart: Date?, capDate: Date?, pausedElapsed: TimeInterval, plannedSeconds: TimeInterval, isPaused: Bool, askFinished: Bool = false, doneNote: String? = nil) {
             self.countStart = countStart
             self.capDate = capDate
             self.pausedElapsed = pausedElapsed
             self.plannedSeconds = plannedSeconds
             self.isPaused = isPaused
             self.askFinished = askFinished
+            self.doneNote = doneNote
         }
 
         /// Maximum seconds counted before auto-pausing (2× planned).
@@ -269,6 +273,39 @@ public extension FocusLiveActivities {
     }
 }
 
+public extension FocusLiveActivities {
+    /// Turns a finished timer's Live Activity into "Logged 42m" with a full ring. Returns false
+    /// when there's none to change.
+    static func showDone(_ finished: ActiveFocus, seconds: TimeInterval) async -> Bool {
+        guard let activity = Activity<FocusActivityAttributes>.activities.first(where: { $0.attributes.sessionID == finished.id }) else {
+            return false
+        }
+        await activity.update(ActivityContent(state: doneState(finished, seconds: seconds), staleDate: nil))
+        return true
+    }
+
+    /// Ends it, leaving the finished view on the Lock Screen for a few more seconds.
+    static func endDone(_ finished: ActiveFocus, seconds: TimeInterval) async {
+        for activity in Activity<FocusActivityAttributes>.activities where activity.attributes.sessionID == finished.id {
+            await activity.end(
+                ActivityContent(state: doneState(finished, seconds: seconds), staleDate: nil),
+                dismissalPolicy: .after(Date().addingTimeInterval(5))
+            )
+        }
+    }
+
+    private static func doneState(_ finished: ActiveFocus, seconds: TimeInterval) -> FocusActivityAttributes.ContentState {
+        FocusActivityAttributes.ContentState(
+            countStart: nil,
+            capDate: nil,
+            pausedElapsed: seconds,
+            plannedSeconds: finished.plannedSeconds,
+            isPaused: true,
+            doneNote: "Logged \(FocusFormat.duration(seconds))"
+        )
+    }
+}
+
 /// "Mark Watched" on the Live Activity: logs the session, marks the video
 /// watched and stops the timer, without opening the app.
 public struct FocusMarkWatchedIntent: LiveActivityIntent {
@@ -290,8 +327,22 @@ public struct FocusMarkWatchedIntent: LiveActivityIntent {
             }
             try? PlanWidgetSnapshotStore.write(snapshot)
         }
-        await FocusLiveActivities.sync(nil)
+        guard let finished, RewardSettings.load().isOn else {
+            await FocusLiveActivities.sync(nil)
+            await FocusHooks.runLocalChange()
+            return .result()
+        }
+        let seconds = finished.session(endingAt: now).activeSeconds
+        // The full card waits until Vitals is next opened.
+        PendingRewards.append(PendingReward(focus: finished, seconds: seconds, date: now))
+        let isShowing = await FocusLiveActivities.showDone(finished, seconds: seconds)
         await FocusHooks.runLocalChange()
+        if isShowing {
+            try? await Task.sleep(for: .seconds(2))
+            await FocusLiveActivities.endDone(finished, seconds: seconds)
+        } else {
+            await FocusLiveActivities.sync(nil)
+        }
         return .result()
     }
 }

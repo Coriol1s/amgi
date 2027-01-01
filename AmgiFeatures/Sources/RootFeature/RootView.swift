@@ -79,6 +79,8 @@ public struct RootView: View {
                         // The timer may have changed on the Live Activity or
                         // the other device.
                         await FocusModel.shared.load()
+                        // Anything ticked on a widget or the Lock Screen meanwhile.
+                        await RewardCenter.shared.presentPending()
                     }
                     // The engine does one job at a time. Let the first screen
                     // load before the widget refresh and the sync queue up

@@ -18,6 +18,7 @@ import UI
 struct LogQBankView: View {
     let model: PlanModel
     let chapterID: String
+    var willSave: (() -> Void)? = nil
     var onSaved: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -96,9 +97,10 @@ struct LogQBankView: View {
         let result = self.result
         let id = chapterID
         let needsVideo = model.progress(id).video == nil
-        let onSaved = self.onSaved
+        let willSave = self.willSave, onSaved = self.onSaved
         Task {
-            if needsVideo { await model.set(.video, chapterID: id, done: true, result: nil) }
+            willSave?()
+            if needsVideo { await model.set(.video, chapterID: id, done: true, result: nil, reward: false) }
             await model.set(.qbank, chapterID: id, done: true, result: result)
             onSaved?()
         }

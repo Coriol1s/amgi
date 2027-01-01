@@ -57,6 +57,7 @@ private struct PlanTasksView: View {
                     Text("\(done)/\(tasks.count)")
                         .amgiFont(.captionBold)
                         .monospacedDigit()
+                        .contentTransition(.numericText(value: Double(done)))
                         .foregroundStyle(done == tasks.count ? palette.positive : palette.textSecondary)
                 }
             }
@@ -77,7 +78,12 @@ private struct PlanTasksView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ForEach(shown) { task in
-                    TaskRow(task: task, now: entry.date, showTime: family != .systemSmall)
+                    TaskRow(
+                        task: task,
+                        now: entry.date,
+                        showTime: family != .systemSmall,
+                        isLast: tasks.count > 1 && tasks.count - done == 1 && !task.done
+                    )
                 }
                 if tasks.count > shown.count {
                     Text("+\(tasks.count - shown.count) more")
@@ -98,6 +104,8 @@ struct TaskRow: View {
     let task: PlanWidgetTask
     let now: Date
     var showTime: Bool
+    /// The only task left today.
+    var isLast = false
 
     var body: some View {
         let color = task.colorHex.flatMap(Color.init(planHex:)) ?? palette.accent
@@ -106,6 +114,7 @@ struct TaskRow: View {
             Button(intent: TickTaskFromWidgetIntent(taskID: task.id)) {
                 Image(systemName: task.done ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 17, weight: .medium))
+                    .contentTransition(.symbolEffect(.replace))
                     .foregroundStyle(color)
                     .frame(width: 22, height: 22)
                     .contentShape(Rectangle())
@@ -128,10 +137,19 @@ struct TaskRow: View {
             }
             Spacer(minLength: 0)
         }
+        .background {
+            if isLast {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(color.opacity(0.18))
+                    .padding(.horizontal, -5)
+                    .padding(.vertical, -3)
+            }
+        }
     }
 
     private func subtitle(overdue: Bool) -> String? {
         var parts: [String] = []
+        if isLast { parts.append("Last one") }
         if overdue { parts.append("Overdue") }
         if let start = task.startMinutes {
             parts.append(timeRange(start: start, end: task.endMinutes))
@@ -183,6 +201,15 @@ struct TickTaskFromWidgetIntent: AppIntent {
             snapshot.applyTaskTick(taskID: taskID)
         }
         try? PlanWidgetSnapshotStore.write(snapshot)
+        // Rewarded when Vitals is next opened.
+        PendingRewards.append(PendingReward(
+            title: task.title,
+            taskID: taskID,
+            chapterID: task.chapterID,
+            kind: task.kind,
+            subjectName: task.subjectName,
+            colorHex: task.colorHex
+        ))
         return .result()
     }
 }

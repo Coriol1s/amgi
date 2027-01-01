@@ -393,6 +393,7 @@ public struct PlanRingsView<Center: View>: View {
                     style: StrokeStyle(lineWidth: line, lineCap: .round)
                 )
                 .rotationEffect(.degrees(-90))
+                .animation(.smooth(duration: 0.8), value: fraction)
                 // A closed ring glows, as Fitness does.
                 .background {
                     Circle()

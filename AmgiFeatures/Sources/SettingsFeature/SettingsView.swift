@@ -117,6 +117,15 @@ package struct SettingsView: View {
             SettingsSectionHeader(title: "Study")
             SettingsGroup {
                 SettingsRowLink(
+                    title: "Completion Rewards",
+                    systemImage: "sparkles",
+                    tone: .mature
+                ) {
+                    RewardSettingsView()
+                }
+                .accessibilityIdentifier("settings.rewards")
+                SettingsSeparator()
+                SettingsRowLink(
                     title: "Subject Rings Widget",
                     systemImage: "circle.circle",
                     tone: .danger

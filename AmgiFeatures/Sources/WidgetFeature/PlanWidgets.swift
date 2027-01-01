@@ -419,6 +419,7 @@ struct MarkFromWidgetIntent: AppIntent {
     func perform() async throws -> some IntentResult {
         let kind = PlanItemKind(rawValue: kindRaw) ?? .video
         PlanPendingMarks.append(PlanPendingMark(chapterID: chapterID, kind: kind))
+        PendingRewards.append(PendingReward(title: kind.title, chapterID: chapterID, kind: kind))
         if var snapshot = PlanWidgetSnapshotStore.read() {
             snapshot.applyMark(chapterID: chapterID, kind: kind)
             try? PlanWidgetSnapshotStore.write(snapshot)

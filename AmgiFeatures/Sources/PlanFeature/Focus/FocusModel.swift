@@ -200,6 +200,9 @@ package final class FocusModel {
     /// can't bring it back.
     @ObservationIgnored private var finishedTimerIDs: Set<String> = []
 
+    /// The session just logged, until its task is marked done and rewarded.
+    @ObservationIgnored private var lastLogged: (focus: ActiveFocus, seconds: TimeInterval)?
+
     private init() {}
 
     private var plan: PlanModel { PlanModel.shared }
@@ -323,6 +326,7 @@ package final class FocusModel {
             await plan.refreshOnForeground(forceWidgetUpdate: true)
         }
         PlanSyncHook.request(after: .seconds(1))
+        await RewardCenter.shared.presentPending()
     }
 
     /// Log Score on the Live Activity: finish, then the score sheet.
@@ -444,6 +448,7 @@ package final class FocusModel {
         switchTarget = nil
         await plan.ensureStateLoaded()
         if let active { await logAndClear(active) }
+        lastLogged = nil
         await begin(next)
     }
 
@@ -497,7 +502,10 @@ package final class FocusModel {
         }
         if !isAlreadyDone(focus) {
             await markDone(focus)
+            // The card says how long it was.
+            if RewardCenter.shared.settings.showsTimerCard { return }
         }
+        lastLogged = nil
         toast = "Logged \(FocusFormat.duration(logged))"
     }
 
@@ -509,6 +517,7 @@ package final class FocusModel {
         guard let current = active else { return }
         let focus = resolvedFocus(current)
         let logged = await logAndClear(focus)
+        lastLogged = nil
         await dismissSheetAndWait()
         toast = "Logged \(FocusFormat.duration(logged)) · task left open"
     }
@@ -527,11 +536,30 @@ package final class FocusModel {
         sessionsByDay[day] = FocusSession.union(sessionsByDay[day] ?? [], [session])
         sessionsByDay[day] = await FocusRepository.add(session)
         PlanSyncHook.request(after: .seconds(1))
+        lastLogged = (focus, session.activeSeconds)
         return session.activeSeconds
     }
 
     /// Answers the finish prompt or Closed Marrow "Mark Watched".
     package func markDone(_ focus: ActiveFocus) async {
+        beginReward { $0.id == focus.id }
+        await markDoneNow(focus)
+        await endReward()
+    }
+
+    /// Collects what finishing the last timer earns into one card, until `endReward`.
+    private func beginReward(where matches: (ActiveFocus) -> Bool) {
+        guard let logged = lastLogged, matches(logged.focus) else { return }
+        lastLogged = nil
+        RewardCenter.shared.beginTimer(logged.focus, seconds: logged.seconds)
+    }
+
+    private func endReward() async {
+        await plan.refreshTodayStudySeconds()
+        RewardCenter.shared.endTimer()
+    }
+
+    private func markDoneNow(_ focus: ActiveFocus) async {
         await plan.ensureStateLoaded()
         let resolved = resolvedFocus(focus)
         let storedTask = plan.tasks.tasks.first { $0.id == resolved.taskID }
@@ -539,7 +567,7 @@ package final class FocusModel {
         if let chapterID = resolved.chapterID {
             let kind = resolved.kind ?? .video
             if kind == .qbank, plan.progress(chapterID).video == nil {
-                await plan.set(.video, chapterID: chapterID, done: true, result: nil, adjustSchedule: false)
+                await plan.set(.video, chapterID: chapterID, done: true, result: nil, adjustSchedule: false, reward: false)
             }
             await plan.set(kind, chapterID: chapterID, done: true, result: nil, adjustSchedule: false)
             if var task = storedTask, task.chapterID == nil {
@@ -686,12 +714,18 @@ package final class FocusModel {
         await endBreak(reopenNextUp: true)
     }
 
+    /// The score sheet after a QBank timer is about to mark the QBank done.
+    func qbankSheetWillSave(chapterID: String) {
+        beginReward { $0.chapterID == chapterID }
+    }
+
     package func qbankSheetDidSave(chapterID: String, taskID: String? = nil, startedAt: Date? = nil) async {
         await plan.ensureStateLoaded()
         let name = plan.state.syllabus.location(of: chapterID)?.chapter.name ?? "QBank"
         await finishQBankTask(taskID: taskID, chapterID: chapterID, result: nil, startedAt: startedAt)
         PlanSyncHook.request(after: .seconds(1))
         await presentNextUpIfApplicable(afterChapterID: chapterID, completedTitle: "\(name) — QBank", completedKind: .qbank)
+        await endReward()
     }
 
     /// A QBank task on the calendar can be a QBank module, whose done state is separate from the
@@ -732,7 +766,7 @@ package final class FocusModel {
         // Just long enough for the sheet that is closing to finish.
         try? await Task.sleep(for: .milliseconds(120))
         guard active == nil, activeBreak == nil else { return }
-        nextUpPrompt = FocusNextUpPrompt(
+        let prompt = FocusNextUpPrompt(
             id: UUID().uuidString,
             completedTitle: completedTitle,
             chapterID: step.completedChapterID,
@@ -743,6 +777,8 @@ package final class FocusModel {
             nextChapterName: step.nextChapterName,
             completedKind: completedKind
         )
+        // After a timer the card offers the next step, with these choices behind it.
+        if !RewardCenter.shared.hold(prompt) { nextUpPrompt = prompt }
     }
 
     /// Looks up whether the chapter's deck has cards in the background, so the follow-up sheet
@@ -876,8 +912,9 @@ package final class FocusModel {
             await markDone(resolved)
             return
         }
+        beginReward { $0.id == focus.id }
         if plan.progress(chapterID).video == nil {
-            await plan.set(.video, chapterID: chapterID, done: true, result: nil, adjustSchedule: false)
+            await plan.set(.video, chapterID: chapterID, done: true, result: nil, adjustSchedule: false, reward: false)
         }
         await plan.set(.qbank, chapterID: chapterID, done: true, result: result, adjustSchedule: false)
         if var task = plan.tasks.tasks.first(where: { $0.id == resolved.taskID }), task.chapterID == nil {
@@ -888,6 +925,7 @@ package final class FocusModel {
         await finishQBankTask(taskID: resolved.taskID, chapterID: chapterID, result: result, startedAt: resolved.startedAt)
         PlanSyncHook.request(after: .seconds(1))
         await presentNextUpIfApplicable(afterChapterID: chapterID, completedTitle: resolved.title, completedKind: .qbank)
+        await endReward()
     }
 
     /// A button on one of the timer's notifications. Mark Watched and Log

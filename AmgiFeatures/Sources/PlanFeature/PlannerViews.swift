@@ -214,7 +214,8 @@ struct PlannerView: View {
             tagName: model.tag(for: task)?.name,
             onToggle: { Task { await model.toggleTask(task) } },
             onPlay: { Task { await FocusModel.shared.start(task) } },
-            isTiming: FocusModel.shared.isActive(task)
+            isTiming: FocusModel.shared.isActive(task),
+            isLast: model.isLastLeft(task)
         )
         .contentShape(Rectangle())
         .onTapGesture { editing = .edit(task) }
@@ -290,6 +291,8 @@ struct TaskRow: View {
     var onOpenBreakStand: (() -> Void)? = nil
     /// The task's timer is the one running.
     var isTiming: Bool = false
+    /// The only task left today.
+    var isLast: Bool = false
 
     @Environment(\.palette) private var palette
 
@@ -314,7 +317,7 @@ struct TaskRow: View {
 
     var body: some View {
         HStack(spacing: AmgiSpacing.sm) {
-            PlanCheckButton(isOn: isDone, label: task.title, tint: tint, action: onToggle)
+            PlanCheckButton(isOn: isDone, label: task.title, tint: tint, rewardKey: task.isBreak ? nil : RewardKey.item(task), action: onToggle)
                 .padding(.leading, -AmgiSpacing.sm)
             VStack(alignment: .leading, spacing: AmgiSpacing.xxs) {
                 HStack(spacing: AmgiSpacing.xs) {
@@ -330,6 +333,7 @@ struct TaskRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: AmgiSpacing.sm) {
+                    if isLast { LastOneLabel(color: tint) }
                     if isOverdue, let day = task.day {
                         Label(day.formatted(.dateTime.day().month(.abbreviated)), systemImage: "exclamationmark.circle")
                             .foregroundStyle(palette.danger)
@@ -380,6 +384,7 @@ struct TaskRow: View {
             }
         }
         .frame(minHeight: 44)
+        .modifier(LastOneGlow(isLast: isLast, color: tint))
     }
 
     private func timeText(_ minutes: Int) -> String {

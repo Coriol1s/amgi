@@ -255,6 +255,7 @@ let project = AmgiModule.project(
                 .target(name: "AppShared"),
                 .target(name: "ReviewCore"),
                 .target(name: "BrowseFeature"),
+                .target(name: "PlanFeature"),
                 .target(name: "ReviewFeature"),
                 .target(name: "SyncFeature"),
                 .target(name: "TemplatesFeature"),

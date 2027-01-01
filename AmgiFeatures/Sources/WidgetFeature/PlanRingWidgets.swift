@@ -95,34 +95,52 @@ struct SlotRingsProvider: TimelineProvider {
     }
 }
 
+// Each name and description below is written out in full. WidgetKit crashes the whole extension
+// on a name built with \( ), which takes every Vitals widget out of the gallery.
+// `scripts/check-widget-names.py` guards this in the build.
+
 @MainActor
 private func slotRingsConfiguration(_ slot: Int) -> some WidgetConfiguration {
     StaticConfiguration(kind: "VitalsSubjectRingsSlot\(slot)", provider: SlotRingsProvider(slot: slot)) { entry in
         SubjectRingsView(entry: entry)
     }
-    .configurationDisplayName("Subject Rings \(slot)")
-    .description("Rings for the subject chosen for widget \(slot) in Settings, Subject Rings.")
     .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
 }
 
 public struct PlanSubjectRingsSlot1Widget: Widget {
     public init() {}
-    public var body: some WidgetConfiguration { slotRingsConfiguration(1) }
+    public var body: some WidgetConfiguration {
+        slotRingsConfiguration(1)
+            .configurationDisplayName("Subject Rings 1")
+            .description("Rings for the subject chosen for widget 1 in Settings, Subject Rings.")
+    }
 }
 
 public struct PlanSubjectRingsSlot2Widget: Widget {
     public init() {}
-    public var body: some WidgetConfiguration { slotRingsConfiguration(2) }
+    public var body: some WidgetConfiguration {
+        slotRingsConfiguration(2)
+            .configurationDisplayName("Subject Rings 2")
+            .description("Rings for the subject chosen for widget 2 in Settings, Subject Rings.")
+    }
 }
 
 public struct PlanSubjectRingsSlot3Widget: Widget {
     public init() {}
-    public var body: some WidgetConfiguration { slotRingsConfiguration(3) }
+    public var body: some WidgetConfiguration {
+        slotRingsConfiguration(3)
+            .configurationDisplayName("Subject Rings 3")
+            .description("Rings for the subject chosen for widget 3 in Settings, Subject Rings.")
+    }
 }
 
 public struct PlanSubjectRingsSlot4Widget: Widget {
     public init() {}
-    public var body: some WidgetConfiguration { slotRingsConfiguration(4) }
+    public var body: some WidgetConfiguration {
+        slotRingsConfiguration(4)
+            .configurationDisplayName("Subject Rings 4")
+            .description("Rings for the subject chosen for widget 4 in Settings, Subject Rings.")
+    }
 }
 
 public struct PlanRingsWidgets: WidgetBundle {

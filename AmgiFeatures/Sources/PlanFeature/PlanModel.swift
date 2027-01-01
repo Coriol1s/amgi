@@ -60,8 +60,6 @@ package final class PlanModel {
     /// True while batch-matching Schema topics against Anki flashcards.
     var isMatchingSchemas = false
     var schemaMatchProgress: Double = 0
-    /// A finished chapter, system or subject to celebrate.
-    var celebration: PlanCelebration?
     /// A short note shown after an action (e.g. cards unsuspended).
     var toast: String?
     /// Total focused seconds logged today across completed, non-deleted tasks.
@@ -547,16 +545,20 @@ package final class PlanModel {
         chapterID: String,
         done: Bool,
         result: QBankResult?,
-        adjustSchedule: Bool = true
+        adjustSchedule: Bool = true,
+        reward: Bool = true
     ) async {
         mutationGeneration += 1
         let now = Date()
-        let wasComplete = state.progress[chapterID].isComplete
+        let before = state.progress
         // Update the screen first, then persist.
         var p = state.progress[chapterID]
         p.set(kind, done: done)
         if kind == .qbank, done { p.qbankResult = result }
         state.progress[chapterID] = p
+        if reward, done, !before[chapterID].isDone(kind) {
+            RewardCenter.shared.completed(rewardItem(chapterID: chapterID, kind: kind), before: before)
+        }
         do {
             state.progress = try await PlanRepository.setDone(kind, chapterID: chapterID, done: done, result: result)
         } catch {
@@ -575,9 +577,6 @@ package final class PlanModel {
            let query = state.syllabus.location(of: chapterID)?.chapter.cardQuery {
             await unsuspendCards(query: query)
         }
-        if done, !wasComplete, state.progress[chapterID].isComplete, state.settings.celebrations {
-            celebrate(chapterID)
-        }
     }
 
     private func unsuspendCards(query: String) async {
@@ -590,18 +589,6 @@ package final class PlanModel {
             }
         } catch {
             Log.plan.error("Unsuspend failed: \(error)")
-        }
-    }
-
-    private func celebrate(_ chapterID: String) {
-        guard let location = state.syllabus.location(of: chapterID) else { return }
-        let progress = state.progress
-        if location.subject.chapters.allSatisfy({ progress[$0.id].isComplete }) {
-            celebration = PlanCelebration(level: .subject, title: location.subject.name)
-        } else if location.system.chapters.allSatisfy({ progress[$0.id].isComplete }) {
-            celebration = PlanCelebration(level: .system, title: location.system.name)
-        } else {
-            celebration = PlanCelebration(level: .chapter, title: location.chapter.name)
         }
     }
 
@@ -749,6 +736,13 @@ package final class PlanModel {
         let done = !isDone(task)
         if let i = tasks.tasks.firstIndex(where: { $0.id == task.id }) {
             tasks.tasks[i].completedAt = done ? now : nil
+        }
+        if done, !task.isBreak {
+            let tag = tag(for: task)
+            RewardCenter.shared.completed(
+                PendingReward(title: task.title, taskID: task.id, subjectName: tag?.name, colorHex: tag?.colorHex),
+                before: state.progress
+            )
         }
         await saveTasks { try await PlanTaskRepository.setCustomDone(id: task.id, done: done) }
         if done, adjustSchedule, task.startMinutes != nil {
@@ -2080,11 +2074,20 @@ extension PlanModel {
     ) async {
         mutationGeneration += 1
         let now = Date()
+        let before = state.progress
+        let wasDone = isQBankModuleDone(module)
         state.progress[qbankModule: module.id] = QBankModuleProgress(
             completedAt: done ? now : nil,
             result: done ? result : nil,
             updatedAt: now
         )
+        if done, !wasDone {
+            let subject = state.syllabus.qbankLocation(of: module.id)?.subject.name
+            RewardCenter.shared.completed(
+                PendingReward(title: module.title, moduleID: module.id, subjectName: subject),
+                before: before
+            )
+        }
         do {
             state.progress = try await PlanRepository.setQBankModuleDone(
                 moduleID: module.id,
@@ -2702,19 +2705,4 @@ struct PlanDayGroup: Identifiable {
     var day: Date
     var tasks: [PlanTask]
     var id: Date { day }
-}
-
-struct PlanCelebration: Identifiable, Equatable {
-    enum Level { case chapter, system, subject }
-    var id = UUID()
-    var level: Level
-    var title: String
-
-    var heading: String {
-        switch level {
-        case .chapter: "Chapter done"
-        case .system: "System complete!"
-        case .subject: "Subject complete!"
-        }
-    }
 }

@@ -56,7 +56,10 @@ public struct FocusLiveActivityWidget: Widget {
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    if context.state.askFinished {
+                    if let note = context.state.doneNote {
+                        FocusDoneRow(note: note, color: color)
+                            .padding(.horizontal, 4)
+                    } else if context.state.askFinished {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("Closed Marrow? Did you finish it?")
                                 .font(.system(size: 16, weight: .semibold))
@@ -83,7 +86,11 @@ public struct FocusLiveActivityWidget: Widget {
                     }
                 }
             } compactLeading: {
-                FocusLiveGlyph(color: color, size: 24)
+                if context.state.doneNote != nil {
+                    FocusDoneTick(color: color, size: 24)
+                } else {
+                    FocusLiveGlyph(color: color, size: 24)
+                }
             } compactTrailing: {
                 FocusLiveClock(state: context.state, isStale: context.isStale)
                     .font(.system(size: 15, weight: .semibold))
@@ -108,7 +115,16 @@ struct FocusLockScreenView: View {
     var isStale: Bool = false
 
     var body: some View {
-        if state.askFinished {
+        if let note = state.doneNote {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(attributes.title)
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(FocusLiveStyle.text)
+                    .lineLimit(1)
+                FocusDoneRow(note: note, color: FocusLiveStyle.color(attributes.colorHex))
+            }
+            .padding(16)
+        } else if state.askFinished {
             FocusAskView(attributes: attributes)
                 .padding(16)
         } else {
@@ -152,6 +168,45 @@ struct FocusLockScreenView: View {
             FocusLiveButtons(state: state, isStale: isStale)
         }
         .padding(16)
+    }
+}
+
+// MARK: - Finished
+
+/// A full ring with a tick, in the subject's colour.
+struct FocusDoneTick: View {
+    let color: Color
+    let size: CGFloat
+
+    var body: some View {
+        Image(systemName: "checkmark")
+            .font(.system(size: size * 0.46, weight: .heavy))
+            .foregroundStyle(color)
+            .frame(width: size, height: size)
+            .overlay(Circle().strokeBorder(color, lineWidth: max(2, size * 0.1)))
+            .transition(.scale.combined(with: .opacity))
+    }
+}
+
+/// "Done. Logged 42m", shown for a few seconds after Mark Watched.
+struct FocusDoneRow: View {
+    let note: String
+    let color: Color
+
+    var body: some View {
+        HStack(spacing: 14) {
+            FocusDoneTick(color: color, size: 48)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Done")
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundStyle(FocusLiveStyle.text)
+                Text(note)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(FocusLiveStyle.secondaryText)
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

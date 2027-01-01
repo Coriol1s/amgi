@@ -18,6 +18,15 @@
       "category": "education",
       "versions": [
         {
+          "version": "0.3.99",
+          "buildVersion": "99",
+          "date": "2027-01-01T14:40:38Z",
+          "localizedDescription": "Bring the widgets back, and add completion rewards\n\nWidgets: the numbered Subject Rings names were built with interpolation,\nwhich crashes WidgetKit and empties the gallery. They are written out now.\n\nRewards: a pop, heartbeat and rising note per task, Today's pulse, a card\nafter the timer, chapter banners over any screen, a finale for a finished\nday, system or subject, a last-one glow, exam progress, Live Activity and\nwidget effects, and a settings screen.",
+          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-99/Vitals.ipa",
+          "size": 25520382,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "0.3.98",
           "buildVersion": "98",
           "date": "2026-12-30T10:36:07Z",
@@ -51,15 +60,6 @@
           "localizedDescription": "Present the logged time editor once from the task editor, not from every row",
           "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-89/Vitals.ipa",
           "size": 25158625,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "0.3.88",
-          "buildVersion": "88",
-          "date": "2026-12-16T12:55:08Z",
-          "localizedDescription": "Logged time editor closes only its own sheet",
-          "downloadURL": "https://github.com/Coriol1s/amgi/releases/download/vitals-build-88/Vitals.ipa",
-          "size": 25151925,
           "minOSVersion": "18.0"
         }
       ],
